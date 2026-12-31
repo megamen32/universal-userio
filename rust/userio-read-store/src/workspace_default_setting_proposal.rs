@@ -112,3 +112,7 @@ pub(crate) fn propose(
         steps,
     })
 }
+
+#[allow(dead_code)]
+#[path = "workspace_default_effect.rs"]
+pub(crate) mod effect;

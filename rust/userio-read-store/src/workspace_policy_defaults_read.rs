@@ -28,39 +28,45 @@ impl ReadStore {
         snapshot: &rusqlite::Transaction<'_>,
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
-        (|| {
-            let mut defaults: Map<String, Value> = [
-                ("direct", true),
-                ("group", false),
-                ("channel", false),
-                ("unknown", false),
-                ("telegram_bot", false),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), Value::Bool(value)))
-            .collect();
-            let mut seen = HashSet::new();
-            let mut statement =
-                snapshot.prepare(include_str!("workspace_policy_defaults_read.sql"))?;
-            let mut rows = statement.query([owner.user_id()])?;
-            while let Some(row) = rows.next()? {
-                let key: String = row.get(0)?;
-                // Legacy writes only these five kinds. Refuse an unsupported
-                // stored shape rather than emit a new dynamic policy key.
-                kind(&key)?;
-                if !seen.insert(key.clone()) {
-                    return Err(WorkspacePolicyReadError::InvalidStoredFacts);
-                }
-                let enabled = row.get::<_, i64>(1)? != 0;
-                defaults.insert(key, Value::Bool(enabled));
-            }
-            let revision = policy_revision(
-                preference(snapshot, owner.user_id(), "workspace_policy_revision")?.as_deref(),
-            )?;
-            Ok(json!({"defaults":defaults,"revision":revision}))
-        })()
+        project_defaults(snapshot, owner)
     }
 }
+/// Transaction-owned stored projection for the existing read and admitted
+/// policy-default write response. This helper constructs no admission.
+fn project_defaults(
+    connection: &rusqlite::Connection,
+    owner: &AdmittedOwner<'_>,
+) -> Result<Value, WorkspacePolicyReadError> {
+    let mut defaults: Map<String, Value> = [
+        ("direct", true),
+        ("group", false),
+        ("channel", false),
+        ("unknown", false),
+        ("telegram_bot", false),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), Value::Bool(value)))
+    .collect();
+    let mut seen = HashSet::new();
+    let mut statement = connection.prepare(include_str!("workspace_policy_defaults_read.sql"))?;
+    let mut rows = statement.query([owner.user_id()])?;
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        // Legacy writes only these five kinds. Refuse an unsupported
+        // stored shape rather than emit a new dynamic policy key.
+        kind(&key)?;
+        if !seen.insert(key.clone()) {
+            return Err(WorkspacePolicyReadError::InvalidStoredFacts);
+        }
+        let enabled = row.get::<_, i64>(1)? != 0;
+        defaults.insert(key, Value::Bool(enabled));
+    }
+    let revision = policy_revision(
+        preference(connection, owner.user_id(), "workspace_policy_revision")?.as_deref(),
+    )?;
+    Ok(json!({"defaults":defaults,"revision":revision}))
+}
+
 #[cfg(test)]
 #[path = "workspace_policy_defaults_read_tests.rs"]
 mod tests;
