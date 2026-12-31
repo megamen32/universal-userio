@@ -69,3 +69,17 @@ def test_voice_retry_queue_keeps_failed_work_retryable():
     assert queue.retry_once() is False
     assert queue.pending == 1
     assert attempts == [1]
+
+
+def test_voice_retry_queue_stops_after_max_attempts():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue(max_attempts=3, base_backoff=0)
+    attempts = []
+    queue.add("voice-max", lambda: attempts.append(1) or False)
+
+    assert queue.retry_once() is False
+    assert queue.retry_once() is False
+    assert queue.retry_once() is False
+    assert queue.pending == 0
+    assert attempts == [1, 1, 1]

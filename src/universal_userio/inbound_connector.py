@@ -79,12 +79,17 @@ def _superseded_native_delivery(prior, message, original_at):
 
 
 class VoiceRetryQueue:
-    """Deduplicated, caller-driven retries for voice enrichment."""
+    """Deduplicated background retries with bounded exponential backoff."""
 
-    def __init__(self):
-        self._items = deque()
-        self._keys = set()
-        self._lock = threading.Lock()
+    def __init__(self, *, max_attempts=5, base_backoff=5.0, start_worker=False):
+        self._items = {}
+        self._lock = threading.Condition()
+        self._max_attempts = max_attempts
+        self._base_backoff = base_backoff
+        self._worker = None
+        if start_worker:
+            self._worker = threading.Thread(target=self._run, name="userio-voice-retry", daemon=True)
+            self._worker.start()
 
     @property
     def pending(self):
@@ -93,37 +98,72 @@ class VoiceRetryQueue:
 
     def add(self, key, work):
         with self._lock:
-            if key in self._keys:
+            if key in self._items:
                 return False
-            self._keys.add(key)
-            self._items.append((key, work))
+            self._items[key] = {"work": work, "attempts": 0, "next_at": 0.0}
+            self._lock.notify_all()
             return True
+
+    def _take_due(self):
+        now = __import__("time").monotonic()
+        due = [(key, item) for key, item in self._items.items()
+               if item["next_at"] <= now]
+        if not due:
+            return None
+        key, item = due[0]
+        return key, item["work"], item["attempts"]
 
     def retry_once(self):
         with self._lock:
-            if not self._items:
+            picked = self._take_due()
+            if picked is None:
                 return False
-            key, work = self._items.popleft()
+            key, work, attempts = picked
         try:
             succeeded = bool(work())
         except Exception:
             succeeded = False
-        if not succeeded:
-            with self._lock:
-                self._items.append((key, work))
-            return False
         with self._lock:
-            self._keys.discard(key)
-        return True
+            if succeeded or attempts + 1 >= self._max_attempts:
+                self._items.pop(key, None)
+                return succeeded
+            item = self._items.get(key)
+            if item is not None:
+                item["attempts"] = attempts + 1
+                item["next_at"] = __import__("time").monotonic() + self._base_backoff * (2 ** attempts)
+                self._lock.notify_all()
+        return False
+
+    def _run(self):
+        while True:
+            with self._lock:
+                picked = self._take_due()
+                if picked is None:
+                    self._lock.wait(timeout=1.0)
+                    continue
+            self.retry_once()
 
 
 def _voice_retry_queue(service):
     queue = getattr(service, 'voice_retry_queue', None)
     if queue is None:
-        queue = VoiceRetryQueue()
+        queue = VoiceRetryQueue(start_worker=True)
         service.voice_retry_queue = queue
     return queue
 
+
+
+def _voice_placeholder_event(payload):
+    event = payload["event"]
+    message = event["message"]
+    media = message["media"]
+    placeholder = dict(message, body="[Voice message]", attachments=[{
+        "kind": "voice",
+        "content_type": str(media.get("mime_type") or media.get("content_type") or "audio/ogg"),
+        "provider_ref": media["media_handle"],
+        "transcription_status": "retryable",
+    }])
+    return dict(payload, event=dict(event, message=placeholder))
 
 def _prepare_voice_event(service, entry, payload):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'event'}:
@@ -156,17 +196,23 @@ def _prepare_voice_event(service, entry, payload):
 
 
 def ingest(service, entry, payload, now):
-    # Media I/O happens before the store lock. A slow Whisper request therefore
-    # cannot stop admission of unrelated messages.
-    prepared, retry_message = _prepare_voice_event(service, entry, payload)
+    # Admit voice immediately. Download and Whisper run only in the retry worker.
+    is_voice = (isinstance(payload, dict) and set(payload) == {"route_id", "account_id", "event"}
+                and isinstance(payload.get("event"), dict)
+                and isinstance(payload["event"].get("message"), dict)
+                and isinstance(payload["event"]["message"].get("media"), dict)
+                and payload["event"]["message"]["media"].get("kind") == "voice"
+                and not payload["event"]["message"].get("outgoing"))
+    prepared = _voice_placeholder_event(payload) if is_voice else payload
     with service._store._lock:
-        if isinstance(prepared, dict) and set(prepared) == {'route_id', 'account_id', 'event'}:
+        if isinstance(prepared, dict) and set(prepared) == {"route_id", "account_id", "event"}:
             result = _event(service, entry, prepared, now)
         else:
             result = _ingest_locked(service, entry, prepared, now)
-    if retry_message is not None:
-        key = f"{entry['account_ref']}|{retry_message.get('peer_id')}:{retry_message.get('id')}"
+    if is_voice:
         original = payload
+        msg = original["event"]["message"]
+        key = f"{entry['account_ref']}|{msg.get('peer_id')}:{msg.get('id')}"
 
         def retry():
             refreshed, failed = _prepare_voice_event(service, entry, original)
@@ -178,7 +224,6 @@ def ingest(service, entry, payload, now):
 
         _voice_retry_queue(service).add(key, retry)
     return result
-
 
 def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'message'}:
