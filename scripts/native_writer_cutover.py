@@ -1,0 +1,332 @@
+"""Native writer cutover dry-run on the existing protected release receipt.
+
+The existing backend-only replacement keeps Config, mounts and other
+containers unchanged. It cannot grant an exclusive native SQLite writer.
+This module is an operator planning boundary: no Docker/DB effects are
+reachable from the dry-run, simulation output is never a runtime receipt.
+
+TODO(native-writer-operator): bind an owner-authorized maintenance lease and
+fresh all-writer inventory to a real exclusive drain, immutable native image
+and installed binary manifest, an independent durable snapshot plus verified
+restore drill, and the isolated native UID path. The current backend-only
+receipt cannot supply those facts. The native process must then validate the
+same-open owner, WAL, full schema migration and operation admission before
+the operator can switch ingress. Never use a simulation or a backup shape
+as a publisher of these facts.
+"""
+from contextlib import closing
+from dataclasses import dataclass
+from enum import Enum
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+
+DB_DESTINATION = "/var/lib/universal-userio"
+NATIVE_UID = 65532
+NATIVE_GID = 65532
+BASELINE_LIMIT = 4 * 1024 * 1024
+HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX40 = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class NativeWriterPlan:
+    backend_id: str
+    voice_id: str
+    backend_image: str
+    voice_image: str
+    shared_mount: str  # Private planning input, never printed in dry-run.
+    revision: str
+
+
+STEPS = (
+    "verify_current_exact_baseline_and_owner_maintenance_lease",
+    "drain_backend_ingress",
+    "drain_voice_ingress_and_calls",
+    "stop_voice_exact",
+    "stop_backend_exact",
+    "prove_no_other_writers",
+    "create_independent_backup",
+    "verify_restore_drill",
+    "stage_isolated_native_uid_path",
+    "verify_native_private_path",
+    "verify_candidate_image_binary_manifest",
+    "start_same_open_native_candidate",
+    "verify_owner_schema_operation_admission",
+    "verify_full_native_contract",
+    "switch_ingress_after_operator_acceptance",
+    "retain_original_database_and_rollback_receipt",
+)
+
+PRE_START_RECOVERY = (
+    "inspect_exact_role_states_and_reconcile_intent",
+    "verify_original_database_unchanged",
+    "restore_legacy_backend_and_voice_exact",
+    "verify_legacy_health_accounts_and_voice_before_reopening_ingress",
+)
+
+# Once a start is attempted its effects may be unknown. Never overwrite the
+# original DB or silently reopen it against newer state.
+POST_START_RECOVERY = (
+    "inspect_exact_role_states_and_reconcile_intent",
+    "stop_candidate_only_after_exact_identity_readback",
+    "preserve_original_and_candidate_databases",
+    "reconcile_native_writes_with_verified_backup_and_operator_rollback",
+)
+
+MISSING_LIVE_FACTS = (
+    "fresh_owner_authorized_maintenance_lease_and_all_writer_inventory",
+    "durable_independent_snapshot_and_restore_receipt_bound_to_exact_drain",
+    "protected_isolated_native_uid_path_and_reviewed_binary_provenance",
+    "same_open_owner_wal_migration_and_operation_admission",
+    "full_native_runtime_and_rollback_acceptance",
+)
+
+
+def _container(observation, role):
+    if not isinstance(observation, dict) or observation.get("Name") != "/" + role:
+        raise RuntimeError("baseline role identity unavailable")
+    identity, image = observation.get("Id"), observation.get("Image")
+    if not isinstance(identity, str) or not HEX64.fullmatch(identity):
+        raise RuntimeError("baseline container identity unavailable")
+    if not isinstance(image, str) or not image.startswith("sha256:") or not HEX64.fullmatch(image[7:]):
+        raise RuntimeError("baseline image identity unavailable")
+    if not isinstance(observation.get("State"), dict) or observation["State"].get("Running") is not True:
+        raise RuntimeError("baseline role was not running")
+    mounts = observation.get("Mounts")
+    if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+        raise RuntimeError("baseline mount inventory unavailable")
+    for mount in mounts:
+        destination = mount.get("Destination")
+        if not isinstance(destination, str) or os.path.normpath(destination) != destination:
+            raise RuntimeError("baseline mount destination unavailable")
+        if destination.startswith(DB_DESTINATION + "/"):
+            raise RuntimeError("baseline database path is shadowed by a nested mount")
+    matches = [m for m in mounts if m.get("Destination") == DB_DESTINATION]
+    if len(matches) != 1:
+        raise RuntimeError("baseline database mount is missing or ambiguous")
+    mount = matches[0]
+    source = mount.get("Source")
+    if (mount.get("Type") != "bind" or mount.get("RW") is not True
+            or not isinstance(source, str) or not os.path.isabs(source)
+            or os.path.normpath(source) != source or "\x00" in source):
+        raise RuntimeError("unsupported baseline database mount")
+    return identity, image, source
+
+
+def plan_from_baseline(baseline, *, expected_container, target_revision):
+    """Previous release receipt is historical data, not current admission."""
+    if not isinstance(target_revision, str) or not HEX40.fullmatch(target_revision):
+        raise RuntimeError("exact target revision required")
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("others"), dict):
+        raise RuntimeError("protected baseline shape unavailable")
+    backend, backend_image, mount = _container(baseline.get("backend"), "userio-backend")
+    voice, voice_image, voice_mount = _container(baseline["others"].get("userio-voice"), "userio-voice")
+    if backend != expected_container or backend == voice or mount != voice_mount:
+        raise RuntimeError("baseline container or shared volume changed")
+    return NativeWriterPlan(backend, voice, backend_image, voice_image, mount, target_revision)
+
+
+def read_protected_baseline(directory):
+    """Bounded receipt read only. Never return or print Docker environment."""
+    try:
+        # Keep a directory descriptor, refuse any symlink final component.
+        desc = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            parent = os.fstat(desc)
+            if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+                raise RuntimeError("release receipt directory is not private")
+            fd = os.open("baseline.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=desc)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                        or info.st_size > BASELINE_LIMIT):
+                    raise RuntimeError("release baseline is not private")
+                raw = stream.read(BASELINE_LIMIT + 1)
+                if len(raw) > BASELINE_LIMIT:
+                    raise RuntimeError("release baseline exceeds bound")
+        finally:
+            os.close(desc)
+        return json.loads(raw)
+    except (OSError, ValueError, UnicodeError) as error:
+        raise RuntimeError("protected release baseline unavailable") from error
+
+
+def dry_run_report(plan):
+    return {
+        "status": "dry_run_only",
+        "runtime_activation": "unavailable",
+        "revision": plan.revision,
+        "writer_roles": ["userio-backend", "userio-voice"],
+        "native_uid": NATIVE_UID,
+        "native_gid": NATIVE_GID,
+        "native_directory_mode": "0700",
+        "native_database_mode": "0600",
+        "expected_native_sidecars_at_start": [],
+        "steps": list(STEPS),
+        "recovery_before_candidate_start": list(PRE_START_RECOVERY),
+        "recovery_after_candidate_start_attempt": list(POST_START_RECOVERY),
+        "missing_live_facts": list(MISSING_LIVE_FACTS),
+    }
+
+
+class SimulationOutcome(Enum):
+    OBSERVED = "fictional_observed"
+    REFUSED = "fictional_refused"
+    UNKNOWN = "fictional_unknown"
+
+
+def simulate_only(plan, fixture_runner):
+    """Only exercise sequence against an in-process fixture; no effect adapter.
+
+    The CLI never accepts this runner or consumes its output. It cannot
+    mint a production acceptance receipt even with every fictional success.
+    """
+    attempted_candidate = False
+    for step in STEPS:
+        if step == "start_same_open_native_candidate":
+            attempted_candidate = True
+        outcome = fixture_runner(step)
+        if outcome is not SimulationOutcome.OBSERVED:
+            return {
+                "status": "simulation_blocked",
+                "runtime_activation": "unavailable",
+                "stopped_at": step,
+                "conditional_recovery": list(POST_START_RECOVERY if attempted_candidate else PRE_START_RECOVERY),
+            }
+    return {"status": "simulation_only", "runtime_activation": "unavailable"}
+
+
+@dataclass(frozen=True)
+class ArtifactShape:
+    file_identity: tuple[int, int]
+    size: int
+    digest: str
+
+
+@dataclass(frozen=True)
+class RestoreCopyShape:
+    backup: ArtifactShape
+    restore: ArtifactShape
+
+
+def _inspect_artifact_shape(path):
+    """Read an already selected closed backup/restore artifact, never writer.
+
+    The independently selected origin, storage location and snapshot
+    generation remain operator facts. The read-only shape cannot prove
+    those facts or authorize the native writer.
+    """
+    path = Path(path).absolute()
+    try:
+        parent = path.parent.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
+                or stat.S_IMODE(parent.st_mode) != 0o700):
+            raise RuntimeError("backup artifact directory is not private")
+        def no_sidecars():
+            for suffix in ("-wal", "-shm", "-journal"):
+                if os.path.lexists(str(path) + suffix):
+                    raise RuntimeError("backup artifact has SQLite sidecars")
+        def facts(info):
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                    info.st_mode, info.st_uid, info.st_gid, info.st_nlink)
+        no_sidecars()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or facts(path.lstat()) != facts(info) or info.st_size <= 0):
+                raise RuntimeError("backup artifact is not private")
+            # Immutable is only safe on closed artifacts with no sidecars;
+            # never apply it to the live origin database.
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("backup artifact quick check failed")
+            digest = hashlib.sha256()
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+            no_sidecars()
+            if facts(os.fstat(stream.fileno())) != facts(info) or facts(path.lstat()) != facts(info):
+                raise RuntimeError("backup artifact changed during check")
+            return ArtifactShape((info.st_dev, info.st_ino),info.st_size,digest.hexdigest())
+    except (OSError, sqlite3.Error) as error:
+        raise RuntimeError("backup artifact unavailable") from error
+
+
+def inspect_restore_copy(backup, restore):
+    """Require two distinct closed files and exact bytes with quick check.
+
+    No local comparison proves storage independence from the origin or
+    the drain/restore drill's authority. Such proof is still required.
+    """
+    before = _inspect_artifact_shape(backup)
+    after = _inspect_artifact_shape(restore)
+    if (before.file_identity == after.file_identity or before.digest != after.digest
+            or before.size != after.size):
+        raise RuntimeError("backup and restore artifact mismatch")
+    return RestoreCopyShape(before, after)
+
+
+def restore_drill(backup, isolated_restore_directory):
+    """Real byte-for-byte restore drill on a closed, already selected backup.
+
+    The caller must be the future authorized operator selecting a separate
+    private restoration directory. No original DB is opened or overwritten.
+    Keep the exclusive new file on failure for operator reconciliation; no
+    silent retry or deletion. This proves an artifact copy, not a deployment
+    or independent-origin receipt.
+    """
+    backup = Path(backup).absolute()
+    directory = Path(isolated_restore_directory).absolute()
+    target_name = "native-writer-restore.sqlite3"
+    expected = _inspect_artifact_shape(backup)
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            selected = os.fstat(dir_fd)
+            backup_parent = backup.parent.lstat()
+            directory_id = (selected.st_dev, selected.st_ino)
+            if (selected.st_uid != os.geteuid()
+                    or stat.S_IMODE(selected.st_mode) != 0o700
+                    or directory_id == (backup_parent.st_dev, backup_parent.st_ino)):
+                raise RuntimeError("restore drill directory is not isolated and private")
+            src_fd = os.open(backup, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(src_fd, "rb") as source:
+                st = os.fstat(source.fileno())
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                        or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1
+                        or (st.st_dev, st.st_ino) != expected.file_identity
+                        or st.st_size != expected.size):
+                    raise RuntimeError("backup artifact changed before restore drill")
+                out_fd = os.open(
+                    target_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o600, dir_fd=dir_fd,
+                )
+                with os.fdopen(out_fd, "wb") as target:
+                    os.fchmod(target.fileno(), 0o600)
+                    digest = hashlib.sha256()
+                    while chunk := source.read(1024 * 1024):
+                        target.write(chunk)
+                        digest.update(chunk)
+                    if digest.hexdigest() != expected.digest:
+                        raise RuntimeError("backup artifact changed during restore drill")
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.fsync(dir_fd)
+            now = directory.lstat()
+            if (now.st_dev, now.st_ino) != directory_id:
+                raise RuntimeError("restore drill directory changed")
+        finally:
+            os.close(dir_fd)
+        checked = inspect_restore_copy(backup, directory / target_name)
+        if checked.backup != expected:
+            raise RuntimeError("backup artifact changed after restore drill")
+        return checked
+    except OSError as error:
+        raise RuntimeError("restore drill unavailable; inspect existing artifacts before retry") from error

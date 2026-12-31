@@ -3428,7 +3428,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice'))
+    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice', 'native-writer-cutover-plan'))
     parser.add_argument('--portable-voice', action='store_true')
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
@@ -3453,8 +3453,24 @@ def main():
         from voice_container import check_primary_handoff
         print(json.dumps(check_primary_handoff(args.name, args.expected_container), sort_keys=True))
         return
-    if args.dry_run and args.action != 'reconcile-backend':
-        parser.error('--dry-run is supported only for reconcile-backend')
+    if args.dry_run and args.action not in ('reconcile-backend', 'native-writer-cutover-plan'):
+        parser.error('--dry-run is supported only for reconcile-backend or native-writer-cutover-plan')
+    if args.action == 'native-writer-cutover-plan':
+        if not (args.dry_run and args.revision and args.expected_container and args.receipt_directory):
+            parser.error('native-writer-cutover-plan requires --dry-run, --revision, --expected-container and --receipt-directory')
+        # Planning-only. Never invoke Docker, acquire a writer or read DB data.
+        if __package__:
+            from .native_writer_cutover import plan_from_baseline, read_protected_baseline, dry_run_report
+        else:
+            from native_writer_cutover import plan_from_baseline, read_protected_baseline, dry_run_report
+        try:
+            plan = plan_from_baseline(read_protected_baseline(args.receipt_directory),
+                                      expected_container=args.expected_container,
+                                      target_revision=args.revision)
+        except RuntimeError as error:
+            parser.error(str(error))
+        print(json.dumps(dry_run_report(plan)))
+        return
     if args.action == 'install-voice':
         from voice_container import install
         if not args.role or not args.image:

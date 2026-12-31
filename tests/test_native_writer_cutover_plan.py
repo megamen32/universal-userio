@@ -1,0 +1,161 @@
+"""Dry-run release integration and fictional orchestration; never live Docker/DB."""
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+BACKEND="a"*64
+VOICE="b"*64
+REVISION="c"*40
+PRIVATE_SOURCE="/fictional/private/shared-volume"
+
+def load_module():
+    spec=importlib.util.spec_from_file_location("native_writer_cutover_fixture",ROOT/"scripts/native_writer_cutover.py")
+    module=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=module
+    spec.loader.exec_module(module)
+    return module
+
+def container(role, identity, source=PRIVATE_SOURCE):
+    return {"Name":"/"+role,"Id":identity,"Image":"sha256:"+"d"*64,
+            "State":{"Running":True},
+            "Mounts":[{"Type":"bind","Source":source,"Destination":"/var/lib/universal-userio","RW":True}],
+            "Config":{"Env":["PRIVATE_FIXTURE_SECRET=never-print"]}}
+
+def baseline():
+    return {"backend":container("userio-backend",BACKEND),
+            "others":{"userio-voice":container("userio-voice",VOICE),"userio-frontend":{}}}
+
+def test_dry_run_cli_reads_only_protected_old_receipt_and_never_grants(tmp_path):
+    receipt=tmp_path/"receipt"
+    receipt.mkdir(mode=0o700)
+    path=receipt/"baseline.json"
+    path.write_text(json.dumps(baseline()))
+    path.chmod(0o600)
+    cmd=[sys.executable,str(ROOT/"scripts/container_release.py"),"native-writer-cutover-plan",
+         "--revision",REVISION,"--expected-container",BACKEND,
+         "--receipt-directory",str(receipt)]
+    denied=subprocess.run(cmd,capture_output=True,text=True,timeout=10)
+    assert denied.returncode!=0
+    dry=subprocess.run([*cmd,"--dry-run"],capture_output=True,text=True,timeout=10)
+    assert dry.returncode==0,dry.stderr
+    result=json.loads(dry.stdout)
+    assert result["status"]=="dry_run_only"
+    assert result["runtime_activation"]=="unavailable"
+    assert result["writer_roles"]==["userio-backend","userio-voice"]
+    assert PRIVATE_SOURCE not in dry.stdout and "PRIVATE_FIXTURE_SECRET" not in dry.stdout
+    assert path.read_text()==json.dumps(baseline())
+    path.chmod(0o644)
+    assert subprocess.run([*cmd,"--dry-run"],capture_output=True,text=True,timeout=10).returncode!=0
+    path.unlink()
+    real=receipt/"real.json"
+    real.write_text(json.dumps(baseline()))
+    real.chmod(0o600)
+    path.symlink_to(real)
+    assert subprocess.run([*cmd,"--dry-run"],capture_output=True,text=True,timeout=10).returncode!=0
+
+def test_exact_shared_volume_and_roles_required():
+    mod=load_module()
+    plan=mod.plan_from_baseline(baseline(),expected_container=BACKEND,target_revision=REVISION)
+    assert plan.backend_id==BACKEND and plan.voice_id==VOICE
+    for change in ("foreign","missing_voice","read_only","duplicate","other_volume","shadowed_file"):
+        receipt=baseline()
+        expected=BACKEND
+        if change=="foreign": expected="e"*64
+        elif change=="missing_voice": del receipt["others"]["userio-voice"]
+        elif change=="read_only": receipt["others"]["userio-voice"]["Mounts"][0]["RW"]=False
+        elif change=="duplicate": receipt["backend"]["Mounts"]*=2
+        elif change=="shadowed_file":
+            receipt["backend"]["Mounts"].append({"Type":"bind","Source":"/fictional/other.db","Destination":"/var/lib/universal-userio/userio.sqlite3","RW":True})
+        else: receipt["others"]["userio-voice"]=container("userio-voice",VOICE,"/fictional/other")
+        with pytest.raises(RuntimeError):
+            mod.plan_from_baseline(receipt,expected_container=expected,target_revision=REVISION)
+
+def test_fixture_simulation_orders_drain_backup_restore_and_staged_native():
+    mod=load_module(); plan=mod.plan_from_baseline(baseline(),expected_container=BACKEND,target_revision=REVISION)
+    called=[]
+    def runner(step):
+        called.append(step)
+        return mod.SimulationOutcome.OBSERVED
+    result=mod.simulate_only(plan,runner)
+    assert result["status"]=="simulation_only"
+    for a,b in (
+        ("drain_backend_ingress","stop_backend_exact"),
+        ("drain_voice_ingress_and_calls","stop_voice_exact"),
+        ("stop_backend_exact","prove_no_other_writers"),
+        ("stop_voice_exact","prove_no_other_writers"),
+        ("prove_no_other_writers","create_independent_backup"),
+        ("create_independent_backup","verify_restore_drill"),
+        ("verify_restore_drill","stage_isolated_native_uid_path"),
+        ("stage_isolated_native_uid_path","verify_native_private_path"),
+        ("verify_native_private_path","start_same_open_native_candidate"),
+        ("verify_full_native_contract","switch_ingress_after_operator_acceptance"),
+    ):
+        assert called.index(a)<called.index(b)
+    assert result["runtime_activation"]=="unavailable"
+
+def test_fixture_simulation_refusal_before_candidate_and_unknown_start_fail_closed():
+    mod=load_module(); plan=mod.plan_from_baseline(baseline(),expected_container=BACKEND,target_revision=REVISION)
+    for step in ("stop_voice_exact","verify_restore_drill","start_same_open_native_candidate"):
+        called=[]
+        def runner(current):
+            called.append(current)
+            return mod.SimulationOutcome.UNKNOWN if current==step else mod.SimulationOutcome.OBSERVED
+        result=mod.simulate_only(plan,runner)
+        assert result["status"]=="simulation_blocked"
+        assert called[-1]==step
+        assert "switch_ingress_after_operator_acceptance" not in called
+        recovery=result["conditional_recovery"]
+        assert recovery[0]=="inspect_exact_role_states_and_reconcile_intent"
+        if step=="start_same_open_native_candidate":
+            assert "preserve_original_and_candidate_databases" in recovery
+            assert "restore_legacy_backend_and_voice_exact" not in recovery
+        else:
+            assert "verify_original_database_unchanged" in recovery
+            assert "restore_legacy_backend_and_voice_exact" in recovery
+
+def test_real_fictional_backup_restore_copy_check_refuses_mismatch_and_alias(tmp_path):
+    mod=load_module()
+    backup=tmp_path/"backup.sqlite"; restore=tmp_path/"restore.sqlite"
+    with sqlite3.connect(backup) as db:
+        db.execute("CREATE TABLE fixture_only(id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO fixture_only VALUES(1)")
+    backup.chmod(0o600)
+    shutil.copyfile(backup,restore)
+    restore.chmod(0o600)
+    proof=mod.inspect_restore_copy(backup,restore)
+    assert proof.backup.digest==proof.restore.digest
+    assert proof.backup.file_identity!=proof.restore.file_identity
+    with pytest.raises(RuntimeError): mod.inspect_restore_copy(backup,backup)
+    with sqlite3.connect(restore) as db: db.execute("INSERT INTO fixture_only VALUES(2)")
+    with pytest.raises(RuntimeError): mod.inspect_restore_copy(backup,restore)
+    restore.unlink(); restore.symlink_to(backup)
+    with pytest.raises(RuntimeError): mod.inspect_restore_copy(backup,restore)
+
+
+def test_real_fictional_restore_drill_is_exclusive_durable_and_retry_refusal(tmp_path):
+    mod=load_module()
+    backup_dir=tmp_path/"backup"
+    restore_dir=tmp_path/"isolated-restore"
+    backup_dir.mkdir(mode=0o700)
+    restore_dir.mkdir(mode=0o700)
+    backup=backup_dir/"fictional-backup.sqlite"
+    with sqlite3.connect(backup) as db:
+        db.execute("CREATE TABLE fixture_only(id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO fixture_only VALUES(1)")
+    backup.chmod(0o600)
+    before=backup.read_bytes()
+    receipt=mod.restore_drill(backup,restore_dir)
+    target=restore_dir/"native-writer-restore.sqlite3"
+    assert target.read_bytes()==before
+    assert target.stat().st_mode & 0o777==0o600
+    assert receipt.backup.digest==receipt.restore.digest
+    with pytest.raises(RuntimeError): mod.restore_drill(backup,restore_dir)
+    assert backup.read_bytes()==before and target.read_bytes()==before
+    with pytest.raises(RuntimeError): mod.restore_drill(backup,backup_dir)
