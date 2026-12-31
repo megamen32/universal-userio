@@ -246,3 +246,15 @@ fn retained_database_descriptor_native_fixture_reopened_number() {
     );
     drop(reopened);
 }
+
+#[test]
+fn readonly_container_ancestor_never_admits_overlay_database_or_writable_ancestor() {
+    let overlay = libc::OVERLAYFS_SUPER_MAGIC as i64;
+    let ext4 = libc::EXT4_SUPER_MAGIC as i64;
+    assert!(writer_path_filesystem(ext4, false, false, 65532, 0o600));
+    assert!(writer_path_filesystem(overlay, true, true, 0, 0o755));
+    assert!(!writer_path_filesystem(overlay, false, true, 0, 0o755));
+    assert!(!writer_path_filesystem(overlay, true, false, 0, 0o755));
+    assert!(!writer_path_filesystem(overlay, true, true, 65532, 0o755));
+    assert!(!writer_path_filesystem(overlay, true, true, 0, 0o777));
+}
