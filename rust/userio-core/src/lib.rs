@@ -189,3 +189,6 @@ pub mod poll_observation;
 
 // Pure primary MCP frame preflight; no authenticated tool admission.
 pub mod primary_mcp_transport;
+
+// Pure primary MCP read argument normalization, no authenticated dispatch.
+pub mod primary_mcp_arguments;

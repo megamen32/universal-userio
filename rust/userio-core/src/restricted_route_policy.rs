@@ -302,4 +302,4 @@ mod mcp_search_boundary;
 
 // Private descriptor slice, never an advertised MCP route.
 #[path = "mcp_read_catalog.rs"]
-mod mcp_read_catalog;
+pub(crate) mod mcp_read_catalog;

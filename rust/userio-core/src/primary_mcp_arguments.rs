@@ -1,0 +1,203 @@
+//! Pure normalized argument subset for existing reviewed MCP read descriptors.
+//! No credential, authority, transport proof, or invocation.
+use crate::restricted_route_policy::mcp_read_catalog::LEGACY_DESCRIPTORS;
+use crate::{observe_stored_mcp_refusal, RestrictionRefusalObservation, StoredRestrictionScope};
+use serde_json::{json, Map, Value};
+
+// Additional exact legacy descriptors used only for normalization, not advertisement.
+const EXTRA: &str = r#"[{"name":"userio.workspace.claim_log","description":"Read the durable claim status and attempt log for one inbound event.","inputSchema":{"type":"object","properties":{"event_seq":{"type":"integer","minimum":1}},"required":["event_seq"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.workspace.exclusions.list","description":"List chats excluded from all automatic workspace claims.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"userio.workspace.triage.get","description":"Read this user's importance-triage thresholds.","inputSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}]"#;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArgumentError {
+    Envelope,
+    Arguments,
+    UnsupportedTool,
+    Required(String),
+    Type(String),
+    Enum(String),
+    Restricted(&'static str),
+}
+
+fn strip(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+}
+
+fn channel_alias(value: &str) -> &str {
+    let compact: String = value
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '\u{1c}'..='\u{1f}'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    match compact.as_str() {
+        "telegram" | "тг" | "телеграм" | "телега" => "telegram",
+        "whatsapp" | "ватсап" | "вацап" => "whatsapp",
+        "mail" | "почта" | "email" => "mail",
+        "matrix" | "матрикс" => "matrix",
+        "sms" | "смс" => "sms",
+        "chatgpt" | "чатгпт" => "chatgpt",
+        "max" | "макс" => "max",
+        "vk" | "вк" => "vk",
+        "dion" | "дион" => "dion",
+        "yandex" => "yandex",
+        _ => value,
+    }
+}
+
+fn integer(value: &Value) -> Option<Value> {
+    if let Some(n) = value.as_i64() {
+        return Some(json!(n));
+    }
+    if let Some(n) = value.as_u64() {
+        return Some(json!(n));
+    }
+    if let Some(n) = value.as_f64() {
+        if n.fract() != 0.0 {
+            return None;
+        }
+        if n >= i64::MIN as f64 && n < 0.0 {
+            return Some(json!(n as i64));
+        }
+        if n >= 0.0 && n < 18_446_744_073_709_551_616.0 {
+            return Some(json!(n as u64));
+        }
+        return None;
+    }
+    let s = strip(value.as_str()?);
+    // Ordinary lossless bounded integer subset. Python arbitrary precision
+    // and non-ASCII decimal digit strings remain outside native support.
+    let digits = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>()
+        .map(|n| json!(n))
+        .or_else(|_| s.parse::<u64>().map(|n| json!(n)))
+        .ok()
+}
+
+fn convert(field: &str, spec: &Value, value: &Value) -> Option<Value> {
+    if value.is_null() {
+        return Some(Value::Null);
+    }
+    match spec.get("type")?.as_str()? {
+        "integer" => integer(value),
+        "string" => {
+            let s = value.as_str()?;
+            Some(json!(if field == "channel" {
+                channel_alias(s)
+            } else {
+                s
+            }))
+        }
+        "array" if spec.pointer("/items/type").and_then(Value::as_str) == Some("string") => {
+            if let Some(s) = value.as_str() {
+                return Some(json!([s]));
+            }
+            value
+                .as_array()
+                .filter(|items| items.iter().all(Value::is_string))
+                .map(|_| value.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The exact known primary tools/call descriptor subset. Returns normalized
+/// top-level arguments and sorted ignored field names (legacy readOnlyHint).
+/// Legacy normalizer does not materialize defaults or enforce bounds here;
+/// each actual tool's handler still owns those checks. `scope` is negative-
+/// only metadata and must be obtained independently, never from request data.
+/// Successful normalization is not evidence that the tool may be called.
+pub fn normalize_tool_call(
+    request: &Value,
+    scope: StoredRestrictionScope,
+) -> Result<(Value, Vec<String>), ArgumentError> {
+    use ArgumentError::*;
+    if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || request.get("id").map_or(true, Value::is_null)
+        || request.get("method").and_then(Value::as_str) != Some("tools/call")
+    {
+        return Err(Envelope);
+    }
+    let params = request
+        .get("params")
+        .and_then(Value::as_object)
+        .ok_or(Envelope)?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or(Envelope)?;
+    let descriptors: Vec<Value> =
+        serde_json::from_str(LEGACY_DESCRIPTORS).map_err(|_| UnsupportedTool)?;
+    let extra: Vec<Value> = serde_json::from_str(EXTRA).map_err(|_| UnsupportedTool)?;
+    let descriptor = descriptors
+        .iter()
+        .chain(&extra)
+        .find(|d| d.get("name").and_then(Value::as_str) == Some(name))
+        .ok_or(UnsupportedTool)?;
+    if descriptor
+        .pointer("/annotations/readOnlyHint")
+        .and_then(Value::as_bool)
+        != Some(true)
+        || descriptor
+            .pointer("/inputSchema/additionalProperties")
+            .and_then(Value::as_bool)
+            != Some(false)
+    {
+        return Err(UnsupportedTool);
+    }
+    let schema = &descriptor["inputSchema"];
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(UnsupportedTool)?;
+    let empty = Map::new();
+    let args = match params.get("arguments") {
+        None => &empty,
+        Some(v) => v.as_object().ok_or(Arguments)?,
+    };
+    for key in schema
+        .get("required")
+        .and_then(Value::as_array)
+        .ok_or(UnsupportedTool)?
+    {
+        let key = key.as_str().ok_or(UnsupportedTool)?;
+        if !args.contains_key(key) {
+            return Err(Required(key.into()));
+        }
+    }
+    let mut result = Map::new();
+    let mut unknown = Vec::new();
+    for (field, value) in args {
+        let Some(spec) = properties.get(field) else {
+            unknown.push(field.clone());
+            continue;
+        };
+        let value = if field == "channel"
+            && matches!(name, "userio.channels.list" | "userio.channels.search")
+            && value.as_str() == Some("gmail")
+        {
+            json!("mail")
+        } else {
+            value.clone()
+        };
+        let converted = convert(field, spec, &value).ok_or_else(|| Type(field.clone()))?;
+        if spec
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|values| !values.is_empty() && !values.contains(&converted))
+        {
+            return Err(Enum(field.clone()));
+        }
+        result.insert(field.clone(), converted);
+    }
+    if let RestrictionRefusalObservation::Refused(error) = observe_stored_mcp_refusal(scope, name) {
+        return Err(Restricted(error));
+    }
+    unknown.sort();
+    Ok((Value::Object(result), unknown))
+}
