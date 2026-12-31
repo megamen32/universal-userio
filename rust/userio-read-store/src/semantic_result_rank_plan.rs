@@ -214,14 +214,13 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     }
 }
 
-/// Private bounded JSON hit leg, not a complete HTTP envelope. Coverage
-/// and semantic status proofs remain required; hybrid exact rows were
-/// selected earlier and still lack same-snapshot final display proof.
+/// Private bounded JSON hit batch for semantic-only or exact-only hybrid,
+/// not a complete HTTP envelope. Coverage/semantic status and actual
+/// request orchestration remain required; no public result getter.
 struct BoundSemanticHitBatch<'a> {
     page: PendingSemanticPage<'a>,
     hits: Vec<serde_json::Value>,
-    semantic_mode_only: bool,
-    mode_used: Option<ModeUsed>,
+    mode_used: ModeUsed,
 }
 
 impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
@@ -267,6 +266,24 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                 account_ref: params.account_ref.as_deref(),
                 conversation_ids: &conversations,
             };
+            // Only the original exact selected locators are reread here.
+            // Earlier rowids have already suppressed the semantic slice;
+            // dropping a stale exact row must not reopen that slice or refill.
+            let exact_hits = match (params.mode, hybrid_exact) {
+                (SemanticMessageMode::Semantic, None) => Vec::new(),
+                (SemanticMessageMode::Hybrid, Some(exact)) => exact
+                    .project_rechecked_current_exact_hits(
+                        retained.runtime,
+                        retained.bound,
+                        &snapshot,
+                        &owner,
+                    )
+                    .map_err(|_| RowCheckStageError::Changed)?,
+                _ => return Err(RowCheckStageError::Changed),
+            };
+            if exact_hits.len() > usize::from(params.limit) {
+                return Err(RowCheckStageError::Changed);
+            }
             let mut selected = Vec::with_capacity(page.positions.len());
             // The legacy slice was chosen before these checks. Refused
             // candidates are dropped; no refill or replacement query.
@@ -301,37 +318,60 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             {
                 return Err(RowCheckStageError::Changed);
             }
-            let keys: Vec<_> = rows
+            let exact_count = exact_hits.len();
+            let mut observations: Vec<_> = exact_hits
                 .iter()
-                .map(|row| SearchRoutingLocator {
-                    source: &row.source,
-                    message_id: &row.message_id,
+                .map(|_| RankObservation {
+                    kind: Kind::Exact,
+                    score: 1.0,
                 })
                 .collect();
+            observations.extend(selected.iter().map(|row| RankObservation {
+                kind: Kind::Semantic,
+                score: row.score(),
+            }));
+            let rank = rank_preview(params.mode, true, &observations, params.limit)
+                .map_err(RowCheckStageError::Plan)?;
+            let mode_used = rank.mode_used;
+            // Only the semantic rows making the final ranked page need
+            // routing/policy/hit projection. The full selected list still
+            // determines mode_used, including semantic hits pushed out of
+            // a full exact page, exactly as legacy _mode_used.
+            let semantic_positions: Vec<_> = rank
+                .positions
+                .iter()
+                .filter_map(|&index| index.checked_sub(exact_count))
+                .collect();
+            let mut keys = Vec::with_capacity(semantic_positions.len());
+            for &index in &semantic_positions {
+                let row = rows.get(index).ok_or(RowCheckStageError::Changed)?;
+                keys.push(SearchRoutingLocator {
+                    source: &row.source,
+                    message_id: &row.message_id,
+                });
+            }
             let routing = store
                 .search_routing_batch(&owner, &keys)
                 .map_err(RowCheckStageError::Routing)?;
-            if routing.len() != rows.len() {
+            if routing.len() != semantic_positions.len() {
                 return Err(RowCheckStageError::Changed);
             }
-            let observations: Vec<_> = selected
-                .iter()
-                .map(|row| RankObservation {
-                    kind: Kind::Semantic,
-                    score: row.score(),
-                })
-                .collect();
-            let rank = rank_preview(
-                SemanticMessageMode::Semantic,
-                true,
-                &observations,
-                params.limit,
-            )
-            .map_err(RowCheckStageError::Plan)?;
+            let mut semantic_routing = routing.iter();
+            let mut exact_hits = exact_hits.into_iter().map(Some).collect::<Vec<_>>();
             let mut hits = Vec::with_capacity(rank.positions.len());
             for index in rank.positions {
+                if index < exact_count {
+                    hits.push(
+                        exact_hits
+                            .get_mut(index)
+                            .and_then(Option::take)
+                            .ok_or(RowCheckStageError::Changed)?,
+                    );
+                    continue;
+                }
+                let index = index - exact_count;
                 let row = rows.get(index).ok_or(RowCheckStageError::Changed)?;
-                let metadata = routing.get(index).ok_or(RowCheckStageError::Changed)?;
+                let metadata = semantic_routing.next().ok_or(RowCheckStageError::Changed)?;
                 let mut hit = project_selected_search_hit(
                     row,
                     metadata,
@@ -355,24 +395,21 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
                     .map_err(|_| RowCheckStageError::Changed)?;
                 hits.push(hit);
             }
+            if semantic_routing.next().is_some() {
+                return Err(RowCheckStageError::Changed);
+            }
             retained
                 .bound
                 .rechecked_snapshot_metadata_inputs(retained.runtime, &snapshot)
                 .map_err(|_| RowCheckStageError::Changed)?;
-            let semantic_mode_only = params.mode == SemanticMessageMode::Semantic;
-            Ok((
-                hits,
-                semantic_mode_only,
-                semantic_mode_only.then_some(rank.mode_used),
-            ))
+            Ok((hits, mode_used))
         })();
         snapshot.rollback().map_err(RowCheckStageError::Storage)?;
-        let (hits, semantic_mode_only, mode_used) = projected?;
+        let (hits, mode_used) = projected?;
         self.recheck().map_err(|_| RowCheckStageError::Changed)?;
         Ok(BoundSemanticHitBatch {
             page,
             hits,
-            semantic_mode_only,
             mode_used,
         })
     }

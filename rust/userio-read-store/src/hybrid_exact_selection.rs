@@ -16,7 +16,7 @@ use crate::{
 pub(in super::super) struct BoundHybridExactSelection<'proof, 'store, 'request> {
     runtime: &'proof PrivateCombinedReadRuntime,
     bound: &'proof BoundConfiguredSemanticMessage<'store, 'request>,
-    page: ExactTextPageWithRank,
+    page: ExactTextPageWithRank<'proof>,
 }
 
 impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
@@ -72,6 +72,36 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
 }
 
 impl BoundHybridExactSelection<'_, '_, '_> {
+    /// Revalidate only this already-selected exact page within the same
+    /// final retained snapshot used for semantic rows. No new index query,
+    /// caller-supplied scope/terms or refill; policy uses actual current
+    /// owner/read capability proven in this transaction.
+    pub(in super::super) fn project_rechecked_current_exact_hits(
+        &self,
+        runtime: &PrivateCombinedReadRuntime,
+        bound: &BoundConfiguredSemanticMessage<'_, '_>,
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+    ) -> Result<Vec<serde_json::Value>, NativeReadReply> {
+        if !std::ptr::eq(self.runtime, runtime) || !std::ptr::eq(self.bound, bound) {
+            return Err(super::forbidden());
+        }
+        let (identity, params) = bound.rechecked_snapshot_metadata_inputs(runtime, snapshot)?;
+        if identity.user_id() != owner.user_id()
+            || params.mode != SemanticMessageMode::Hybrid
+            || params.match_type != SearchMatchType::Exact
+        {
+            return Err(super::forbidden());
+        }
+        self.page
+            .project_rechecked_selected_in_snapshot(
+                owner,
+                snapshot,
+                crate::workspace_chat_policy::ReadCapabilityFact::Enabled,
+            )
+            .map_err(|_| super::refused(503, "search unavailable"))
+    }
+
     /// Only same actual retained proof may supply this ordered suppression
     /// list. Its presence does not authorize or certify a semantic result.
     pub(in super::super) fn rechecked_rowids_for(
@@ -134,6 +164,59 @@ mod tests {
         (101,'fictional-configured-owner','chat','message',10,'alpha beta fictional author'),
         (102,'fictional-other-owner','chat','message',11,'alpha beta foreign fictional author');
         INSERT INTO search_fts(rowid,text) SELECT id,text FROM search_documents;").unwrap();
+    }
+
+    #[test]
+    fn retained_exact_display_rechecks_same_snapshot_and_refuses_changed_bound() {
+        let fixture = Fixture::new();
+        let path = configured_fixture(&fixture, "hybrid-current-exact.sqlite");
+        fixture_rows(&path);
+        let runtime = retained(&path);
+        let bound = runtime
+            .verify_private_retained_semantic_message("GET", ROUTE, &HEADERS)
+            .unwrap();
+        let selection = bound.select_private_hybrid_exact_rowids(&runtime).unwrap();
+        let (handle, _) = runtime.retained_pair();
+        let store = handle.service().store();
+        let snapshot = store.connection.unchecked_transaction().unwrap();
+        let (identity, _) = bound
+            .rechecked_snapshot_metadata_inputs(&runtime, &snapshot)
+            .unwrap();
+        let owner = AdmittedOwner::from_admission(identity.user_id()).unwrap();
+        let hits = selection
+            .project_rechecked_current_exact_hits(&runtime, &bound, &snapshot, &owner)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["message_id"], "telegram:a|42:1");
+        assert_eq!(hits[0]["match_type"], "exact");
+        assert!(hits[0]["analysis_policy"].is_object());
+        snapshot.rollback().unwrap();
+        let another = runtime
+            .verify_private_retained_semantic_message("GET", ROUTE, &HEADERS)
+            .unwrap();
+        let snapshot = store.connection.unchecked_transaction().unwrap();
+        assert!(selection
+            .project_rechecked_current_exact_hits(&runtime, &another, &snapshot, &owner)
+            .is_err());
+        snapshot.rollback().unwrap();
+        // Fictional edit after original exact selection; no second index
+        // query or replacement, and the original suppression IDs stay put.
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE messages SET body='changed unrelated' WHERE rowid=10",
+            [],
+        )
+        .unwrap();
+        let snapshot = store.connection.unchecked_transaction().unwrap();
+        assert!(selection
+            .project_rechecked_current_exact_hits(&runtime, &bound, &snapshot, &owner)
+            .unwrap()
+            .is_empty());
+        snapshot.rollback().unwrap();
+        assert_eq!(
+            selection.rechecked_rowids_for(&runtime, &bound).unwrap(),
+            &[10]
+        );
     }
 
     #[test]

@@ -9,7 +9,10 @@ use crate::{
         NormalizedLiveEvidence,
     },
     search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalRow, SearchFinalScope},
+    search_private_entry::attach_search_analysis_policy,
     search_routing::{SearchRouting, SearchRoutingError, SearchRoutingLocator},
+    workspace_chat_policy::ReadCapabilityFact,
+    workspace_chat_policy_reader::WorkspacePolicyReadError,
     AdmittedOwner, ReadStore,
 };
 use serde_json::Value;
@@ -30,6 +33,7 @@ pub(crate) enum ExactSearchError {
     Routing(SearchRoutingError),
     Projection(&'static str),
     Storage(rusqlite::Error),
+    Policy(WorkspacePolicyReadError),
 }
 
 /// Private typed exact-body match, not owner authority. The caller must pass
@@ -79,14 +83,135 @@ pub(crate) fn verify_exact_body_row<'s, 'a>(
 /// Internal ordered identity observation from the very same successfully
 /// projected, revalidated and committed read snapshot. IDs are not admission,
 /// content or public wire fields. The original page wrapper consumes results.
-pub(crate) struct ExactTextPageWithRank {
+pub(crate) struct ExactTextPageWithRank<'store> {
+    store: &'store ReadStore,
+    owner_id: String,
+    scope: RetainedExactScope,
+    terms: Vec<String>,
+    trusted_base_url: String,
     results: Vec<Value>,
     selected_rowids: Vec<i64>,
+    selected_locators: Vec<RetainedExactLocator>,
 }
 
-impl ExactTextPageWithRank {
+// Captured only from the actual original exact query and verified rows.
+// Never reconstructed from projected JSON, a request rowid or another page.
+struct RetainedExactScope {
+    source: Option<String>,
+    account_ref: Option<String>,
+    conversation_ids: Option<Vec<String>>,
+}
+struct RetainedExactLocator {
+    document_id: i64,
+    message_rowid: i64,
+    source: String,
+    account_ref: String,
+    conversation_id: String,
+    message_id: String,
+}
+impl RetainedExactLocator {
+    fn from_verified(row: &VerifiedExactBodyRow<'_, '_>) -> Self {
+        let row = &row.row;
+        Self {
+            document_id: row.document_id,
+            message_rowid: row.message_rowid,
+            source: row.source.clone(),
+            account_ref: row.account_ref.clone(),
+            conversation_id: row.conversation_id.clone(),
+            message_id: row.message_id.clone(),
+        }
+    }
+    fn borrowed(&self) -> SearchFinalLocator<'_> {
+        SearchFinalLocator {
+            document_id: self.document_id,
+            message_rowid: self.message_rowid,
+            source: &self.source,
+            account_ref: &self.account_ref,
+            conversation_id: &self.conversation_id,
+            message_id: &self.message_id,
+        }
+    }
+}
+
+impl ExactTextPageWithRank<'_> {
     pub(crate) fn selected_rowids(&self) -> &[i64] {
         &self.selected_rowids
+    }
+
+    /// The already-verified caller must still check its exact retained
+    /// request and current read capability inside this same transaction.
+    /// Re-read *only* the original selected locators; never rerun the index
+    /// selection, refill or replace a missing/edited row with another.
+    pub(crate) fn project_rechecked_selected_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+        read: ReadCapabilityFact,
+    ) -> Result<Vec<Value>, ExactSearchError> {
+        if !std::ptr::eq(&self.store.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || self.owner_id != owner.user_id()
+            || !matches!(read, ReadCapabilityFact::Enabled)
+        {
+            return Err(ExactSearchError::Revalidation(
+                ExactRevalidationError::EvidenceMismatch,
+            ));
+        }
+        if self.selected_locators.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conversations: Option<Vec<_>> = self
+            .scope
+            .conversation_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect());
+        let scope = SearchFinalScope {
+            source: self.scope.source.as_deref(),
+            account_ref: self.scope.account_ref.as_deref(),
+            conversation_ids: conversations.as_deref(),
+        };
+        let locators: Vec<_> = self
+            .selected_locators
+            .iter()
+            .map(RetainedExactLocator::borrowed)
+            .collect();
+        let rows = self
+            .store
+            .search_final_rows(owner, scope, &locators)
+            .map_err(ExactSearchError::Final)?;
+        let terms: Vec<_> = self.terms.iter().map(String::as_str).collect();
+        let mut eligible = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(verified) = verify_exact_body_row(self.store, owner, row, &terms)? {
+                eligible.push(verified);
+            }
+        }
+        // Both existing ordinary routing/fields and exact scoped workspace
+        // policy belong to the same current rows in the still-held snapshot.
+        let policies = eligible
+            .iter()
+            .map(|verified| {
+                self.store
+                    .workspace_policy_for_search_row_in_snapshot(
+                        owner,
+                        &verified.row,
+                        snapshot,
+                        read,
+                    )
+                    .map_err(ExactSearchError::Policy)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut results =
+            self.store
+                .project_verified_exact_body_rows(owner, eligible, &self.trusted_base_url)?;
+        if results.len() != policies.len() {
+            return Err(ExactSearchError::Projection("search policy correlation"));
+        }
+        for (hit, policy) in results.iter_mut().zip(policies) {
+            attach_search_analysis_policy(hit, policy)
+                .map_err(|_| ExactSearchError::Projection("search policy correlation"))?;
+        }
+        Ok(results)
     }
 }
 
@@ -117,22 +242,35 @@ impl ReadStore {
 
     /// Same ordinary query path and snapshot as the existing wrapper. No
     /// second candidate query, caller-provided row IDs or additional reads.
-    pub(crate) fn exact_search_text_page_with_rank(
-        &self,
+    pub(crate) fn exact_search_text_page_with_rank<'store>(
+        &'store self,
         owner: &AdmittedOwner<'_>,
         scope: ExactTextScope<'_>,
         raw_query: &str,
         limit: i64,
         offset: i64,
         trusted_base_url: &str,
-    ) -> Result<ExactTextPageWithRank, ExactSearchError> {
+    ) -> Result<ExactTextPageWithRank<'store>, ExactSearchError> {
+        let retained_scope = RetainedExactScope {
+            source: scope.source.map(str::to_owned),
+            account_ref: scope.account_ref.map(str::to_owned),
+            conversation_ids: scope
+                .conversation_ids
+                .map(|ids| ids.iter().map(|id| (*id).to_owned()).collect()),
+        };
         let normalized_query = normalize_search_text(raw_query);
         let terms = prepare_normalized_query(&normalized_query)
             .map_err(|_| ExactSearchError::InvalidQuery)?;
         let Some(terms) = terms else {
             return Ok(ExactTextPageWithRank {
+                store: self,
+                owner_id: owner.user_id().to_owned(),
+                scope: retained_scope,
+                terms: Vec::new(),
+                trusted_base_url: trusted_base_url.to_owned(),
                 results: Vec::new(),
                 selected_rowids: Vec::new(),
+                selected_locators: Vec::new(),
             });
         };
         if terms.requires_unindexed() {
@@ -179,11 +317,26 @@ impl ReadStore {
             .iter()
             .map(|verified| verified.row.message_rowid)
             .collect();
+        let selected_locators = eligible
+            .iter()
+            .map(RetainedExactLocator::from_verified)
+            .collect();
+        let retained_terms = terms
+            .tokens
+            .iter()
+            .map(|token| (*token).to_owned())
+            .collect();
         let results = self.project_verified_exact_body_rows(owner, eligible, trusted_base_url)?;
         snapshot.commit().map_err(ExactSearchError::Storage)?;
         Ok(ExactTextPageWithRank {
+            store: self,
+            owner_id: owner.user_id().to_owned(),
+            scope: retained_scope,
+            terms: retained_terms,
+            trusted_base_url: trusted_base_url.to_owned(),
             results,
             selected_rowids,
+            selected_locators,
         })
     }
 
@@ -303,125 +456,5 @@ pub(crate) fn project_selected_search_hit(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rusqlite::Connection;
-    fn fixture() -> (ReadStore, Value) {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!(
-            "../tests/fixtures/search_exact_composition.sql"
-        ))
-        .unwrap();
-        db.execute_batch("PRAGMA query_only=ON;").unwrap();
-        let cases: Value = Value::Array(
-            [
-                include_str!("../tests/fixtures/search_exact_composition.json"),
-                include_str!("../tests/fixtures/search_exact_composition_filters.json"),
-            ]
-            .into_iter()
-            .flat_map(|fixture| serde_json::from_str::<Vec<Value>>(fixture).unwrap())
-            .collect(),
-        );
-        (ReadStore { connection: db }, cases)
-    }
-    fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-        v[k].as_str().unwrap()
-    }
-    #[test]
-    fn exact_existing_supported_page_full_projection() {
-        let (db, fixture) = fixture();
-        for case in fixture.as_array().unwrap() {
-            let owner = AdmittedOwner::from_admission(text(case, "owner")).unwrap();
-            let ids: Option<Vec<_>> = case["conversation_ids"]
-                .as_array()
-                .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect());
-            let scope = ExactTextScope {
-                source: case["source"].as_str(),
-                account_ref: case["account_ref"].as_str(),
-                conversation_ids: ids.as_deref(),
-            };
-            let result = db.exact_search_text_page(
-                &owner,
-                scope,
-                text(case, "query"),
-                case["limit"].as_i64().unwrap(),
-                case["offset"].as_i64().unwrap(),
-                text(case, "base_url"),
-            );
-            if let Some(error) = case["native_error"].as_str() {
-                assert!(
-                    matches!(result,Err(ExactSearchError::Projection(e)) if e==error),
-                    "{}",
-                    case["name"]
-                );
-            } else {
-                assert_eq!(
-                    serde_json::json!(result.unwrap()),
-                    case["expected_native"],
-                    "{}",
-                    case["name"]
-                );
-            }
-        }
-    }
-    #[test]
-    fn selected_rank_ids_are_actual_same_page_and_not_foreign_alias_or_deleted() {
-        let (db, _) = fixture();
-        let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
-        let scope = || ExactTextScope {
-            source: Some("telegram"),
-            account_ref: None,
-            conversation_ids: None,
-        };
-        let page = db
-            .exact_search_text_page_with_rank(
-                &owner,
-                scope(),
-                "alpha beta",
-                20,
-                0,
-                "https://fixture.invalid",
-            )
-            .unwrap();
-        assert_eq!(page.selected_rowids(), &[13, 10]);
-        let old_page = db
-            .exact_search_text_page(
-                &owner,
-                scope(),
-                "alpha beta",
-                20,
-                0,
-                "https://fixture.invalid",
-            )
-            .unwrap();
-        assert_eq!(page.results, old_page);
-        let page = db
-            .exact_search_text_page_with_rank(
-                &owner,
-                scope(),
-                "alpha beta",
-                1,
-                1,
-                "https://fixture.invalid",
-            )
-            .unwrap();
-        assert_eq!(page.selected_rowids(), &[10]);
-    }
-
-    #[test]
-    fn unsupported_short_never_falls_back_to_unindexed_database() {
-        let db = ReadStore {
-            connection: Connection::open_in_memory().unwrap(),
-        };
-        let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
-        let scope = ExactTextScope {
-            source: None,
-            account_ref: None,
-            conversation_ids: None,
-        };
-        assert!(matches!(
-            db.exact_search_text_page(&owner, scope, "ab", 20, 0, ""),
-            Err(ExactSearchError::UnsupportedUnindexed)
-        ));
-    }
-}
+#[path = "search_exact_composition_tests.rs"]
+mod tests;
