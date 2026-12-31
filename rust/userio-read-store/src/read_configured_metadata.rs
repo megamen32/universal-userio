@@ -1,4 +1,4 @@
-//! Private proof for six existing configured-service ordinary owner metadata
+//! Private proof for seven existing configured-service ordinary owner metadata
 //! GET paths only. No public receiver, other target, or fallback principal.
 //! The request proof is minted by actual verification, not by caller identity,
 //! inferred scope, or lack of a refusal.
@@ -25,6 +25,7 @@ enum ConfiguredMetadataTarget {
     Send,
     Context,
     ConnectionPrincipal,
+    IncomingWebhookStatus,
 }
 
 impl ConfiguredMetadataTarget {
@@ -36,6 +37,7 @@ impl ConfiguredMetadataTarget {
             "/v1/preferences/send" => Some(Self::Send),
             "/v1/preferences/context" => Some(Self::Context),
             "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
+            "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             _ => None,
         }
     }
@@ -48,6 +50,7 @@ impl ConfiguredMetadataTarget {
             Self::Send => "/v1/preferences/send",
             Self::Context => "/v1/preferences/context",
             Self::ConnectionPrincipal => "/v1/connection-principal",
+            Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
         }
     }
 
@@ -58,7 +61,7 @@ impl ConfiguredMetadataTarget {
             Self::Capabilities => Some(VerifiedOwnerTarget::CapabilityPreferences { query: &[] }),
             Self::Send => Some(VerifiedOwnerTarget::SendPreference { query: &[] }),
             Self::Context => Some(VerifiedOwnerTarget::ContextPreference { query: &[] }),
-            Self::ConnectionPrincipal => None,
+            Self::ConnectionPrincipal | Self::IncomingWebhookStatus => None,
         }
     }
 }
@@ -75,7 +78,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Capabilities
             | ConfiguredMetadataTarget::Send
             | ConfiguredMetadataTarget::Context
-            | ConfiguredMetadataTarget::ConnectionPrincipal,
+            | ConfiguredMetadataTarget::ConnectionPrincipal
+            | ConfiguredMetadataTarget::IncomingWebhookStatus,
         ) => true,
         None => false,
     }
@@ -102,6 +106,28 @@ pub(super) struct BoundConfiguredMetadata<'s, 'r> {
     capabilities: ObservedMetadataCapabilities,
     raw_target: &'r str,
     target: ConfiguredMetadataTarget,
+}
+
+/// Single-use, exact configured webhook self-metadata receipt. Its fields
+/// are private to the configured request verifier; no caller can construct
+/// it from an owner ID or resource capability. The separate projection
+/// rechecks that both verified configured owners still name the same owner
+/// on the same retained store before and after the fixed read.
+pub(crate) struct ConfiguredWebhookMetadataReceipt<'a, 's> {
+    store: &'a ReadStore,
+    outer: &'a VerifiedConfiguredOwner<'s>,
+    inner: &'a VerifiedConfiguredOwner<'s>,
+}
+
+impl ConfiguredWebhookMetadataReceipt<'_, '_> {
+    pub(crate) fn owner_for(&self, store: &ReadStore) -> Option<&str> {
+        if !std::ptr::eq(self.store, store) {
+            return None;
+        }
+        let outer = self.outer.current_identity(store).ok()?;
+        let inner = self.inner.current_identity(store).ok()?;
+        (outer == inner && inner.role() == "owner").then(|| inner.user_id())
+    }
 }
 
 fn unavailable() -> NativeReadReply {
@@ -281,6 +307,22 @@ impl NativeReadRuntimeHandle {
                     "can_manage": false,
                 }),
             });
+        }
+
+        // Legacy configured owner may read only their own incoming webhook
+        // settings display independently of the resource read capability.
+        // Consume an exact self-metadata receipt, not AdmittedOwner or a
+        // manufactured ReadCapabilityFact. The existing read-gated webhook
+        // helper remains independently protected.
+        if bound.target == ConfiguredMetadataTarget::IncomingWebhookStatus {
+            let body = store
+                .configured_incoming_webhook_status(ConfiguredWebhookMetadataReceipt {
+                    store,
+                    outer,
+                    inner,
+                })
+                .map_err(|_| unavailable())?;
+            return Ok(NativeReadReply { status: 200, body });
         }
 
         // Positive same-store configured verification, observed capability

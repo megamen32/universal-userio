@@ -334,6 +334,7 @@ fn configured_raw_transport_keeps_exact_metadata_targets() {
         SEND_ROUTE,
         CONTEXT_ROUTE,
         PRINCIPAL_ROUTE,
+        "/v1/webhooks/incoming",
     ] {
         assert!(super::super::configured_metadata_target_supported(target));
     }
@@ -373,5 +374,43 @@ fn configured_principal_bound_receipt_never_displays_another_owner() {
         runtime.serve_private_configured_metadata(ticket).status,
         503
     );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn configured_webhook_receipt_refuses_changed_owner_before_projection() {
+    let fixture = Fixture::new();
+    let path = configured_fixture(&fixture, "configured-webhook-owner.sqlite");
+    let edit = Connection::open(&path).unwrap();
+    edit.execute_batch(
+        "CREATE TABLE user_webhook_settings(user_id TEXT PRIMARY KEY,enabled INTEGER,
+           endpoint TEXT,secret_ref TEXT,include_message_text INTEGER,
+           last_attempt_at REAL,last_success_at REAL,last_error TEXT);
+         INSERT INTO user_webhook_settings VALUES
+           ('fictional-other-owner',1,'https://fictional.invalid/foreign',
+            'foreign-marker',0,NULL,NULL,'');",
+    )
+    .unwrap();
+    drop(edit);
+    let selection = selected(path.to_str().unwrap(), None);
+    let runtime =
+        compose_read_runtime(&selection, Some(proof(&selection, &path, None, None))).unwrap();
+    let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
+    let target = "/v1/webhooks/incoming";
+    let ticket = runtime
+        .verify_private_configured_metadata(&policy, "GET", target, &HEADER, 10.0)
+        .unwrap();
+
+    let edit = Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE settings SET value='fictional-other-owner' WHERE key='service_owner_user_id'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    let reply = runtime.serve_private_configured_metadata(ticket);
+    assert_eq!(reply.status, 503);
+    assert!(!reply.body.to_string().contains("foreign"));
     assert_eq!(fs::read(&path).unwrap(), before);
 }

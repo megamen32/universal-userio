@@ -40,7 +40,7 @@ fn request<'a>(
 }
 
 #[test]
-fn raw_header_to_actual_verified_six_metadata_routes_and_no_others() {
+fn raw_header_to_actual_verified_ordinary_metadata_routes_and_unknown_refusal() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
     let before = fs::read(&path).unwrap();
@@ -397,6 +397,134 @@ fn actual_primary_mcp_socket_stored_owner_read_and_scope_refusals() {
     let reply = primary_request(&transport, good, &wrong, true);
     assert!(matches!(reply.status, 403 | 503));
     assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn raw_configured_webhook_metadata_has_no_resource_read_grant() {
+    let f = Fixture::new();
+    let path = configured_fixture(&f, "raw-webhook-metadata.sqlite");
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute_batch(
+        "CREATE TABLE user_webhook_settings(user_id TEXT PRIMARY KEY,enabled INTEGER,
+           endpoint TEXT,secret_ref TEXT,include_message_text INTEGER,
+           last_attempt_at REAL,last_success_at REAL,last_error TEXT,cursor INTEGER);
+         INSERT INTO user_webhook_settings VALUES
+           ('fictional-configured-owner',1,'https://fictional.invalid/own',
+            'fictional-secret-presence-only',0,10.5,9.25,'fictional error',77),
+           ('fictional-other-owner',0,'https://fictional.invalid/foreign',
+            'foreign-secret-marker',1,NULL,NULL,'foreign error',88);",
+    )
+    .unwrap();
+    drop(edit);
+    let read = select_startup(|name| match name {
+        "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+        "USERIO_RELEASE_FILE" | "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
+        _ => panic!("unexpected fictional selector"),
+    })
+    .unwrap();
+    let auth = fictional_auth_startup("fictional-native-raw", "").unwrap();
+    let runtime = fictional_pair(read, auth)
+        .unwrap()
+        .open_combined_read_runtime()
+        .unwrap();
+    let transport = NativeConfiguredMetadataTransport { runtime };
+    let other_f = Fixture::new();
+    let (other, _) = fixture(&other_f);
+    let target = "/v1/webhooks/incoming";
+    let good = format!("Authorization: {AUTH}\r\n");
+    let expected = json!({
+        "configured":true,"enabled":true,"endpoint":"https://fictional.invalid/own",
+        "include_message_text":false,"secret_configured":true,
+        "last_attempt_at":10.5,"last_success_at":9.25,"last_error":"fictional error"
+    });
+
+    // Configured service owner has read=false in configured_fixture. This is
+    // legacy self configuration display, not a resource read capability.
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, expected);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let text = reply.body.to_string();
+    for hidden in [
+        "fictional-secret-presence-only",
+        "foreign",
+        "cursor",
+        "secret_ref",
+    ] {
+        assert!(!text.contains(hidden));
+    }
+
+    for headers in ["Authorization: Bearer fictional-other\r\n", ""] {
+        let req = request(&transport, "GET", target, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", target, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", target, &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    for alias in [
+        "/v1/webhooks/incoming?owner=fictional-other-owner",
+        "/v1/webhooks/incoming?",
+        "/v1/webhooks/incoming/",
+        "/v1/webhooks/%69ncoming",
+    ] {
+        let req = request(&transport, "GET", alias, &good).unwrap();
+        assert!(transport.serve_received(req).is_none());
+    }
+    // A genuinely successful metadata response does not activate resource
+    // reads or sending. The capability response remains unchanged.
+    let req = request(&transport, "GET", "/v1/preferences/capabilities", &good).unwrap();
+    let capability = transport.serve_received(req).unwrap();
+    assert_eq!(capability.body["capabilities"]["read"], false);
+    assert_eq!(capability.body["capabilities"]["send"], false);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().body, expected);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE user_webhook_settings SET secret_ref=x'0102' WHERE user_id='fictional-configured-owner'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute(
+        "DELETE FROM user_webhook_settings WHERE user_id='fictional-configured-owner'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", target, &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body,
+        json!({
+            "configured":false,"enabled":false,"endpoint":"","include_message_text":false,
+            "secret_configured":false,"last_attempt_at":null,"last_success_at":null,"last_error":""
+        })
+    );
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }

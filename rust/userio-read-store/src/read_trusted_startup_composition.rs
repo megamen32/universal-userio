@@ -489,6 +489,7 @@ mod writer_startup_descriptor;
 
 #[path = "read_configured_metadata.rs"]
 mod configured_metadata;
+pub(crate) use configured_metadata::ConfiguredWebhookMetadataReceipt;
 
 #[cfg(feature = "raw-http-transport")]
 pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {

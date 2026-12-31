@@ -1,6 +1,8 @@
 //! Existing private incoming-webhook status display only. Never return the
 //! stored secret reference itself, cursor, or delivery/attempt machinery.
 //! No configuration update, connection to endpoint, or public route.
+#[cfg(unix)]
+use crate::read_process_startup::trusted_composition::ConfiguredWebhookMetadataReceipt;
 use crate::{
     workspace_chat_policy::ReadCapabilityFact,
     workspace_chat_policy_reader::{require_verified_read, WorkspacePolicyReadError},
@@ -15,10 +17,38 @@ impl ReadStore {
         read: ReadCapabilityFact,
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
+        self.project_incoming_webhook_status(owner.user_id())
+    }
+
+    /// The configured bearer has a separate exact legacy self-metadata
+    /// receipt. This does not bypass the ordinary admitted-resource helper
+    /// or create a read capability. Keep the receipt on the same store and
+    /// refuse any owner change around the fixed read.
+    #[cfg(unix)]
+    pub(crate) fn configured_incoming_webhook_status(
+        &self,
+        receipt: ConfiguredWebhookMetadataReceipt<'_, '_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        let owner_id = receipt
+            .owner_for(self)
+            .ok_or(WorkspacePolicyReadError::InvalidStoredFacts)?;
+        let body = self.project_incoming_webhook_status(owner_id)?;
+        if receipt.owner_for(self) != Some(owner_id) {
+            return Err(WorkspacePolicyReadError::InvalidStoredFacts);
+        }
+        Ok(body)
+    }
+
+    // One restricted private SQL projection. Only the two verified gates
+    // above may call it; no public/raw owner ID or credential accessor.
+    fn project_incoming_webhook_status(
+        &self,
+        owner_id: &str,
+    ) -> Result<Value, WorkspacePolicyReadError> {
         let snapshot = self.connection.unchecked_transaction()?;
         let result = (|| {
             let mut statement = snapshot.prepare(include_str!("webhook_status_read.sql"))?;
-            let mut rows = statement.query([owner.user_id()])?;
+            let mut rows = statement.query([owner_id])?;
             let Some(row) = rows.next()? else {
                 return Ok(
                     json!({"configured":false,"enabled":false,"endpoint":"","include_message_text":false,
