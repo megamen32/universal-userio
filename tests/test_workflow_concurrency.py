@@ -3,6 +3,7 @@
 No GitHub access. Reference availability uses a bounded local Git index read.
 """
 from collections import Counter
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 import shlex
 import subprocess
@@ -20,6 +21,18 @@ def _triggers(workflow):
     # PyYAML parses a bare `on` key as boolean True (YAML 1.1).
     triggers = workflow.get(True) or workflow.get('on') or {}
     return [triggers] if isinstance(triggers, str) else triggers
+
+
+def test_matrix_terminal_rechecks_changed_bridge_components():
+    workflow = yaml.safe_load((WORKFLOW_DIR / 'matrix-terminal-receipt.yml').read_text())
+    patterns = _triggers(workflow)['pull_request']['paths']
+    bridge = ROOT / 'src/universal_userio/voice/agentcall_bridge'
+    components = sorted(path.relative_to(ROOT).as_posix() for path in bridge.rglob('*.py'))
+    assert components
+    # A PR changing only one extracted bridge component must still run this
+    # terminal acceptance job; the compatibility entrypoint may not change.
+    missed = [path for path in components if not any(fnmatchcase(path, pattern) for pattern in patterns)]
+    assert not missed, f'bridge components missing from terminal CI paths: {missed}'
 
 
 def _offenders():
