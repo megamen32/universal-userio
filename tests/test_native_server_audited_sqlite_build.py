@@ -49,3 +49,66 @@ def test_selected_binary_build_uses_pinned_bundled_feature_and_runtime_check():
         block=lock.split('name = "libsqlite3-sys"\n',1)[1].split("[[package]]",1)[0]
         assert 'version = "0.35.0"' in block and '"cc",' in block
         assert '133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f' in block
+
+
+def _audited_build_recipe(kind):
+    """Select the exact environment/command boundary that launches bundled SQLite."""
+    if kind == "docker":
+        docker = (ROOT / "Dockerfile").read_text()
+        lines = docker.split("AS native-server-build", 1)[1].split("FROM ", 1)[0].splitlines()
+        commands = []
+        for line in lines:
+            if line.startswith("ENV LIBSQLITE3_"):
+                commands.append("export " + line.removeprefix("ENV "))
+            elif line.startswith("RUN test -z ") and "LIBSQLITE3_FLAGS" in line:
+                commands.append(line.removeprefix("RUN "))
+            elif line.startswith("RUN cargo build "):
+                commands.append(line.removeprefix("RUN "))
+                break
+        return "\n".join(commands)
+    workflow = (ROOT / ".github/workflows/public-build.yml").read_text()
+    step = workflow.split(f"      - name: {kind}\n", 1)[1].split("\n      - ", 1)[0]
+    commands = []
+    for line in step.splitlines():
+        command = line.strip()
+        if command.startswith("export LIBSQLITE3_") or (
+            command.startswith("test -z ") and "LIBSQLITE3_FLAGS" in command
+        ):
+            commands.append(command)
+        elif command.startswith("cargo ") and "--all-features" in command:
+            # Keep the actual cargo invocation; its output tee is not relevant
+            # to the environment delivered to the subprocess.
+            commands.append(command.split(" | tee ", 1)[0])
+    return "\n".join(commands)
+
+
+@pytest.mark.parametrize("kind", [
+    "docker",
+    "Test standalone scoped Rust SQLite read-store slice",
+    "Test native standalone loopback process",
+])
+def test_audited_build_passes_explicit_linux_locking_option_and_rejects_overrides(tmp_path, kind):
+    """Exercise the selected build launch with a recording, no-build cargo stub."""
+    import subprocess
+
+    cargo = tmp_path / "cargo"
+    cargo.write_text('#!/bin/sh\nprintf "%s|%s\\n" "${LIBSQLITE3_FLAGS:-missing}" "${LIBSQLITE3_SYS_USE_PKG_CONFIG:-missing}"\n')
+    cargo.chmod(0o755)
+    recipe = _audited_build_recipe(kind)
+    assert "cargo " in recipe
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path)}
+
+    def launch(extra):
+        return subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", recipe],
+                              env={**env, **extra}, capture_output=True, text=True, timeout=5)
+
+    clean = launch({})
+    assert clean.returncode == 0, clean.stderr
+    expected = "SQLITE_ENABLE_LOCKING_STYLE=0|0\n" * (2 if kind == "Test native standalone loopback process" else 1)
+    assert clean.stdout == expected
+    assert launch({"LIBSQLITE3_SYS_USE_PKG_CONFIG": "1"}).stdout == expected
+    for name in ("LIBSQLITE3_FLAGS", "SQLITE_MAX_VARIABLE_NUMBER", "SQLITE_MAX_EXPR_DEPTH",
+                 "SQLITE_MAX_COLUMN", "CFLAGS", "CPPFLAGS"):
+        refused = launch({name: "unreviewed"})
+        assert refused.returncode != 0, name
+        assert refused.stdout == "", name
