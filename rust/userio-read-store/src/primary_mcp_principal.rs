@@ -65,6 +65,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
             Self::Configured(..) => matches!(
                 tool,
                 PrimaryReadTool::Triage
+                    | PrimaryReadTool::ExactCombinedSearch
                     | PrimaryReadTool::WorkspaceExclusionsList
                     | PrimaryReadTool::WorkspaceClaimLog
                     | PrimaryReadTool::WorkspacePolicyGet

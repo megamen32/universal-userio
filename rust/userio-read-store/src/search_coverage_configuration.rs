@@ -245,6 +245,80 @@ impl PrivateCombinedReadRuntime {
 mod text_coverage_cache;
 pub(in crate::read_process_startup::trusted_composition) use text_coverage_cache::TextCoverageCache;
 
+/// Complete exact MCP text page plus real legacy coverage from the retained process cache.
+pub(in crate::read_process_startup::trusted_composition) fn primary_configured_exact_mcp_search<
+    'store,
+>(
+    store: &'store ReadStore,
+    cache: &std::cell::RefCell<TextCoverageCache>,
+    outer: &VerifiedConfiguredOwner<'store>,
+    inner: &VerifiedConfiguredOwner<'store>,
+    arguments: &serde_json::Value,
+) -> Result<serde_json::Value, NativeReadReply> {
+    use crate::search_coverage_projection::{project_search_coverage, TextCoverageFacts};
+    let identity = outer.current_identity(store).map_err(|_| unavailable())?;
+    if identity != inner.current_identity(store).map_err(|_| unavailable())? {
+        return Err(unavailable());
+    }
+    let owner = crate::AdmittedOwner::from_admission(identity.user_id()).ok_or_else(unavailable)?;
+    let saved = read_saved_fields(store, inner)?;
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+        return Err(unavailable());
+    }
+    let page =
+        crate::search_attachment_exact::combined_final::mcp_request::primary_configured_exact_page(
+            store, outer, inner, arguments,
+        )
+        .map_err(|_| unavailable())?;
+    let snapshot = store
+        .connection
+        .unchecked_transaction()
+        .map_err(|_| unavailable())?;
+    for receipt in [outer, inner] {
+        let cap = store
+            .configured_capabilities_in_snapshot(receipt, &snapshot)
+            .map_err(|_| unavailable())?;
+        if !cap.read() || !cap.download() {
+            return Err(unavailable());
+        }
+    }
+    let mut cache = cache.try_borrow_mut().map_err(|_| unavailable())?;
+    let mut pending =
+        cache.observe_text_in_snapshot(store, inner, &snapshot, None, std::time::Instant::now())?;
+    let saved = read_saved_fields(store, inner)?;
+    if effective_identity(&saved, &select_current_process_defaults()?)?.is_some() {
+        return Err(unavailable());
+    }
+    let scope = page.scope.iter().map(String::as_str).collect::<Vec<_>>();
+    let coverage = project_search_coverage(
+        &owner,
+        CoverageConfiguration::NotConfigured,
+        &scope,
+        Some(&TextCoverageFacts {
+            owner: identity.user_id(),
+            fingerprint: None,
+            messages: pending.counts.messages,
+            conversations: pending.counts.conversations,
+            age: pending.age,
+        }),
+        None,
+        None,
+    )
+    .map_err(|_| unavailable())?;
+    snapshot.commit().map_err(|_| unavailable())?;
+    outer.current_identity(store).map_err(|_| unavailable())?;
+    inner.current_identity(store).map_err(|_| unavailable())?;
+    cache.publish_text(&mut pending);
+    let next = page
+        .offset
+        .checked_add(page.results.len() as i64)
+        .ok_or_else(unavailable)?;
+    Ok(
+        serde_json::json!({"ok":true,"results":page.results,"offset":page.offset,"limit":page.limit,
+        "next_offset":next,"mode_used":"text","semantic":{"available":false,"reason":"not_requested"},"coverage":coverage}),
+    )
+}
+
 #[path = "search_retained_exact_handler.rs"]
 mod retained_exact_handler;
 

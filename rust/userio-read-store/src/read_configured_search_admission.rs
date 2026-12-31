@@ -292,7 +292,7 @@ mod configured_semantic_admission;
 
 #[path = "search_coverage_configuration.rs"]
 mod coverage_configuration;
-pub(super) use coverage_configuration::TextCoverageCache;
+pub(super) use coverage_configuration::{primary_configured_exact_mcp_search, TextCoverageCache};
 
 #[cfg(test)]
 #[path = "read_configured_search_admission_tests.rs"]

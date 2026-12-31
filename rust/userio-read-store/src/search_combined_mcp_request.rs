@@ -264,8 +264,93 @@ impl McpSearchOptions {
     }
 }
 
-// Real MCP authority/route receipt is absent. Until it exists this module
-// offers no production composition function, including no GET-to-MCP fallback.
+/// Actual configured primary caller, after both retained credential observations.
+pub(crate) struct PrimaryExactPage {
+    pub(crate) results: Vec<Value>,
+    pub(crate) offset: i64,
+    pub(crate) limit: i64,
+    pub(crate) scope: Vec<String>,
+}
+
+pub(crate) fn primary_configured_exact_page(
+    store: &ReadStore,
+    outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    args: &Value,
+) -> Result<PrimaryExactPage, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    if opts.scope != "message"
+        || opts.mode != "text"
+        || opts.match_type != "exact"
+        || !opts.message_id.is_empty()
+        || !opts.conversation_id.is_empty()
+        || opts.text.is_empty()
+    {
+        return Err(());
+    }
+    let identity = outer.current_identity(store).map_err(|_| ())?;
+    if identity != inner.current_identity(store).map_err(|_| ())? {
+        return Err(());
+    }
+    let owner = crate::AdmittedOwner::from_admission(identity.user_id()).ok_or(())?;
+    let snapshot = store.connection.unchecked_transaction().map_err(|_| ())?;
+    let out = store
+        .configured_capabilities_in_snapshot(outer, &snapshot)
+        .map_err(|_| ())?;
+    let inn = store
+        .configured_capabilities_in_snapshot(inner, &snapshot)
+        .map_err(|_| ())?;
+    if !out.read() || !out.download() || !inn.read() || !inn.download() {
+        return Err(());
+    }
+    snapshot.commit().map_err(|_| ())?;
+    let ids = opts
+        .conversation_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let fact = VerifiedAttachmentRead {
+        owner: &owner,
+        scope: crate::search_exact_page::ExactTextScope {
+            source: opts.source.as_deref(),
+            account_ref: (!opts.account_ref.is_empty()).then_some(opts.account_ref.as_str()),
+            conversation_ids: (!ids.is_empty()).then_some(ids.as_slice()),
+        },
+        capabilities: crate::verified_read_admission::VerifiedCapabilityMask {
+            read: out.read() && inn.read(),
+            download: out.download() && inn.download(),
+            send: false,
+        },
+        query: &opts.text,
+        offset: opts.offset,
+        limit: opts.limit,
+    };
+    let page = store
+        .complete_private_combined_exact_page(&fact)
+        .map_err(|_| ())?;
+    if !opts.matches_combined_fact(store, &fact, &page, &opts.ignored) {
+        return Err(());
+    }
+    let super::CombinedPageOutcome::Complete { results, .. } = page.outcome() else {
+        return Err(());
+    };
+    let results = results
+        .iter()
+        .filter(|hit| {
+            !hit.get("conversation_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| opts.ignored.contains(id))
+        })
+        .cloned()
+        .collect();
+    Ok(PrimaryExactPage {
+        results,
+        offset: opts.offset,
+        limit: opts.limit,
+        scope: opts.conversation_ids.clone(),
+    })
+}
+
 #[cfg(test)]
 #[path = "search_combined_mcp_request_tests.rs"]
 mod tests;

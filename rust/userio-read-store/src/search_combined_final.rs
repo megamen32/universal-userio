@@ -494,4 +494,4 @@ mod tests;
 
 // Pure MCP request contract; no native MCP authority adapter is present.
 #[path = "search_combined_mcp_request.rs"]
-mod mcp_request;
+pub(crate) mod mcp_request;
