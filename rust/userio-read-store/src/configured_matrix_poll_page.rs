@@ -128,8 +128,11 @@ fn project_room_sequence(
         let remaining_limit = limit
             .checked_sub(consumed)
             .ok_or(PrivateMatrixPollError::InvalidProjection)?;
-        let result = if room.limited {
-            if prior.is_empty() || room.prev_batch.as_deref().is_none_or(str::is_empty) {
+        // The connected legacy worker passes cursor or "". A limited
+        // initial snapshot imports the recent ordinary timeline only; a
+        // known subsequent cursor must bridge the exact provider gap.
+        let result = if room.limited && !prior.is_empty() {
+            if room.prev_batch.as_deref().is_none_or(str::is_empty) {
                 return Err(PrivateMatrixPollError::MissingHistoryToken);
             }
             gap(room, remaining_limit, &mut shared_calls)?
@@ -335,6 +338,14 @@ mod tests {
             prev_batch: None,
             events: vec![event("$new")],
         }];
+        let initial =
+            project_room_sequence(&missing, "@own:fixture.invalid", true, "", 5, |_, _, _| {
+                panic!("initial limited snapshot must not request gap")
+            })
+            .unwrap();
+        assert_eq!(initial.consumed, 1);
+        assert_eq!(initial.gap_calls, 0);
+        assert_eq!(initial.rows[0]["event_id"], "$new");
         assert!(matches!(
             project_room_sequence(
                 &missing,
