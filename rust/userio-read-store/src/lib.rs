@@ -51,6 +51,9 @@ mod search_message_triggers;
 // Unactivated fixed phone alias table schema; no alias row access.
 #[allow(dead_code)]
 mod phone_alias_base_schema;
+// Private fixed empty contact address alias schema, no mapping or activation.
+#[allow(dead_code)]
+mod contact_address_alias_base_schema;
 // Unactivated fixed ordinary base table creation; no writable initializer.
 #[allow(dead_code)]
 mod ordinary_message_base_schema;
