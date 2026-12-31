@@ -964,6 +964,11 @@ def _conversation_context(
     return latest, unread
 
 
+def _found_cte_prefix(sqlite_version: tuple[int, int, int]) -> str:
+    # SQLite 3.35 added the planner hint; older runtimes use a plain CTE.
+    return "WITH found AS MATERIALIZED (" if sqlite_version >= (3, 35, 0) else "WITH found AS ("
+
+
 def search_conversations(store: Any, query: str, *, source: str|None=None, account_ref: str|None=None,
                          limit: int=100, user_id: str|None=None,
                          match_type: str='all', offset: int=0) -> list[dict[str,object]]:
@@ -998,11 +1003,12 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         tokens, exact_match, uid, store.capability_enabled('download', user_id=uid)
     )
     with store._lock:
-        # Reuse the FTS hits to recover the winning row without re-running MATCH.
+        # Share the FTS query between page selection and winner recovery.
+        # Force reuse of the hits when the SQLite runtime supports the hint.
         # Contact hits have priority; otherwise the newest hit wins, with the
         # document ID breaking timestamp ties just as in message search.
         exact = store._connection.execute(
-            "WITH found AS MATERIALIZED (" + found + "),"
+            _found_cte_prefix(sqlite3.sqlite_version_info) + found + "),"
             " page AS (SELECT c.id AS conversation_id,c.user_id,"
             " MAX(d.kind='contact') AS priority,MAX(m.received_at) AS latest"
             " FROM found CROSS JOIN search_documents d ON d.id=found.id"
