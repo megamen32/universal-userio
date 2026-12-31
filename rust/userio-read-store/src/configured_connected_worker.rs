@@ -3,11 +3,13 @@
 //! This worker is an internal owned iteration, not deployment activation.
 use super::{
     configured_connected_poll_source::{
-        ConnectedPollCursor, ConnectedSlotRunReceipt, SelectedEmailSlot, SelectedMaxSlot,
+        ConnectedOwnerPollError, ConnectedPollCursor, ConnectedSlotRunReceipt, SelectedEmailSlot,
+        SelectedMaxSlot,
     },
+    configured_global_connected_poll_source::GlobalConnectedPollSource,
     configured_gmail_connected_source::run_selected_gmail_slot,
     configured_max_poll_source::run_selected_max_slot,
-    VerifiedConfiguredOwner,
+    ConfiguredOwnerError, VerifiedConfiguredOwner,
 };
 use crate::{read_process_startup::trusted_composition::ActivatedPrimaryStage, ReadStore};
 use rusqlite::Connection;
@@ -128,39 +130,61 @@ impl ConnectedPollWorker {
         if self.poisoned {
             return Err("connected worker requires recovery");
         }
-        let result = primary.with_connected_owner(|store, owner, writer| {
-            let identity = owner
-                .current_identity(store)
-                .map_err(|_| "connected owner changed")?;
-            let source = owner
-                .observe_configured_connected_poll_source(store)
-                .map_err(|_| "connected selection unavailable")?;
-            let batch = source
-                .next_batch(&mut self.cursor)
-                .map_err(|_| "connected selection changed")?;
+        let result = primary.with_connected_owner(|store, anchor, writer| {
+            let global = GlobalConnectedPollSource::observe(store, anchor)?;
+            let batch = global.next_batch(&mut self.cursor)?;
             let mut receipt = ConnectedIteration {
-                selected: batch.selected_count(),
+                selected: batch.len(),
                 completed: 0,
                 failed: 0,
                 skipped: 0,
                 deferred: 0,
-                wait: batch.wait_after_iteration(),
+                wait: batch.wait(),
             };
             for index in 0..receipt.selected {
-                let max = batch
-                    .max_slot(index)
-                    .map_err(|_| "connected selection changed")?;
-                let email = batch
-                    .email_slot(index)
-                    .map_err(|_| "connected selection changed")?;
-                let slot = match (max, email) {
-                    (Some(slot), None) => SelectedSlot::Max(slot),
-                    (None, Some(slot)) => SelectedSlot::Gmail(slot),
-                    (None, None) => {
+                let selected = batch.slot(index)?;
+                if !selected.can_read() || !matches!(selected.provider(), "max" | "email") {
+                    receipt.skipped += 1;
+                    continue;
+                }
+                let owner = match anchor.observe_selected_connected_owner(store, &selected, writer)
+                {
+                    Ok(owner) => owner,
+                    Err(
+                        ConfiguredOwnerError::MissingConfiguredOwner
+                        | ConfiguredOwnerError::InvalidOwnerIdentity,
+                    ) => {
                         receipt.skipped += 1;
                         continue;
                     }
-                    _ => return Err("connected category ambiguous"),
+                    Err(_) => return Err("global selected owner custody changed"),
+                };
+                let identity = owner
+                    .current_identity(store)
+                    .map_err(|_| "global connected owner changed")?;
+                let local = match owner.observe_configured_connected_poll_source(store) {
+                    Ok(local) => local,
+                    Err(ConnectedOwnerPollError::ReadUnavailable) => {
+                        receipt.skipped += 1;
+                        continue;
+                    }
+                    Err(_) => return Err("global selected account changed"),
+                };
+                let one = local
+                    .next_batch(&mut ConnectedPollCursor::default())
+                    .map_err(|_| "global selected account changed")?;
+                if one.selected_count() != 1 {
+                    return Err("global selection did not bind one account");
+                }
+                let slot = match (
+                    one.max_slot(0)
+                        .map_err(|_| "global selected account changed")?,
+                    one.email_slot(0)
+                        .map_err(|_| "global selected account changed")?,
+                ) {
+                    (Some(slot), None) => SelectedSlot::Max(slot),
+                    (None, Some(slot)) => SelectedSlot::Gmail(slot),
+                    _ => return Err("global category ambiguous"),
                 };
                 let account = slot.account_id().to_owned();
                 let key = PollSnapshotKey {
@@ -177,7 +201,7 @@ impl ConnectedPollWorker {
                     receipt.deferred += 1;
                     continue;
                 }
-                let observation = match run(store, owner, slot, writer) {
+                let observation = match run(store, &owner, slot, writer) {
                     SlotOutcome::Completed => {
                         receipt.completed += 1;
                         PollObservation::Completed
@@ -191,9 +215,7 @@ impl ConnectedPollWorker {
                 self.retry
                     .observe(&key, observation)
                     .map_err(|_| "connected clock unavailable")?;
-                source
-                    .recheck()
-                    .map_err(|_| "connected selection changed")?;
+                global.recheck()?;
             }
             Ok(receipt)
         });

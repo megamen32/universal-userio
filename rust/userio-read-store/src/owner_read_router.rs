@@ -24,7 +24,7 @@ mod owner_reading_preference;
 mod owner_send_preference;
 #[path = "owner_capability_preferences.rs"]
 mod owner_capability_preferences;
-pub(crate) use owner_capability_preferences::validate_preference_schema;
+pub(crate) use owner_capability_preferences::{validate_preference_schema,connected_read_preference};
 pub(crate) use owner_send_preference::project_capability_status;
 use owner_accounts_projection::{
     AccountProjectionError, AccountRouteAdmission, PublicAccountMetadata, PublicAccountRow,

@@ -143,7 +143,7 @@ impl StagedCompleteTextPage {
         }
         let writer_snapshot = db.unchecked_transaction()?;
         let reader_snapshot = store.connection.unchecked_transaction()?;
-        if lookup_owner_rows(&writer_snapshot).map_err(|_| Scope)? != *selected
+        if owner.observe_current_writer_identity(&writer_snapshot).map_err(|_| Scope)? != *selected
             || owner.current_identity(store).map_err(|_| Scope)? != selected
         {
             return Err(Scope);
@@ -346,7 +346,7 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || lookup_owner_rows(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner.observe_current_writer_identity(tx).map_err(|_| InboundWriteError::Scope)? != *selected
     {
         return Err(InboundWriteError::Scope);
     }
@@ -356,7 +356,7 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     let result =
         stage_complete_text_rows(&phase, selected.user_id(), account, rows, &mut wall_time)?;
     after(&phase)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?
@@ -367,7 +367,7 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     account_current(&phase, selected.user_id(), account)?;
     let readback = apply_cursor(&phase, selected.user_id(), cursor, wall_time()?)?;
     result.recheck(&phase, selected.user_id(), account)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected {
+    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected {
         return Err(InboundWriteError::Scope);
     }
     phase.commit()?;

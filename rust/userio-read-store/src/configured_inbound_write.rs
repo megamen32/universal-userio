@@ -2,7 +2,7 @@
 //! account and exact already-persisted conversation on a held writer
 //! transaction. Never a completed ingress/page ACK: conversation policy,
 //! attachment and workspace effects remain separate. No cursor update here.
-use super::{lookup_owner_rows, VerifiedConfiguredOwner};
+use super::VerifiedConfiguredOwner;
 use crate::{
     inbound_message_mutation_source::{
         metadata_merge::{
@@ -467,13 +467,13 @@ pub(super) fn stage_message_ingress_checked(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || lookup_owner_rows(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner.observe_current_writer_identity(tx).map_err(|_| InboundWriteError::Scope)? != *selected
     {
         return Err(InboundWriteError::Scope);
     }
     let phase = tx.savepoint()?;
     let result = stage_bound_rows(&phase, selected.user_id(), account, rows)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?

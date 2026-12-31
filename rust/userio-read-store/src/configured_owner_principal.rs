@@ -191,6 +191,9 @@ fn lookup_connected_user_rows(connection:&Connection,scope:&ConnectedAccountScop
       || reference != scope.reference || can_read != 1 || enabled != 1 {
         return Err(InvalidOwnerIdentity);
     }
+    if !crate::owner_read_router::connected_read_preference(connection,&user_id).map_err(|_|StoreUnavailable)? {
+        return Err(InvalidOwnerIdentity);
+    }
     Ok(ConfiguredOwnerFacts { user_id,username,role })
 }
 
