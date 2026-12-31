@@ -211,8 +211,14 @@ fn actual_passive_control_outbox_watermark_and_gap_same_transaction() {
 
 #[test]
 fn actual_passive_outgoing_origin_upgrade_and_rollback() {
+    fn outgoing_frame(origin: &str, cursor: &str, body: &str, date: &str) -> Value {
+        json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"new_message","cursor":cursor,"origin":origin,"message":{"id":21,"peer_id":88,"message":body,"date":date,"outgoing":true,"sender_id":123,"reply_to_msg_id":5}}})
+    }
+    fn outgoing_message(origin: &str, cursor: &str, body: &str, date: &str) -> PassiveTelegramIncoming {
+        project_passive_incoming(&outgoing_frame(origin, cursor, body, date),1730000000.0).unwrap()
+    }
     fn outgoing(origin: &str, cursor: &str) -> PassiveTelegramIncoming {
-        project_passive_incoming(&json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"new_message","cursor":cursor,"origin":origin,"message":{"id":21,"peer_id":88,"message":"synthetic outgoing","date":"2024-01-02T03:04:05+00:00","outgoing":true,"sender_id":123,"reply_to_msg_id":5}}}),1730000000.0).unwrap()
+        outgoing_message(origin, cursor, "synthetic outgoing", "2024-01-02T03:04:05+00:00")
     }
     let mut db = fixture();
     db.execute(
@@ -274,7 +280,62 @@ fn actual_passive_outgoing_origin_upgrade_and_rollback() {
             .unwrap(),
         true
     );
-    let input = outgoing("connector", "004");
+    let stored = |db: &Connection| -> (String, f64, Option<f64>, String) {
+        db.query_row("SELECT body,received_at,edited_at,outbox_receipt FROM messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        }).unwrap()
+    };
+    let before = stored(&db);
+    assert_eq!(before.0, "synthetic outgoing");
+    assert_eq!(before.2, None);
+    assert!(before.3.is_empty());
+    let mut changed_sender = outgoing("connector", "006");
+    changed_sender.sender = "999".into();
+    let mut changed_clock = outgoing("connector", "007");
+    changed_clock.edited_at = Some(changed_clock.received_at + 1.0);
+    let mut unknown_clock = outgoing("connector", "008");
+    unknown_clock.original_at = None;
+    let mut changed_attachment = outgoing("connector", "009");
+    changed_attachment.attachments.push(userio_core::telegram_passive_projection::PassiveTelegramAttachment {
+        idx: 0, kind: "photo".into(), content_type: "image/png".into(),
+        filename: "fixture.png".into(), size: None, provider_media_id: None,
+    });
+    for changed in [
+        outgoing_message("connector", "004", "unproved replacement", "2024-01-02T03:04:05+00:00"),
+        outgoing_message("connector", "005", "synthetic outgoing", "2024-01-02T03:04:06+00:00"),
+        changed_sender, changed_clock, unknown_clock, changed_attachment,
+    ] {
+        let mut tx = db.transaction().unwrap();
+        assert!(matches!(stage_passive(
+            &mut tx, "fixture-owner", "telegram:fixture", &changed, 1730000003.0, |_| Ok(())
+        ), Err(Error::Conflict)));
+        assert_eq!(stored(&tx), before);
+        tx.rollback().unwrap();
+    }
+    assert_eq!(stored(&db), before);
+    assert!(project_passive_incoming(
+        &outgoing_frame("unknown", "010", "synthetic outgoing", "2024-01-02T03:04:05+00:00"), 1730000000.0
+    ).is_err());
+    let mut no_origin = outgoing("connector", "011");
+    no_origin.outgoing_origin = None;
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(stage_passive(
+        &mut tx, "fixture-owner", "telegram:fixture", &no_origin, 1730000003.0, |_| Ok(())
+    ), Err(Error::Scope)));
+    tx.rollback().unwrap();
+    let repeat = outgoing("connector", "012");
+    let mut tx = db.transaction().unwrap();
+    let replay = stage_passive(
+        &mut tx, "fixture-owner", "telegram:fixture", &repeat, 1730000004.0, |_| Ok(())
+    ).unwrap();
+    assert_eq!(replay.response()["accepted"], false);
+    assert_eq!(stored(&tx), before);
+    tx.commit().unwrap();
+    replay.verify(&db).unwrap();
+    assert_eq!(db.query_row("SELECT origin,received_at FROM telegram_passive_events", [], |r|
+        Ok((r.get::<_, String>(0)?,r.get::<_, f64>(1)?))).unwrap(),
+        ("connector".into(),1730000000.0));
+    let input = outgoing("connector", "013");
     let mut tx = db.transaction().unwrap();
     assert!(stage_passive(
         &mut tx,
