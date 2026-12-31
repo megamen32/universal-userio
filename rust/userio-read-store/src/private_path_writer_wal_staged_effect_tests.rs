@@ -617,3 +617,89 @@ fn raw_selected_stage_exact_search_uses_retained_coverage_cache() {
     assert_eq!(hybrid.body["result"]["structuredContent"]["mode_used"],"text");
     assert_ne!(search("alpha beta","text","wrong-stage-search").body["result"]["structuredContent"]["ok"],Value::Bool(true));
 }
+
+#[cfg(feature = "raw-http-transport")]
+#[test]
+fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
+    if !isolated_child("raw_selected_stage_stored_channel_chat_history_and_expiry") { return; }
+    use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
+    use serde_json::{json, Value};
+    use std::{io::Write, net::{TcpListener, TcpStream}};
+    let source=Fixture::new();
+    let backup=Fixture::new();
+    let path=source.0.join("candidate.sqlite3");
+    let db=source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO users VALUES('fictional-other','other',X'03',X'04',1,'user',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
+        .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
+    primary.with_primary(|_,writer|{
+        writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+          ('fictional-owner','capability:read','1',0),('fictional-owner','capability:send','0',0)
+          ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+          INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+          ('fictional-owner','owned-chat','owned-key','route','sms','sender',NULL,'approve',1,'direct','42','sms:fixture'),
+          ('fictional-other','foreign-chat','foreign-key','route','sms','other',NULL,'approve',1,'direct','43','sms:foreign');
+          INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
+          ('fictional-owner','sms','owned-message','owned-chat','sender','fixture body','incoming',1),
+          ('fictional-other','sms','foreign-message','foreign-chat','other','foreign body','incoming',2);
+          INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript,transcription_status) VALUES
+          ('fictional-owner','sms','owned-message',0,'voice','audio/ogg','fixture.ogg','fixture transcript','completed'),
+          ('fictional-owner','sms','owned-message',1,'photo','image/png','fixture.png',NULL,NULL);
+          INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,outbox_receipt) VALUES
+          ('fictional-owner','owned-expiry','owned-chat','fixture expired','proposed',1,NULL),
+          ('fictional-other','foreign-expiry','foreign-chat','fixture foreign','proposed',1,NULL);").unwrap();
+        for (id,bearer,owner,scope) in [
+            ("fixture-chat-full","fictional-chat-full","fictional-owner","full_access"),
+            ("fixture-chat-ro","fictional-chat-ro","fictional-owner","read_only"),
+            ("fixture-chat-foreign","fictional-chat-foreign","fictional-other","full_access"),
+        ] {
+            writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES(?1,?2,?3,1,'personal','access',?4)",rusqlite::params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+        }
+    }).unwrap();
+    let policy=crate::auth_startup_config::fictional_auth_startup("fictional-stage-service","").unwrap();
+    let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+    let read=|arguments:Value,auth:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.channels.read","arguments":arguments}}).to_string();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
+    };
+    let args=json!({"channel":"sms","chat_id":"owned-chat","include_images":false});
+    let good=read(args.clone(),"fictional-chat-full");
+    assert_eq!(good.status,200);
+    let body=&good.body["result"]["structuredContent"];
+    assert_eq!(body["ok"],true);
+    assert_eq!(body["chat"]["id"],"owned-chat");
+    assert_eq!(body["chat"]["messages"][0]["message_id"],"owned-message");
+    assert!(body["chat"]["drafts"].as_array().unwrap().iter().all(|d| d["id"]!="owned-expiry"));
+    assert_eq!(body["media_delivery"][0]["reason"],"caller_opted_out");
+    assert_eq!(body["media_delivery"][1]["ai_input"],"transcript_only");
+    assert_eq!(body["media_delivery"][1]["audio_bytes_included"],false);
+    assert_ne!(read(args.clone(),"fictional-chat-ro").body["result"]["structuredContent"]["ok"],true);
+    assert_ne!(read(args.clone(),"fictional-stage-service").body["result"]["structuredContent"]["ok"],true);
+    assert_ne!(read(json!({"channel":"sms","chat_id":"foreign-chat","include_images":false}),"fictional-chat-full").body["result"]["structuredContent"]["ok"],true);
+    for args in [
+        json!({"channel":"mail","chat_id":"owned-chat","include_images":false}),
+        json!({"channel":"sms","chat_id":"owned-chat","ignored_chats":["owned-chat"],"include_images":false}),
+        json!({"channel":"telegram","chat_id":"owned-chat","include_images":false}),
+        json!({"channel":"sms","chat_id":"owned-chat","history_limit":5,"include_images":false}),
+        json!({"channel":"sms","chat_id":"owned-chat","include_images":true}),
+    ] { assert_ne!(read(args,"fictional-chat-full").body["result"]["structuredContent"]["ok"],true); }
+    let one=read(json!({"channel":"sms","message_id":"owned-message","include_images":false}),"fictional-chat-full");
+    assert_eq!(one.body["result"]["structuredContent"]["message"]["message_id"],"owned-message");
+    drop(transport);
+    let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='owned-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='foreign-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+}
