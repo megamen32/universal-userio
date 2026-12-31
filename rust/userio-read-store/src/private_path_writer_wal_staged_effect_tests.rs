@@ -441,14 +441,21 @@ fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
                 actual.push(format!("{}:{}",identity.user_id(),slot.account_id()));
                 if identity.user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Failed } else { SlotOutcome::Completed }
             }).unwrap();
-            assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "other-user:max:2"]);
+            if cfg!(feature="vk-native-provider-config") {
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "fictional-owner:vk:1", "other-user:max:2"]);
+                assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,3,1,2));
+            }else{
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "other-user:max:2"]);
+                assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,2,1,3));
+            }
             assert_eq!(first.wait.as_secs(), 15);
-            assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,2,1,3));
             actual.clear();
             let second = worker.iteration_with(&mut primary, || 60.9, |store, owner, slot, _| {
                 actual.push(format!("{}:{}",owner.current_identity(store).unwrap().user_id(),slot.account_id())); SlotOutcome::Completed
             }).unwrap();
-            assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "other-user:max:2"]);
+            if cfg!(feature="vk-native-provider-config"){
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:vk:1", "other-user:max:2"]);
+            }else{assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "other-user:max:2"]);}
             assert_eq!(second.deferred, 1);
             let fatal = worker.iteration_with(&mut primary, || 61.0, |store, owner, slot, _| {
                 if owner.current_identity(store).unwrap().user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Fatal } else { SlotOutcome::Completed }
