@@ -156,3 +156,7 @@ pub(crate) fn propose(
         steps,
     })
 }
+
+#[allow(dead_code)]
+#[path = "workspace_chat_setting_effect.rs"]
+pub(crate) mod effect;
