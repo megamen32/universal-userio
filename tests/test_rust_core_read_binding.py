@@ -688,3 +688,16 @@ def test_native_minimax_tts_unproven_https_and_invalid_ca_refuse_before_network(
         _userio_core.speech_minimax_tts_http("https://fixture.invalid/minimax","key","model","voice","fixture",1.0)
     with pytest.raises(ValueError):
         _userio_core.speech_minimax_tts_http("https://fixture.invalid/minimax","key","model","voice","fixture",1.0,b"bad CA")
+
+
+def test_native_voice_llm_unproven_https_and_invalid_mode_refuse_before_network():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    with pytest.raises(ValueError):
+        _userio_core.voice_llm_reply_http("https://fixture.invalid/chat","key","ollama","model",[("user","fixture")],1,"high",1.0)
+    with pytest.raises(ValueError):
+        _userio_core.voice_llm_reply_http("http://fixture.invalid/chat","key","invalid","model",[("user","fixture")],1,"high",1.0)
+    with pytest.raises(ValueError):
+        _userio_core.voice_llm_warm_http("https://fixture.invalid/generate","model",1.0)

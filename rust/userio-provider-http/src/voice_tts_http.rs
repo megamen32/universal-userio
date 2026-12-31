@@ -1,7 +1,7 @@
 //! Fixed direct warm and qwen-site TTS selected by the existing voice provider.
 //! The existing host owns endpoint/engine/text/timeout and WAV validation.
-use std::{io::Read,time::Duration};
-use crate::voice_stt_http::{voice_trust,failure,send_direct,FixedRequest,SttHttpError,SttResponse,VoiceMethod};
+use std::time::Duration;
+use crate::voice_stt_http::{voice_trust,read_voice_response,FixedRequest,SttHttpError,SttResponse,VoiceMethod};
 
 const MAX_WAV_RESPONSE:usize=64*1024*1024+64*1024;
 const MAX_SITE_JSON:usize=1024*1024;
@@ -48,19 +48,7 @@ fn post_with(url:&str,text:&str,engine:&str,timeout:f64,ca:Option<&[u8]>,runner:
 struct TtsHttpRunner;
 impl TtsRunner for TtsHttpRunner {
     fn request(&mut self,req:FixedRequest<'_>,limit:usize)->Result<SttResponse,SttHttpError> {
-        let response=match send_direct(req)? {
-            Ok(response)=>response,
-            Err(status)=>return Ok(SttResponse { status,body:vec![] }),
-        };
-        let status=response.status();
-        if !(200..300).contains(&status) {
-            return Ok(SttResponse { status,body:vec![] });
-        }
-        let mut body=Vec::new();
-        response.into_reader().take(limit as u64+1).read_to_end(&mut body)
-            .map_err(|error|failure(&error))?;
-        if body.len()>limit { return Err(SttHttpError::ResponseLimit); }
-        Ok(SttResponse { status,body })
+        read_voice_response(req,limit)
     }
 }
 

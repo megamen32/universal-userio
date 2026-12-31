@@ -910,7 +910,7 @@ fn speech_stt_error(error:userio_provider_http::voice_stt_http::SttHttpError)->P
     match error {
         SttHttpError::InvalidRoute|SttHttpError::InvalidRequest=>PyValueError::new_err("native STT route or request unavailable"),
         SttHttpError::Timeout=>pyo3::exceptions::PyTimeoutError::new_err("native STT transport timeout"),
-        SttHttpError::Transport|SttHttpError::ResponseLimit=>pyo3::exceptions::PyOSError::new_err("native STT transport failed"),
+        SttHttpError::Transport|SttHttpError::ConnectionReset|SttHttpError::ResponseLimit=>pyo3::exceptions::PyOSError::new_err("native STT transport failed"),
         SttHttpError::InvalidStream=>PyValueError::new_err("invalid transcription stream event"),
         SttHttpError::IncompleteStream=>PyValueError::new_err("incomplete transcription stream"),
         SttHttpError::InvalidAssetResponse=>PyValueError::new_err("invalid native TTS asset response"),
@@ -1017,6 +1017,40 @@ fn speech_minimax_tts_http<'py>(
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
+fn voice_llm_error(error:userio_provider_http::voice_stt_http::SttHttpError)->PyErr {
+    use userio_provider_http::voice_stt_http::SttHttpError;
+    match error {
+        SttHttpError::InvalidRoute|SttHttpError::InvalidRequest=>PyValueError::new_err("native voice model route or request unavailable"),
+        SttHttpError::Timeout=>pyo3::exceptions::PyTimeoutError::new_err("native voice model timeout"),
+        SttHttpError::ConnectionReset=>pyo3::exceptions::PyConnectionResetError::new_err("native voice model connection reset"),
+        _=>pyo3::exceptions::PyOSError::new_err("native voice model transport failed"),
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature=(url,key,mode,model,history,max_tokens,effort,timeout,ca=None))]
+fn voice_llm_reply_http<'py>(
+    py:Python<'py>,url:&str,key:&str,mode:&str,model:&str,history:Vec<(String,String)>,
+    max_tokens:i64,effort:&str,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
+)->PyResult<(u16,Bound<'py,PyBytes>)> {
+    use userio_provider_http::voice_llm_http::post_voice_reply_http;
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||post_voice_reply_http(url,key,mode,model,&history,max_tokens,effort,timeout,ca))
+        .map_err(voice_llm_error)?;
+    Ok((response.status,PyBytes::new(py,&response.body)))
+}
+
+#[pyfunction]
+#[pyo3(signature=(url,model,timeout,ca=None))]
+fn voice_llm_warm_http<'py>(
+    py:Python<'py>,url:&str,model:&str,timeout:f64,ca:Option<&Bound<'_,PyBytes>>,
+)->PyResult<(u16,Bound<'py,PyBytes>)> {
+    use userio_provider_http::voice_llm_http::post_voice_warm_http;
+    let ca=ca.map(|value|value.as_bytes());
+    let response=py.detach(||post_voice_warm_http(url,model,timeout,ca)).map_err(voice_llm_error)?;
+    Ok((response.status,PyBytes::new(py,&response.body)))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -1035,6 +1069,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_qwen_site_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_minimax_tts_http, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_llm_reply_http, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_llm_warm_http, module)?)?;
     module.add_function(wrap_pyfunction!(speech_stt_http, module)?)?;
     module.add_class::<NativeSttStream>()?;
     module.add_function(wrap_pyfunction!(speech_stt_http_stream, module)?)?;

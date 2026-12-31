@@ -185,6 +185,18 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_llm_reply_http_for(evaluate):
+    """Fixed host-selected raw voice one-shot generation, no tools."""
+    selected = _native_companion_for(evaluate, "voice_llm_reply_http")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_llm_warm_http_for(evaluate):
+    """Fixed existing Ollama voice startup warm request."""
+    selected = _native_companion_for(evaluate, "voice_llm_warm_http")
+    return selected[1] if selected is not None else None
+
+
 def native_speech_minimax_tts_http_for(evaluate):
     """Fixed configured MiniMax one-shot TTS JSON POST."""
     selected = _native_companion_for(evaluate, "speech_minimax_tts_http")

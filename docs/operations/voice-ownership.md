@@ -45,6 +45,14 @@ transport, исходный bearer/model/voice/text и фиксированны�
 settings; provider status, hex WAV и PCM quality интерпретируются прежним
 caller. Неиспользуемый в фактическом call graph stream_synthesize и отдельные
 Android/phone synthesis effects пока не перенесены.
+Raw voice reply/opening и startup Ollama warm используют тот же выбранный
+Rust HTTP/доказанный HTTPS transport с исходными Ollama/OpenAI/GLM payload,
+URL/model/credential/timeout; provider routing, status fallback и history
+остаются у существующего caller. Никакого tool replay. Native повторяет
+только доказанный OS ConnectionReset при чтении уже полученного response body
+в исходном одноразовом retry; reset/EOF на connect/write/status/header у ureq
+не различим с legacy URLError/RemoteDisconnected и не повторяется.
+Явный Python rollback сохраняет прежнюю точную retry семантику.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.

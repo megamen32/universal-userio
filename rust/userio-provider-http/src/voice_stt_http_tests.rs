@@ -101,3 +101,13 @@ fn configured_https_voice_context_is_roots_only_and_route_bound() {
     assert_eq!(stream_runner.requests.len(),1);
     assert!(stream_runner.requests[0].4);
 }
+
+
+#[test]
+fn only_actual_io_connection_reset_is_classified_as_retryable_raw_generation() {
+    let reset=io::Error::new(io::ErrorKind::ConnectionReset,"fixture");
+    assert_eq!(failure(&reset),SttHttpError::ConnectionReset);
+    assert_eq!(request_failure(&reset),SttHttpError::Transport);
+    assert_eq!(failure(&io::Error::new(io::ErrorKind::ConnectionAborted,"Unexpected EOF")),SttHttpError::Transport);
+    assert_eq!(failure(&io::Error::new(io::ErrorKind::UnexpectedEof,"fixture")),SttHttpError::Transport);
+}

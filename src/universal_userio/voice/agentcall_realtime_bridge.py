@@ -1940,42 +1940,51 @@ class LocalSpeechPipeline:
                 fallback_route = route
 
         def request(route=None):
+            from universal_userio.voice.agentcall_llm_http import (
+                selected_voice_reply_http, submit_voice_reply_http, retained_voice_history,
+            )
             url, api_key = self.config.llm_url, self.config.llm_api_key
-            if self.config.llm_provider == "ollama":
-                request_payload = {
-                    "model": self.config.llm_model,
-                    "messages": self.history,
-                    "stream": False,
-                    "think": False,
-                    "keep_alive": "30m",
-                    "options": {"temperature": 0.2, "num_predict": 100},
-                }
-            elif self.config.llm_provider == "openai-compatible":
-                request_payload = {
-                    "model": self.config.llm_model,
-                    "messages": self.history,
-                    "stream": False,
-                    "temperature": 0.2,
-                    "max_completion_tokens": self.config.llm_max_completion_tokens,
-                    "reasoning_effort": self.config.llm_reasoning_effort,
-                }
-                if route is not None:
-                    if self.config.llm_reasoning_effort not in {"low", "high", "max"}:
-                        raise ValueError("unsupported GLM fallback reasoning effort")
-                    # Raw API needs the actual model, never an SDK overlay alias.
-                    url = route[1].rstrip('/') + '/chat/completions'
-                    api_key = route[2]
-                    request_payload.update(model=self.config.llm_fallback_model, temperature=1,
-                                           max_tokens=request_payload.pop('max_completion_tokens'))
-            else:
-                raise ValueError(f"unknown LLM provider: {self.config.llm_provider}")
-            payload = json.dumps(request_payload, ensure_ascii=False).encode()
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
+            mode, model = self.config.llm_provider, self.config.llm_model
+            if mode not in {"ollama","openai-compatible"}:
+                raise ValueError(f"unknown LLM provider: {mode}")
+            if mode=="openai-compatible" and route is not None:
+                if self.config.llm_reasoning_effort not in {"low","high","max"}:
+                    raise ValueError("unsupported GLM fallback reasoning effort")
+                # Raw API uses the actual selected model, never SDK overlay.
+                url=route[1].rstrip('/') + '/chat/completions'
+                api_key=route[2]
+                mode,model="glm-fallback",self.config.llm_fallback_model
+            native_post=selected_voice_reply_http(url)
+            if native_post is not None:
+                history=retained_voice_history(self.history)
+                max_tokens,effort,timeout=(self.config.llm_max_completion_tokens,
+                    self.config.llm_reasoning_effort,self.config.request_timeout)
+                def send():
+                    return submit_voice_reply_http(native_post,url,api_key,mode,model,history,
+                        max_tokens,effort,timeout),"application/json"
+            else:  # explicit Python rollback
+                if mode=="ollama":
+                    request_payload = {
+                        "model":model,"messages":self.history,"stream":False,"think":False,
+                        "keep_alive":"30m","options":{"temperature":0.2,"num_predict":100},
+                    }
+                else:
+                    request_payload = {
+                        "model":model,"messages":self.history,"stream":False,"temperature":0.2,
+                        "max_completion_tokens":self.config.llm_max_completion_tokens,
+                        "reasoning_effort":self.config.llm_reasoning_effort,
+                    }
+                    if mode=="glm-fallback":
+                        request_payload.update(temperature=1,max_tokens=request_payload.pop("max_completion_tokens"))
+                payload=json.dumps(request_payload,ensure_ascii=False).encode()
+                headers={"Content-Type":"application/json"}
+                if api_key:
+                    headers["Authorization"]=f"Bearer {api_key}"
+                def send():
+                    return _request(url,data=payload,headers=headers,timeout=self.config.request_timeout)
             for attempt in range(2):
                 try:
-                    return _request(url, data=payload, headers=headers, timeout=self.config.request_timeout)
+                    return send()
                 except (http.client.RemoteDisconnected, ConnectionResetError):
                     if attempt:
                         raise
@@ -2017,6 +2026,12 @@ class LocalSpeechPipeline:
     def warm(self) -> None:
         if self.config.llm_provider != "ollama":
             return
+        from universal_userio.voice.agentcall_llm_http import selected_voice_warm_http, submit_voice_warm_http
+        url=self.config.llm_url.replace("/api/chat", "/api/generate")
+        native_post=selected_voice_warm_http(url)
+        if native_post is not None:
+            submit_voice_warm_http(native_post,url,self.config.llm_model,self.config.request_timeout)
+            return
         payload = json.dumps(
             {
                 "model": self.config.llm_model,
@@ -2026,7 +2041,7 @@ class LocalSpeechPipeline:
             }
         ).encode()
         _request(
-            self.config.llm_url.replace("/api/chat", "/api/generate"),
+            url,
             data=payload,
             headers={"Content-Type": "application/json"},
             timeout=self.config.request_timeout,

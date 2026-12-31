@@ -8,7 +8,7 @@ const MAX_EVENT: usize=1024*1024;
 const MAX_WAV: usize=64*1024*1024+44;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, Transport, ResponseLimit, InvalidStream, IncompleteStream, InvalidAssetResponse }
+pub enum SttHttpError { InvalidRoute, InvalidRequest, Timeout, ConnectionReset, Transport, ResponseLimit, InvalidStream, IncompleteStream, InvalidAssetResponse }
 
 pub struct SttResponse { pub status:u16, pub body:Vec<u8> }
 
@@ -137,13 +137,30 @@ fn post_with(url:&str,key:&str,model:&str,language:&str,boundary:&str,wav:&[u8],
 pub(crate) fn failure(error:&(dyn Error+'static))->SttHttpError {
     let mut current=Some(error);
     while let Some(cause)=current {
-        if cause.downcast_ref::<io::Error>().is_some_and(|e|
-            matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock)) {
-            return SttHttpError::Timeout;
+        if let Some(io)=cause.downcast_ref::<io::Error>() {
+            match io.kind() {
+                io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock=>return SttHttpError::Timeout,
+                // Exact OS reset only. Ureq's ConnectionAborted EOF may
+                // represent a status line OR a later header, not proven
+                // legacy RemoteDisconnected. Never infer a retry from it.
+                io::ErrorKind::ConnectionReset=>return SttHttpError::ConnectionReset,
+                _=>{}
+            }
         }
         current=cause.source();
     }
     SttHttpError::Transport
+}
+
+fn request_failure(error:&(dyn Error+'static))->SttHttpError {
+    // At request/send failure Ureq does not prove whether a reset occurred
+    // during connect/write or while waiting for response headers. Legacy
+    // urllib wraps the former in URLError, so only a reset from an already
+    // received response body's Read is eligible for the raw-generation retry.
+    match failure(error) {
+        SttHttpError::ConnectionReset=>SttHttpError::Transport,
+        other=>other,
+    }
 }
 
 struct DirectRunner;
@@ -176,11 +193,10 @@ pub(crate) fn send_direct(req:FixedRequest<'_>)->Result<Result<ureq::Response,u1
         match response {
             Ok(response)=>Ok(Ok(response)),
             Err(ureq::Error::Status(status,_))=>Ok(Err(status)),
-            Err(ureq::Error::Transport(error))=>Err(failure(&error)),
+            Err(ureq::Error::Transport(error))=>Err(request_failure(&error)),
         }
 }
-impl Runner for DirectRunner {
-    fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError> {
+pub(crate) fn read_voice_response(req:FixedRequest<'_>,limit:usize)->Result<SttResponse,SttHttpError> {
         let response=match send_direct(req)? {
             Ok(response)=>response,
             Err(status)=>return Ok(SttResponse { status,body:vec![] }),
@@ -190,10 +206,14 @@ impl Runner for DirectRunner {
             return Ok(SttResponse { status,body:vec![] });
         }
         let mut body=Vec::new();
-        response.into_reader().take(MAX_RESPONSE as u64+1).read_to_end(&mut body)
+        response.into_reader().take(limit as u64+1).read_to_end(&mut body)
             .map_err(|error|failure(&error))?;
-        if body.len()>MAX_RESPONSE { return Err(SttHttpError::ResponseLimit); }
+        if body.len()>limit { return Err(SttHttpError::ResponseLimit); }
         Ok(SttResponse { status,body })
+}
+impl Runner for DirectRunner {
+    fn post(&mut self,req:FixedRequest<'_>)->Result<SttResponse,SttHttpError> {
+        read_voice_response(req,MAX_RESPONSE)
     }
 }
 
