@@ -2,5 +2,11 @@
   {"body":"<!DOCTYPE html><div CLASS=label>one&#x1f642; &quot;two&quot;<STYLE>x&amp;</STYLE> three</div>","rendered":"one🙂 \"two\" three"},
   {"body":"<div><img ALT='A &#65; &apos;b&apos;'/><b>text</i></div>","rendered":"A A 'b'\ntext"},
   {"body":"<div>one<!-- comment -->two<span hidden=''>omit</span>three</div>","rendered":"onetwothree"},
-  {"body":"<div><span aria-hidden='true' ARIA-HIDDEN=false>visible</span>&copy; &euro; &mdash;</div>","rendered":"visible© € —"}
+  {"body":"<div><span aria-hidden='true' ARIA-HIDDEN=false>visible</span>&copy; &euro; &mdash;</div>","rendered":"visible© € —"},
+  {"body":"<div>Tea & coffee && biscuits; final &</div>","rendered":"Tea & coffee && biscuits; final &"},
+  {"body":"<div>One &&amp; two &; three</div>","rendered":"One && two &; three"},
+  {"body":"<div><a href=\"https://example.invalid/track?x=1&campaign=2&notin;\">Visible & useful</a><img src=\"https://example.invalid/pixel?x=1&y=2\" alt=\"Logo &amp; team\"></div>","rendered":"Visible & usefulLogo & team"},
+  {"body":"<div><span style=\"display&#58;none\" data-tracking=\"https://example.invalid/?x=1&y=2\">hidden-canary</span><span aria-hidden=\"tr&#117;e\" href=\"https://example.invalid/?x=1&y=2\">private-canary</span>Shown & safe</div>","rendered":"Shown & safe"},
+  {"body":"<div><img src=\"https://example.invalid/pixel?x=1&y=2\" hidden=\"anything&notin;\" alt=\"hidden-canary\"/>Literal & visible</div>","rendered":"Literal & visible"},
+  {"body":"<div><a title=\"tracking&notin;\" href=\"https://example.invalid/?x=1&y=2\">readable text</a></div>","rendered":"readable text"}
 ]
