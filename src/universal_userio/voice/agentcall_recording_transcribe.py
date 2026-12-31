@@ -23,7 +23,6 @@ from universal_userio.rust_core_binding import CoreBindingError, configured_read
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
-SUBMIT_MAX_ATTEMPTS=3
 
 
 def write_bytes(path, payload):
@@ -100,21 +99,16 @@ def _write_json_locked(path, data):
 def submit_transcription(value):
     path,data=validate_manifest(value)
     from agentcall_recording import archive_guard
+    from universal_userio.voice.agentcall_transcription_claim import transcription_claim_operations
+    reserve,fail=transcription_claim_operations()
     claim=path.parent/'transcription-job.json'
+    call=data['callId']
+    if call!=path.parent.name:raise ValueError('recording call mismatch')
     with archive_guard(path.parent.parent,0):
-        if claim.exists():
-            job=json.loads(claim.read_text())
-            if job.get('status') != 'SUBMIT_FAILED':
-                return job
-            attempts=int(job.get('submitAttempts',1))
-            if attempts >= SUBMIT_MAX_ATTEMPTS:
-                return job
-        else:
-            job={'callId':data['callId'],
-                 'unit':'agentcall-transcribe@'+data['callId']+'.service',
-                 'submitAttempts':0}
-        job['submitAttempts']=int(job.get('submitAttempts',0))+1
-        job['status']='QUEUED'
+        previous=json.loads(claim.read_text()) if claim.exists() else None
+        if claim.exists() and type(previous) is not dict:raise ValueError('invalid transcription claim')
+        dispatch,job=reserve(call,previous)
+        if not dispatch:return job
         _write_json_locked(claim,job)
     reserved_attempt=job['submitAttempts']
     try:
@@ -122,10 +116,8 @@ def submit_transcription(value):
     except Exception as error:
         with archive_guard(path.parent.parent,0):
             current=json.loads(claim.read_text())
-            if (current.get('status') == 'QUEUED'
-                    and current.get('submitAttempts') == reserved_attempt):
-                current.update(status='SUBMIT_FAILED',error=type(error).__name__)
-                _write_json_locked(claim,current)
+            updated=fail(call,current,reserved_attempt,type(error).__name__)
+            if updated is not None:_write_json_locked(claim,updated)
         raise RuntimeError('post-call transcription could not be queued') from None
     return job
 

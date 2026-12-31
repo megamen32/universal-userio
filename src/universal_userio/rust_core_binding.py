@@ -269,6 +269,13 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_transcription_claim_for(evaluate):
+    """Fixed durable transcription submission decision companions."""
+    reserve = _native_companion_for(evaluate, "voice_transcription_reserve")
+    fail = _native_companion_for(evaluate, "voice_transcription_fail")
+    return (reserve[1], fail[1]) if reserve is not None and fail is not None else None
+
+
 def native_voice_recording_close_for(evaluate):
     """Fixed per-call recorder finalization and transcription custody."""
     selected = _native_companion_for(evaluate, "voice_recording_close")
