@@ -114,7 +114,12 @@ def check_activated_primary(binary: Path) -> None:
                 token_type TEXT NOT NULL DEFAULT 'access',expires_at REAL,oauth_client_id TEXT,scope TEXT);
             CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,
                 PRIMARY KEY(user_id,key));
+            CREATE TABLE provider_accounts(user_id TEXT NOT NULL,id TEXT NOT NULL,provider TEXT NOT NULL,
+                display_name TEXT NOT NULL,can_read INTEGER NOT NULL,can_reply INTEGER NOT NULL,credential_ref TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,id));
             INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+            INSERT INTO users VALUES('foreign-user','foreign-fixture',X'01',X'02',1,'user',2,2,'password');
+            INSERT INTO provider_accounts VALUES('foreign-user','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email','foreign-fixture',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1);
             INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
             INSERT INTO user_preferences VALUES('fictional-owner','capability:read','1',1);
             """)
@@ -267,6 +272,15 @@ def check_activated_primary(binary: Path) -> None:
             assert configured_get("/v1/accounts",200)=={"accounts":[]}
             assert isinstance(configured_get("/v1/preferences/context",200),dict)
             configured_get("/v1/accounts",503,"fictional-wrong")
+
+            assert configured_get("/v1/accounts",200,issued["token"])=={"accounts":[]}
+            assert configured_get("/v1/preferences/capabilities",200,issued["token"])=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
+            assert isinstance(configured_get("/v1/preferences/context",200,issued["token"]),dict)
+            connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+            connection.request("GET","/v1/accounts",headers={"Cookie":value})
+            reply=connection.getresponse()
+            assert reply.status==200 and json.loads(reply.read())=={"accounts":[]}
+            connection.close()
 
             issued_digest=hashlib.sha256(issued["token"].encode()).digest()
             health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
