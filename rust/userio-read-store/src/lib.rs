@@ -567,3 +567,6 @@ mod local_read_through_candidate;
 // Private single local mark-seen metadata candidate; no writer or route.
 #[allow(dead_code)]
 mod local_mark_seen_candidate;
+// Private latest incoming selection metadata, no body/reply authority.
+#[allow(dead_code)]
+mod latest_incoming_message_metadata;
