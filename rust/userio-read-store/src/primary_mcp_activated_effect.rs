@@ -51,7 +51,7 @@ use crate::{
     ReadStore,
 };
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub(super) enum WriteRefusal {
     Disabled,
@@ -214,6 +214,19 @@ pub(super) fn execute(
             apply_primary_configured_draft_delete,
             draft_mutation_error
         ),
+        PrimaryWriteOperation::MessengerStoredHistory => match pair {
+            PrimaryPrincipalPair::Stored(outer,inner)=>{
+                use crate::mcp_stored_messenger_history::{apply_primary_stored_messenger_history,StoredMessengerHistoryError};
+                let bearer=crate::bearer_header_text::stored_bearer_text(authorization).ok_or(Unavailable)?;
+                match apply_primary_stored_messenger_history(writer,policy,bearer,outer,inner,args,clock) {
+                    Ok(body)=>Ok(body),
+                    Err(StoredMessengerHistoryError::Refused(reason))=>Ok(json!({"ok":false,"error":reason})),
+                    Err(StoredMessengerHistoryError::Admission(PrimaryWriteError::ReadDisabled))=>Err(ReadDisabled),
+                    Err(_)=>Err(Unavailable),
+                }
+            }
+            PrimaryPrincipalPair::Configured(..)=>Err(Unavailable),
+        },
         PrimaryWriteOperation::ChannelsReadChat => match pair {
             PrimaryPrincipalPair::Stored(outer, inner) => {
                 let bearer = crate::bearer_header_text::stored_bearer_text(authorization)

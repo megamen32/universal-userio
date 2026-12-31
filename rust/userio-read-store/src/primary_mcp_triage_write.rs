@@ -37,6 +37,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.fail" => Some(PrimaryWriteOperation::WorkspaceFail),
         "userio.conversation.delete_local" => Some(PrimaryWriteOperation::DeleteLocalConversation),
         "userio.conversation.get" => Some(PrimaryWriteOperation::ConversationGet),
+        "userio.messenger.history" => Some(PrimaryWriteOperation::MessengerStoredHistory),
         "userio.channels.read"
             if request
                 .pointer("/params/arguments/chat_id")
@@ -138,8 +139,11 @@ pub(super) fn serve_write(
         return Err(invalid_frame());
     }
     let mut ignored_fields = Vec::new();
-    if operation == PrimaryWriteOperation::ChannelsReadChat && pair.is_configured() {
+    if matches!(operation,PrimaryWriteOperation::ChannelsReadChat|PrimaryWriteOperation::MessengerStoredHistory) && pair.is_configured() {
         return Err(super::forbidden());
+    }
+    if operation==PrimaryWriteOperation::MessengerStoredHistory && !policy.proves_empty_messenger_registry(){
+        return Err(unavailable());
     }
     let (normalized_patch, searched_fields) = match operation {
         PrimaryWriteOperation::TriageSet => (
@@ -246,6 +250,20 @@ pub(super) fn serve_write(
                 .ok_or_else(invalid_frame)?;
             crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
             (args.clone(), "draft_id")
+        }
+        PrimaryWriteOperation::MessengerStoredHistory => {
+            use crate::mcp_stored_messenger_history::{parse_stored_messenger_history,StoredMessengerHistoryError};
+            let (args,ignored)=userio_core::primary_mcp_arguments::normalize_tool_call(
+                request,userio_core::StoredRestrictionScope::PersonalFull
+            ).map_err(|_|invalid_frame())?;
+            ignored_fields=ignored;
+            match parse_stored_messenger_history(&args){
+                Ok(_)=>(),
+                Err(StoredMessengerHistoryError::Refused(reason))=>return tool_response(
+                    request,operation.tool(),"account_ref, conversation_id, limit, cursor, refresh",json!({"ok":false,"error":reason}),&ignored_fields,compact),
+                Err(_)=>return Err(unavailable()),
+            }
+            (args,"account_ref, conversation_id, limit, cursor, refresh")
         }
         PrimaryWriteOperation::ChannelsReadChat => {
             use crate::mcp_channels_read_plain::{parse_stored_chat_read, PlainReadError};

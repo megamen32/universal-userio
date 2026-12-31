@@ -36,6 +36,7 @@ pub(crate) enum PrimaryWriteOperation {
     DeleteLocalConversation,
     ConversationGet,
     ChannelsReadChat,
+    MessengerStoredHistory,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
@@ -52,6 +53,7 @@ impl PrimaryWriteOperation {
                 | Self::DeleteLocalConversation
                 | Self::ConversationGet
                 | Self::ChannelsReadChat
+                | Self::MessengerStoredHistory
         )
     }
     pub(crate) fn tool(self) -> &'static str {
@@ -76,6 +78,7 @@ impl PrimaryWriteOperation {
             Self::DeleteLocalConversation => "userio.conversation.delete_local",
             Self::ConversationGet => "userio.conversation.get",
             Self::ChannelsReadChat => "userio.channels.read",
+            Self::MessengerStoredHistory => "userio.messenger.history",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -134,6 +137,7 @@ fn stage_primary_draft_lifecycle(
             | PrimaryWriteOperation::DraftReconcile
             | PrimaryWriteOperation::ConversationGet
             | PrimaryWriteOperation::ChannelsReadChat
+            | PrimaryWriteOperation::MessengerStoredHistory
             | PrimaryWriteOperation::MessagesApprovedReplay
             | PrimaryWriteOperation::DraftUpdate
     ) {

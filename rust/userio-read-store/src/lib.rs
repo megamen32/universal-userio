@@ -106,6 +106,7 @@ mod mcp_channels_list;
 mod mcp_channels_read_plain;
 mod mcp_literal_contact;
 mod mcp_account_onboarding;
+mod mcp_stored_messenger_history;
 // Private inbox page and exact association absence proof only.
 #[allow(dead_code)]
 mod mcp_inbox_list;

@@ -32,6 +32,7 @@ pub(crate) struct SelectedAuthStartup {
     visitors: AutoAccountHosts,
     inbound: InboundStartupSelection,
     inbound_config_digest: [u8; 32],
+    messenger_registry_empty: bool,
     #[cfg(feature = "whatsapp-native-draft-send")]
     whatsapp: Option<WhatsappStartup>,
     #[cfg(feature = "sms-native-draft-send")]
@@ -257,6 +258,10 @@ fn select_sms_startup(
 }
 
 impl SelectedAuthStartup {
+    /// The distinct actual legacy USERIO_CONNECTORS_V1 registry was selected
+    /// successfully and contained no entries. This never grants a connector.
+    pub(crate) fn proves_empty_messenger_registry(&self)->bool { self.messenger_registry_empty }
+
     #[cfg(feature = "sms-native-draft-send")]
     pub(crate) fn selected_sms_gateway(&self) -> Option<SelectedSmsGateway<'_>> {
         Some(SelectedSmsGateway {
@@ -316,6 +321,11 @@ impl SelectedAuthStartup {
 pub(crate) fn select_current_process_auth_startup() -> Result<SelectedAuthStartup, AuthStartupError>
 {
     let mut selected = select_auth_startup(|name| Ok(std::env::var_os(name)))?;
+    selected.messenger_registry_empty=match std::env::var_os("USERIO_CONNECTORS_V1") {
+        None=>empty_messenger_registry(None),
+        Some(value)=>value.to_str().is_some_and(|raw|empty_messenger_registry(Some(raw))),
+    };
+
     #[cfg(feature = "whatsapp-native-draft-send")]
     {
         if std::env::var("USERIO_API_TOKEN").ok().as_deref() == Some(selected.service.as_str())
@@ -357,6 +367,12 @@ fn text(value: Option<OsString>) -> Result<Option<String>, AuthStartupError> {
                 .map_err(|_| AuthStartupError::InvalidText)
         })
         .transpose()
+}
+
+fn empty_messenger_registry(raw:Option<&str>)->bool {
+    // Match the exact distinct legacy environment default. Malformed,
+    // nonempty or unavailable text cannot prove absence.
+    serde_json::from_str::<Vec<serde_json::Value>>(raw.unwrap_or("[]")).is_ok_and(|entries|entries.is_empty())
 }
 
 fn select_inbound(raw: Option<String>) -> Result<InboundStartupSelection, AuthStartupError> {
@@ -402,6 +418,7 @@ fn select_auth_startup(
         visitors,
         inbound,
         inbound_config_digest,
+        messenger_registry_empty:false,
         #[cfg(feature = "whatsapp-native-draft-send")]
         whatsapp: None,
         #[cfg(feature = "sms-native-draft-send")]
@@ -438,6 +455,15 @@ pub(crate) fn fictional_sms_auth_startup(
             .to_string();
     selected.sms = select_sms_startup(&registry, base, token, owner, "");
     Ok(selected)
+}
+
+#[cfg(test)]
+pub(crate) fn fictional_auth_startup_with_messenger_registry(
+    service:&str,registry:Option<&str>,
+)->Result<SelectedAuthStartup,AuthStartupError>{
+    let mut policy=fictional_auth_startup(service,"")?;
+    policy.messenger_registry_empty=empty_messenger_registry(registry);
+    Ok(policy)
 }
 
 #[cfg(test)]
