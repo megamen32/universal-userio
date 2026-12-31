@@ -109,7 +109,7 @@ pub(crate) fn validate(db: &Connection) -> Result<(), SearchDocumentBaseError> {
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), SearchDocumentBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {

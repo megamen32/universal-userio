@@ -678,6 +678,13 @@ fn migration_stage_file_matches(db: &Connection) -> bool {
     }
 }
 
+// Exact fixed schema effects may additionally continue an already admitted,
+// rollback-only ordinary snapshot after its known rename. This predicate
+// never replaces the file-only commit/custody guard.
+fn migration_stage_effect_matches(db: &Connection) -> bool {
+    migration_stage_file_matches(db) || ordinary_base_order_observation::rollback_snapshot_matches(db)
+}
+
 // Exact function registration retained by the private stage runner; no
 // arbitrary pre-existing function is accepted as owned.
 fn migration_stage_scalar_owned(db: &Connection) -> bool {

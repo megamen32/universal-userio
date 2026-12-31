@@ -164,7 +164,7 @@ pub(crate) fn stage_attachment_metadata_schema(
             r.get(0)
         })?;
     if transaction.is_autocommit()
-        || ((owned != 1 || total != 1) && !crate::migration_stage_file_matches(transaction))
+        || ((owned != 1 || total != 1) && !crate::migration_stage_effect_matches(transaction))
     {
         return Err(AttachmentMetadataSchemaError::NotIsolatedTransaction);
     }

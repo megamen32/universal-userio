@@ -46,7 +46,7 @@ struct Column {
 fn require_isolated_transaction(
     transaction: &Transaction<'_>,
 ) -> Result<(), ContactNamesMigrationError> {
-    if crate::migration_stage_file_matches(transaction) {
+    if crate::migration_stage_effect_matches(transaction) {
         return Ok(());
     }
     use ContactNamesMigrationError::*;

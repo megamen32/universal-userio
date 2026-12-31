@@ -33,7 +33,7 @@ const CREATE: &str = r#"CREATE TABLE IF NOT EXISTS main.poll_observations_v1 (
             );"#;
 
 fn require_isolated(transaction: &Transaction<'_>) -> Result<(), PollObservationBaseError> {
-    if crate::migration_stage_file_matches(transaction) {
+    if crate::migration_stage_effect_matches(transaction) {
         return Ok(());
     }
     if transaction.is_autocommit() {

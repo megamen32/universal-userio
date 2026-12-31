@@ -200,7 +200,7 @@ fn ensure_column(db: &Connection, spec: ColumnSpec) -> Result<bool, DraftSchemaM
 fn require_isolated_transaction(
     transaction: &Transaction<'_>,
 ) -> Result<(), DraftSchemaMigrationError> {
-    if crate::migration_stage_file_matches(transaction) {
+    if crate::migration_stage_effect_matches(transaction) {
         return Ok(());
     }
     use DraftSchemaMigrationError::NotIsolatedTransaction;

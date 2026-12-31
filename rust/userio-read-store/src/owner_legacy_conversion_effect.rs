@@ -206,6 +206,10 @@ fn release_legacy_index_names(tx: &Transaction<'_>) -> Result<(), OwnerLegacyEff
 pub(super) struct PreparedLegacyConversion {
     owner: ExistingOwnerBootstrap,
     sources: Vec<usize>,
+    renamed: bool,
+}
+impl PreparedLegacyConversion {
+    pub(super) fn renamed(&self) -> bool { self.renamed }
 }
 pub(super) fn prepare_legacy_conversion(
     tx: &Transaction<'_>,
@@ -226,7 +230,7 @@ pub(super) fn prepare_legacy_conversion(
                 return Err(UnsafeLegacy);
             }
         }
-        return Ok(PreparedLegacyConversion { owner, sources });
+        return Ok(PreparedLegacyConversion { owner, sources, renamed: false });
     }
     require_no_fk_dependents(tx)?;
     // Validate all six source/destination shapes before any rename.
@@ -251,6 +255,7 @@ pub(super) fn prepare_legacy_conversion(
             (None, None) => {}
         }
     }
+    let renamed = !renames.is_empty();
     for i in renames {
         let spec = &SPECS[i];
         tx.execute_batch(&format!(
@@ -259,7 +264,7 @@ pub(super) fn prepare_legacy_conversion(
         ))?;
     }
     release_legacy_index_names(tx)?;
-    Ok(PreparedLegacyConversion { owner, sources })
+    Ok(PreparedLegacyConversion { owner, sources, renamed })
 }
 
 fn copy_exact(

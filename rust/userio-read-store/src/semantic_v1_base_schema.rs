@@ -155,7 +155,7 @@ fn compatible_exists(
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), SemanticV1BaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {

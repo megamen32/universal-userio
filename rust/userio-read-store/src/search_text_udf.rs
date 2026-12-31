@@ -41,7 +41,7 @@ pub(crate) fn register_search_text_udf(connection: &Connection) -> rusqlite::Res
         connection.query_row("SELECT count(*) FROM pragma_database_list", [], |row| {
             row.get(0)
         })?;
-    if (owned != 1 || total != 1) && !crate::migration_stage_file_matches(connection) {
+    if (owned != 1 || total != 1) && !crate::migration_stage_effect_matches(connection) {
         return Err(refused(
             "search scalar fixture requires isolated in-memory connection",
         ));

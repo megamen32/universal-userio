@@ -136,9 +136,7 @@ fn existing_scalar_is_neither_replaced_nor_removed_on_whole_rollback() {
 }
 
 
-#[test]
-fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
-    let mut db=Connection::open_in_memory().unwrap();
+fn legacy_secretary_fixture(db: &Connection) {
     db.execute_batch(
         "PRAGMA user_version=7;
          CREATE TABLE conversation_secretary_jobs (
@@ -150,6 +148,12 @@ fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
          INSERT INTO conversation_secretary_jobs(user_id,job_id,conversation_id,event_seq,triage_request_id,actor,status,result_text,created_at,updated_at)
          VALUES('fixture-owner','job','chat',1,'triage','actor','done','old result',1,2);"
     ).unwrap();
+}
+
+#[test]
+fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
+    let mut db=Connection::open_in_memory().unwrap();
+    legacy_secretary_fixture(&db);
     let before=names(&db);
     let mut tx=db.transaction().unwrap();
     stage_auth_schema(&mut tx).unwrap();
@@ -167,6 +171,7 @@ fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
         [], |r| r.get::<_, bool>(0)).unwrap());
     assert!(!retained.query_row(
         "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(!crate::migration_stage_file_matches(retained));
     let observed: (String,String,String,Option<String>,i64,String)=retained.query_row(
         "SELECT user_id,job_id,message_id,parent_job_id,attempt,result_text FROM conversation_secretary_jobs",
         [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
@@ -181,6 +186,37 @@ fn actual_legacy_secretary_rows_rebuild_inside_pending_postbase_and_rollback() {
     assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_secretary_jobs') WHERE name='parent_job_id')",[],|r|r.get::<_,bool>(0)).unwrap());
 }
 
+
+#[test]
+fn actual_legacy_secretary_snapshot_with_owner_cannot_commit_selected_stage() {
+    use crate::ordinary_base_order_observation::stage_ordinary_base_with_owner;
+    let mut db = Connection::open_in_memory().unwrap();
+    legacy_secretary_fixture(&db);
+    let mut auth = db.transaction().unwrap();
+    stage_auth_schema(&mut auth).unwrap();
+    auth.execute_batch(
+        "INSERT INTO users(id,username,password_salt,password_hash,password_iterations,role,created_at,updated_at,auth_kind)
+         VALUES('fixture-owner','fixture',X'00',X'00',1,'owner',1,1,'password');
+         INSERT INTO settings VALUES('service_owner_user_id','fixture-owner');"
+    ).unwrap();
+    auth.commit().unwrap();
+    let before = names(&db);
+    let pending = stage_ordinary_base_with_owner(db.transaction().unwrap(), "fixture-owner").unwrap();
+    pending.transaction.execute_batch(
+        "INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id)
+         VALUES(1,'fixture-owner','telegram','event-message','chat');"
+    ).unwrap();
+    let pending = pending.stage_additives().unwrap().stage_postbase_fixed().unwrap();
+    assert_eq!(pending.missing(), &[MissingPostBasePhase::WritableCustody]);
+    assert!(pending.additives.base.transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(matches!(pending.commit_selected_stage("fixture-owner"),
+        Err(OrdinaryBaseObservationError::NotIsolated)));
+    assert_eq!(names(&db), before);
+    assert_eq!(db.query_row("SELECT result_text FROM conversation_secretary_jobs", [], |r| r.get::<_, String>(0)).unwrap(), "old result");
+    assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+}
 
 #[test]
 fn actual_pending_constructor_writes_workspace_event_marker_and_queue_time_only_after_prior_marker() {

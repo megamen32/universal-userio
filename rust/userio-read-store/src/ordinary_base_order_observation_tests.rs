@@ -490,6 +490,7 @@ fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_
         "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
         [], |r| r.get::<_, bool>(0)).unwrap());
     assert!(stage_messages_base(&pending.transaction).is_ok());
+    assert!(!crate::migration_stage_file_matches(&pending.transaction));
 
     // A foreign anonymous handle has the identical empty TEMP shape, but
     // never receives the original pending transaction's scoped admission.
@@ -512,6 +513,12 @@ fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_
 
     pending.rollback().unwrap();
     assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"fictional");
+    // ALTER's internal TEMP persists after rollback, but the witness does
+    // not survive into a new transaction, even on the same connection.
+    let later = db.transaction().unwrap();
+    assert!(matches!(stage_messages_base(&later),
+        Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
+    later.rollback().unwrap();
     assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='user_id'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 

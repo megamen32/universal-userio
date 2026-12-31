@@ -174,7 +174,7 @@ pub(crate) fn validate_draft_read_snapshot(db: &Connection) -> Result<(), Contac
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), ContactDraftBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {

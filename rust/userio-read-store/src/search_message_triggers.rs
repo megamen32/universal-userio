@@ -41,7 +41,7 @@ const TRIGGERS: &[(&str, &str)] = &[
 ];
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), SearchMessageTriggersError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     let owned: i64 = tx.query_row(

@@ -165,7 +165,7 @@ pub(crate) fn validate_workspace_claims_read_snapshot(
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WorkspaceClaimsBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {

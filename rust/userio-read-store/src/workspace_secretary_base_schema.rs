@@ -45,7 +45,7 @@ const SECRETARY_INDEX: &str = r#"CREATE INDEX IF NOT EXISTS main.conversation_se
                 ON conversation_secretary_jobs(user_id,status,created_at);"#;
 
 fn require_isolated(transaction: &Transaction<'_>) -> Result<(), BaseSchemaError> {
-    if crate::migration_stage_file_matches(transaction) {
+    if crate::migration_stage_effect_matches(transaction) {
         return Ok(());
     }
     if transaction.is_autocommit() {

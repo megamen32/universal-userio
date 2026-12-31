@@ -22,6 +22,26 @@ ORDER=[
  ("SemanticTriggers","stage_semantic_triggers"),
 ]
 
+def assert_selected_file_commit_only(text):
+    """The rollback-only path cannot use the selected-file commit operation."""
+    before, selected = text.split("pub(crate) fn commit_selected_stage(", 1)
+    selected, after = selected.split("pub(crate) fn rollback(", 1)
+    assert "transaction.commit()" not in before + after
+    assert selected.count("transaction.commit()") == 1
+    commit = selected.index("transaction.commit()")
+    for guard in (
+        "!crate::migration_stage_file_matches(tx)",
+        "!crate::migration_stage_scalar_owned(tx)",
+        "recheck_owner(tx, expected_owner_id)",
+        "OrdinaryBaseObservationError::MarkerChanged",
+    ):
+        assert selected.index(guard) < commit
+    assert "migration_stage_effect_matches(tx)" not in selected
+    assert "Err(error)" in selected[commit:] and "transaction.rollback()" in selected[commit:]
+    native = (RUST / "ordinary_postbase_fixed_constructor_tests.rs").read_text()
+    assert "actual_legacy_secretary_snapshot_with_owner_cannot_commit_selected_stage" in native
+
+
 def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     parent=(RUST/"ordinary_base_order_observation.rs").read_text()
     assert 'mod postbase;' in parent
@@ -31,7 +51,7 @@ def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     assert "impl<'a> PendingOrdinaryAdditives<'a>" in text
     assert "self.base.transaction" in text
     assert ".rollback()" in text
-    assert "transaction.commit()" not in text
+    assert_selected_file_commit_only(text)
     for gap in ("OwnerBootstrapAndLegacyConversion","WritableCustody"):
         assert "MissingPostBasePhase::"+gap in text
 
@@ -50,4 +70,4 @@ def test_actual_legacy_secretary_rebuild_is_bound_to_existing_pending_stage():
     assert "MissingPostBasePhase::SecretaryLegacyRowRebuild" not in text
     assert "MissingPostBasePhase::AccountRefRecovery" not in text
     assert "MissingPostBasePhase::WritableCustody" in text
-    assert "transaction.commit()" not in text
+    assert_selected_file_commit_only(text)

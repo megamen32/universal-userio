@@ -106,7 +106,7 @@ fn validate(
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), AccountPreferenceBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {

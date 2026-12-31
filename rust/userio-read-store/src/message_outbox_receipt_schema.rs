@@ -74,7 +74,7 @@ pub(crate) fn stage_message_outbox_receipt(
         [],
         |r| r.get(0),
     )?;
-    if tx.is_autocommit() || (!isolated && !crate::migration_stage_file_matches(tx)) {
+    if tx.is_autocommit() || (!isolated && !crate::migration_stage_effect_matches(tx)) {
         return Err(MessageReceiptSchemaError::NotIsolatedTransaction);
     }
     let valid_table: bool = tx.query_row(

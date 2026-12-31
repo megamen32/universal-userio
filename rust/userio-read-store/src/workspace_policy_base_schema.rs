@@ -89,7 +89,7 @@ const INDEX_DDL: &str = r#"CREATE INDEX IF NOT EXISTS main.workspace_exclusions_
 const INDEX_KEYS: &[&str] = &["user_id", "source", "conversation_id"];
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), WorkspacePolicyBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     let owned: i64 = tx.query_row(

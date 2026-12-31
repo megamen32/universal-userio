@@ -2,14 +2,14 @@
 //! Remaining owner-bound effects and marker/custody stay explicit.
 use super::{
     require_isolated, IncompleteOrdinaryAdditives, OrdinaryBaseObservationError,
-    PendingOrdinaryAdditives,
+    PendingOrdinaryAdditives, RollbackSnapshotScope,
 };
 use crate::{
     contact_names_schema_migration::migrate_contact_names_schema,
     message_outbox_receipt_schema::stage_message_outbox_receipt,
     message_read_schema_migration::{stage_message_read_columns, stage_message_unread_index},
     search_relational_base_schema::search_structure_prefix::stage_lexical_initialization,
-    secretary_schema_migration::stage_secretary_schema,
+    secretary_schema_migration::{stage_secretary_schema, SecretaryMigrationOutcome},
     semantic_trigger_stage::stage_semantic_triggers,
     semantic_v1_base_schema::stage_semantic_v1_base,
     semantic_v2_base_schema::stage_semantic_v2_base,
@@ -68,6 +68,7 @@ const MISSING: &[MissingPostBasePhase] = &[
 fn stage_fixed_subset(
     tx: &mut Transaction<'_>,
     unchanged_marker: i64,
+    snapshot_scope: Option<&RollbackSnapshotScope>,
 ) -> Result<(Vec<PostBaseStage>, QueuedAtMetadataStage), OrdinaryBaseObservationError> {
     use PostBaseStage::*;
     require_isolated(tx)?;
@@ -94,10 +95,15 @@ fn stage_fixed_subset(
     // not whole-runtime readiness, deployment or write custody.
     let expected_marker = fixed!(IndexCleanup, stage_index_cleanup_with_marker(tx, unchanged_marker));
     fixed!(ContactNames, migrate_contact_names_schema(tx));
-    fixed!(
+    let secretary = fixed!(
         SecretaryLegacyRebuildOrCurrent,
         stage_secretary_schema(tx)
     );
+    if secretary == SecretaryMigrationOutcome::Rebuilt {
+        if let Some(scope) = snapshot_scope {
+            scope.after_known_rename(tx)?;
+        }
+    }
     let flags = fixed!(WorkspaceFlags, stage_workspace_event_flags(tx));
     fixed!(WorkspacePolicyRows, stage_isolated_workspace_policy(tx,&flags,|| {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -169,7 +175,9 @@ impl<'a> PendingOrdinaryAdditives<'a> {
         mut self,
     ) -> Result<PendingPostBase<'a>, OrdinaryBaseObservationError> {
         let marker = self.base.unchanged_marker;
-        match stage_fixed_subset(&mut self.base.transaction, marker) {
+        match stage_fixed_subset(
+            &mut self.base.transaction, marker, self.base.snapshot_scope.as_ref(),
+        ) {
             Ok((observed, queued_at)) => Ok(PendingPostBase {
                 additives: self,
                 observed,

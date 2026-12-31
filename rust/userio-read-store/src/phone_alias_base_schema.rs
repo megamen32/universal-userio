@@ -23,7 +23,7 @@ const DDL: &str = r#"CREATE TABLE IF NOT EXISTS main.phone_conversation_aliases 
             );"#;
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), PhoneAliasBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     let owned: i64 = tx.query_row(

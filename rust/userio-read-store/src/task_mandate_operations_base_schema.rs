@@ -66,7 +66,7 @@ const OBJECTS: &[Object] = &[
 ];
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), TaskMandateOperationsBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     let owned: i64 = tx.query_row(

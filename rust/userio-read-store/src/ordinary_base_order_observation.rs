@@ -94,6 +94,23 @@ use owner_legacy_conversion_effect::{
     LegacyConversionCompletion,OwnerLegacyEffectError,
 };
 
+#[path = "ordinary_rollback_snapshot_scope.rs"]
+mod rollback_snapshot_scope;
+use rollback_snapshot_scope::RollbackSnapshotScope;
+
+pub(crate) fn rollback_snapshot_matches(db: &rusqlite::Connection) -> bool {
+    rollback_snapshot_scope::matches(db)
+}
+
+fn begin_snapshot_scope(
+    tx: &Transaction<'_>,
+) -> Result<Option<RollbackSnapshotScope>, OrdinaryBaseObservationError> {
+    if crate::migration_stage_file_matches(tx) {
+        return Ok(None);
+    }
+    RollbackSnapshotScope::begin(tx).map(Some)
+}
+
 const MISSING: &[MissingBasePhase] = &[
     MissingBasePhase::AuthOwnerBootstrapAndLegacyProof,
     MissingBasePhase::RemainingAdditivePolicyAndDerivedSourcePhases,
@@ -130,7 +147,7 @@ impl From<rusqlite::Error> for OrdinaryBaseObservationError {
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), OrdinaryBaseObservationError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {
@@ -228,6 +245,7 @@ pub(crate) struct PendingOrdinaryBase<'a> {
     observed: Vec<OrdinaryBaseStage>,
     unchanged_marker: i64,
     owner_legacy:Option<LegacyConversionCompletion>,
+    snapshot_scope: Option<RollbackSnapshotScope>,
 }
 
 impl PendingOrdinaryBase<'_> {
@@ -260,12 +278,18 @@ pub(crate) fn stage_ordinary_base<'a>(
     mut transaction: Transaction<'a>,
 ) -> Result<PendingOrdinaryBase<'a>, OrdinaryBaseObservationError> {
     transaction.set_drop_behavior(rusqlite::DropBehavior::Rollback);
-    match stage_subset(&mut transaction) {
-        Ok((observed, unchanged_marker)) => Ok(PendingOrdinaryBase {
+    let result = (|| {
+        let snapshot_scope = begin_snapshot_scope(&transaction)?;
+        let (observed, unchanged_marker) = stage_subset(&mut transaction)?;
+        Ok((observed, unchanged_marker, snapshot_scope))
+    })();
+    match result {
+        Ok((observed, unchanged_marker, snapshot_scope)) => Ok(PendingOrdinaryBase {
             transaction,
             observed,
             unchanged_marker,
             owner_legacy:None,
+            snapshot_scope,
         }),
         Err(error) => {
             transaction
@@ -292,19 +316,25 @@ pub(crate) fn stage_ordinary_base_with_owner<'a>(
 )->Result<PendingOrdinaryBase<'a>,OrdinaryBaseObservationError>{
     transaction.set_drop_behavior(rusqlite::DropBehavior::Rollback);
     let result=(||{
+        let snapshot_scope = begin_snapshot_scope(&transaction)?;
         require_isolated(&transaction)?;
         let owner=stage_existing_owner_bootstrap(&transaction,expected_owner_id)
             .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
         let prepared=prepare_legacy_conversion(&transaction,owner)
             .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
+        if prepared.renamed() {
+            if let Some(scope) = &snapshot_scope {
+                scope.after_known_rename(&transaction)?;
+            }
+        }
         let (observed,unchanged_marker)=stage_subset(&mut transaction)?;
         let completion=finish_legacy_conversion(&transaction,prepared)
             .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
-        Ok((observed,unchanged_marker,completion))
+        Ok((observed,unchanged_marker,completion,snapshot_scope))
     })();
     match result {
-        Ok((observed,unchanged_marker,completion))=>Ok(PendingOrdinaryBase{
-            transaction,observed,unchanged_marker,owner_legacy:Some(completion),
+        Ok((observed,unchanged_marker,completion,snapshot_scope))=>Ok(PendingOrdinaryBase{
+            transaction,observed,unchanged_marker,owner_legacy:Some(completion),snapshot_scope,
         }),
         Err(error)=>{
             transaction.rollback().map_err(OrdinaryBaseObservationError::RollbackFailed)?;

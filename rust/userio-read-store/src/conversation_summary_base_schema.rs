@@ -127,7 +127,7 @@ fn validate_index(db: &Connection) -> Result<(), ConversationSummaryBaseError> {
 }
 
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), ConversationSummaryBaseError> {
-    if crate::migration_stage_file_matches(tx) {
+    if crate::migration_stage_effect_matches(tx) {
         return Ok(());
     }
     if tx.is_autocommit() {
