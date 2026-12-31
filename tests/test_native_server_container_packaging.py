@@ -472,6 +472,8 @@ def test_selected_native_provider_and_recording_callers_have_revision_provenance
     pairs = {
         'src/universal_userio/channels/vk_personal.py': 'rust/userio-provider-http/src/vk_history.rs',
         'src/universal_userio/voice/agentcall_recording.py': 'rust/userio-core-python/src/archive_track_writer.rs',
+        'src/universal_userio/voice/agentcall_incoming_protocol.py': 'src/universal_userio/voice/agentcall_incoming_protocol.py',
+        'src/universal_userio/voice/agentcall_realtime_bridge.py': 'src/universal_userio/voice/agentcall_incoming_protocol.py',
     }
     for path, introduced in pairs.items():
         assert path in container_release.BACKEND_SOURCE_HASH_PATHS
