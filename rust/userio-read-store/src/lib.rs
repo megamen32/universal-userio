@@ -318,6 +318,9 @@ mod search_exact_composition;
 #[allow(dead_code)]
 mod search_private_entry;
 mod search_relational_base_schema;
+// Private fixed empty semantic V2 schema only, no activation.
+#[allow(dead_code)]
+mod semantic_v2_base_schema;
 mod search_backfill_private_plan;
 #[cfg(test)]
 mod search_exact_bench;
