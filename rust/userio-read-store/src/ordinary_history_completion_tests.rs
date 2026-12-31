@@ -511,7 +511,7 @@ fn actual_ordinary_http_shape_uses_only_completed_stored_effects() {
     impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
     let _cleanup=Cleanup(path.clone());
     let fixture=super::super::tests::fixture_on(Connection::open(&path).unwrap(),include_str!("../tests/fixtures/ordinary_history_completion.sql"));
-    fixture.connection.execute_batch("PRAGMA query_only=OFF; CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key)); INSERT INTO user_preferences VALUES('owner-a','capability:read','1',1);").unwrap();
+    fixture.connection.execute_batch("PRAGMA query_only=OFF; CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key)); INSERT INTO user_preferences VALUES('owner-a','capability:read','1',1),('owner-b','capability:read','1',1);").unwrap();
     drop(fixture);
     let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     db.execute_batch("PRAGMA query_only=ON").unwrap();
@@ -525,5 +525,9 @@ fn actual_ordinary_http_shape_uses_only_completed_stored_effects() {
     assert!(direct_http_ordinary_projection(&store,&owner,"foreign-only").unwrap().is_none());
     assert!(direct_http_ordinary_projection(&store,&owner,"tg%2Fdetail").is_err());
     assert!(direct_http_ordinary_projection(&store,&owner,"matrix-audio").is_err());
-    assert!(direct_http_ordinary_projection(&store,&owner,"phone").is_err());
+    let phone_reference: Value = serde_json::from_str(include_str!("../tests/fixtures/phone_direct_history.json")).unwrap();
+    let phone = direct_http_ordinary_projection(&store, &owner, "phone").unwrap().unwrap();
+    assert_eq!(phone, phone_reference["empty"]);
+    let foreign = AdmittedOwner::from_admission("owner-b").unwrap();
+    assert!(direct_http_ordinary_projection(&store, &foreign, "phone").unwrap().is_none());
 }
