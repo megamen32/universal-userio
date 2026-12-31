@@ -129,3 +129,72 @@ def test_durable_voice_retry_uses_backoff_and_stops_at_attempt_limit(tmp_path):
         store._connection.commit()
     assert queue.retry_once() is False
     assert queue.pending == 0
+
+
+def test_parallel_durable_retry_claim_executes_saved_row_once(tmp_path):
+    import sqlite3
+    import threading
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    class Store:
+        _lock = threading.RLock()
+        _connection = sqlite3.connect(tmp_path / "claims.db", check_same_thread=False)
+
+    store = Store()
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def work(record):
+        calls.append(record)
+        entered.set()
+        release.wait(3)
+        return True
+
+    record = {"entry": {"user_id": "u"}, "payload": {}}
+    first = VoiceRetryQueue(store, work)
+    second = VoiceRetryQueue(store, work)
+    first.add("voice-claim", lambda: False, record=record)
+    threads = [threading.Thread(target=q.retry_once) for q in (first, second)]
+    threads[0].start()
+    try:
+        assert entered.wait(1)
+        threads[1].start()
+        threads[1].join(.2)
+        assert calls == [record]
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.ident:
+                thread.join(3)
+        store._connection.close()
+    assert calls == [record]
+
+
+def test_runtime_serves_saved_retry_without_waiting_for_new_voice(tmp_path, monkeypatch):
+    import threading
+    from universal_userio.runtime import build_service
+    from universal_userio.store import SQLiteUserIOStore
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    path = tmp_path / "restore.db"
+    previous = SQLiteUserIOStore(path)
+    record = {"entry": {"user_id": "u"}, "payload": {}}
+    VoiceRetryQueue(previous, None).add("saved-voice", lambda: False, record=record)
+    previous.close()
+    done, seen = threading.Event(), []
+    def work(service, item):
+        seen.append(item)
+        done.set()
+        return True
+    monkeypatch.setattr("universal_userio.inbound_connector._retry_voice_record", work)
+    monkeypatch.setattr("universal_userio.runtime.FastAgentDraftGenerator", lambda **_: object())
+    service = build_service({"USERIO_DB_PATH": str(path),
+        "USERIO_AI_ENDPOINT": "http://127.0.0.1:1/v1", "USERIO_AI_TOKEN": "fixture",
+        "USERIO_AI_MODEL": "fixture"})
+    try:
+        assert done.wait(2)
+        assert seen == [record]
+    finally:
+        if hasattr(service, "voice_retry_queue"):
+            service.voice_retry_queue.close()
+        service._store.close()

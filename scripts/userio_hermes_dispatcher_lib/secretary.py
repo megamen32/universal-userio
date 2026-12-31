@@ -156,18 +156,32 @@ class SecretaryMixin:
             self._publish_secretary_terminal(state)
             return
 
-        event = self._hydrate_deep_event(
-            state.event_seq, state.request_id, state.actor,
-        )
-        event["analysis_attempt"] = int(job.get("attempt") or 1)
-        for field in ("source", "account_ref", "peer_id", "message_id"):
-            if field in job and str(job[field] or "") != str(event.get(field) or ""):
+        denied = "Доступ к исходному чату отозван. Результат разбора недоступен."
+        access_denied = False
+        try:
+            event = self._hydrate_deep_event(
+                state.event_seq, state.request_id, state.actor,
+            )
+        except (PermissionError, JsonHttpError) as error:
+            if isinstance(error, JsonHttpError) and error.status != 403:
+                raise
+            access_denied = True
+            if not state.session_id:
                 state = self.pending.set_secretary_terminal(
-                    state.job_id, phase="failed",
-                    error="Не удалось начать разбор: данные исходного сообщения, аккаунт или чат изменились. Запустите новый разбор в UserIO.",
+                    state.job_id, phase="failed", error=denied,
                 )
                 self._publish_secretary_terminal(state)
                 return
+        if not access_denied:
+            event["analysis_attempt"] = int(job.get("attempt") or 1)
+            for field in ("source", "account_ref", "peer_id", "message_id"):
+                if field in job and str(job[field] or "") != str(event.get(field) or ""):
+                    state = self.pending.set_secretary_terminal(
+                        state.job_id, phase="failed",
+                        error="Не удалось начать разбор: данные исходного сообщения, аккаунт или чат изменились. Запустите новый разбор в UserIO.",
+                    )
+                    self._publish_secretary_terminal(state)
+                    return
         session_id = state.session_id
         if not session_id:
             try:
@@ -198,10 +212,11 @@ class SecretaryMixin:
             state = self.pending.set_secretary_session(
                 state.job_id, session_id=session_id, session_url=session_url,
             )
-        self.deep_jobs.progress(
-            state.job_id, "running", worker_id=self.claims.worker_id,
-            session_id=session_id, session_url=session_url,
-        )
+        if not access_denied:
+            self.deep_jobs.progress(
+                state.job_id, "running", worker_id=self.claims.worker_id,
+                session_id=session_id, session_url=session_url,
+            )
         try:
             poll = getattr(self.herder, "poll", None)
             completed = (poll(session_id, state.event_seq,
@@ -220,13 +235,20 @@ class SecretaryMixin:
                 f"{type(wait_error).__name__}: {wait_error}", 2_000,
             )
             state = self.pending.set_secretary_terminal(
-                state.job_id, phase="failed", error=self._secretary_error(detail),
+                state.job_id, phase="failed",
+                error=denied if access_denied else self._secretary_error(detail),
             )
             self._publish_secretary_terminal(state)
             return
-        state = self.pending.set_secretary_terminal(
-            state.job_id, phase="completed", result=completed.text,
-        )
+        if access_denied:
+            # Even a successful session is not permission to publish forbidden data.
+            state = self.pending.set_secretary_terminal(
+                state.job_id, phase="failed", error=denied,
+            )
+        else:
+            state = self.pending.set_secretary_terminal(
+                state.job_id, phase="completed", result=completed.text,
+            )
         self._publish_secretary_terminal(state)
 
     def poll_secretary_deep_jobs(self) -> bool:

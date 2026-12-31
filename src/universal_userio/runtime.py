@@ -340,6 +340,10 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     # and the shared GramJS session owner. A second provider must not silently
     # replace an account's direct session with an HTTP relay.
     service.telegram_call_relays = telegram_call_relays_from_env(environment, store.default_user_id)
+    from .inbound_connector import _voice_retry_queue
+    voice_retries = _voice_retry_queue(service, start_worker=False)
+    if voice_retries.pending:
+        voice_retries.start()
     return service
 
 
@@ -463,6 +467,7 @@ def main() -> None:
                 "userio stop: %d request(s) still running after drain; sends stay unknown", abandoned)
         database_warmup.close()
         webhook_delivery.close()
+        service.voice_retry_queue.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()
         if inbound_calls is not None:

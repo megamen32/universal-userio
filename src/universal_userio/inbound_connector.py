@@ -90,8 +90,17 @@ class VoiceRetryQueue:
         self._max_attempts = max_attempts
         self._items = {}
         self._lock = threading.Condition()
+        self._execution_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._worker = None
         if store is not None:
             with store._lock:
+                # The durable queue belongs to the store, not to an HTTP request.
+                # A claim spans the provider call and its final delete/backoff;
+                # a process restart releases the claim without losing the row.
+                if not hasattr(store, "_voice_retry_execution_lock"):
+                    store._voice_retry_execution_lock = threading.Lock()
+                self._execution_lock = store._voice_retry_execution_lock
                 with store._connection:
                     store._connection.execute("""CREATE TABLE IF NOT EXISTS voice_transcription_retries(
                         retry_key TEXT PRIMARY KEY, entry_json TEXT NOT NULL,
@@ -103,7 +112,19 @@ class VoiceRetryQueue:
                         store._connection.execute(
                             "ALTER TABLE voice_transcription_retries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         if start_worker:
-            threading.Thread(target=self._run, name="userio-voice-retry", daemon=True).start()
+            self.start()
+
+    def start(self):
+        with self._lock:
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._run, name="userio-voice-retry", daemon=True)
+                self._worker.start()
+
+    def close(self):
+        self._stop.set()
+        if self._worker is not None:
+            self._worker.join(timeout=3)
+
 
     @property
     def pending(self):
@@ -134,6 +155,14 @@ class VoiceRetryQueue:
             return True
 
     def retry_once(self):
+        if not self._execution_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._retry_claimed_once()
+        finally:
+            self._execution_lock.release()
+
+    def _retry_claimed_once(self):
         if self._store is None:
             with self._lock:
                 due = [item for item in self._items.items() if item[1]["next_at"] <= time.monotonic()]
@@ -179,9 +208,9 @@ class VoiceRetryQueue:
         return succeeded
 
     def _run(self):
-        while True:
+        while not self._stop.is_set():
             if not self.retry_once():
-                time.sleep(0.25)
+                self._stop.wait(0.25)
 
 
 
@@ -195,11 +224,14 @@ def _retry_voice_record(service, record):
     return True
 
 
-def _voice_retry_queue(service):
-    queue = getattr(service, 'voice_retry_queue', None)
-    if queue is None:
-        queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record), start_worker=True)
-        service.voice_retry_queue = queue
+def _voice_retry_queue(service, *, start_worker=True):
+    with service._store._lock:
+        queue = getattr(service, 'voice_retry_queue', None)
+        if queue is None:
+            queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record))
+            service.voice_retry_queue = queue
+    if start_worker:
+        queue.start()
     return queue
 
 
