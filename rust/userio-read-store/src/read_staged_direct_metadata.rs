@@ -69,6 +69,7 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::Inbox
             | ConfiguredMetadataTarget::AutoReplyRules
+            | ConfiguredMetadataTarget::ProfileShares
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::Runtime
     )
@@ -160,6 +161,12 @@ impl NativeReadRuntimeHandle {
                     Scope::PersonalReadOnly => true,
                     _ => return Err(unavailable()),
                 };
+                if target == ConfiguredMetadataTarget::ProfileShares && read_only {
+                    return Err(NativeReadReply {
+                        status: 403,
+                        body: json!({"error":"read_only_token"}),
+                    });
+                }
                 if !direct_target(target) {
                     return Err(unavailable());
                 }

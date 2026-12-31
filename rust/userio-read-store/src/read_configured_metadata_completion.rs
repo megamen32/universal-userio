@@ -44,6 +44,13 @@ impl NativeReadRuntimeHandle {
         // Self-display reports this exact verified identity but cannot
         // manage connections, irrespective of the observed read setting.
         // It never constructs an admitted resource-owner capability.
+        if bound.target == ConfiguredMetadataTarget::ProfileShares {
+            return Ok(NativeReadReply {
+                status: 403,
+                body: json!({"ok":false,"error":"full_profile_required"}),
+            }
+            .into());
+        }
         if bound.target == ConfiguredMetadataTarget::AutoReplyRules {
             // Existing personal-login-only settings surface; a configured
             // service identity receives the legacy refusal even if read is on.

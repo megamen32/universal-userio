@@ -152,6 +152,21 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
+        if selected_target == ConfiguredMetadataTarget::ProfileShares {
+            // Legacy full-personal metadata display is not a content-read
+            // grant and does not depend on the personal read preference.
+            // Configured services are refused before this common dispatcher.
+            let store = self.service.store();
+            let snapshot = store
+                .connection
+                .unchecked_transaction()
+                .map_err(|_| unavailable())?;
+            let body = store
+                .owner_incoming_profile_shares_in_snapshot(owner, &snapshot)
+                .map_err(|_| unavailable())?;
+            snapshot.commit().map_err(|_| unavailable())?;
+            return Ok(NativeReadReply { status: 200, body }.into());
+        }
         if selected_target == ConfiguredMetadataTarget::AutoReplyRules {
             // Direct stored/web principal already admitted by the actual
             // staged REST verifier. Legacy does not add a resource read gate

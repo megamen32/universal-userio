@@ -64,6 +64,24 @@ impl ReadStore {
         owner: &AdmittedOwner<'_>,
         snapshot: &rusqlite::Transaction<'_>,
     ) -> rusqlite::Result<Value> {
+        self.profile_shares_in_snapshot(owner, snapshot, false)
+    }
+
+    /// Existing verified full-personal direct REST admission only.
+    pub(crate) fn owner_incoming_profile_shares_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<Value> {
+        self.profile_shares_in_snapshot(owner, snapshot, true)
+    }
+
+    fn profile_shares_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+        incoming_only: bool,
+    ) -> rusqlite::Result<Value> {
         if !std::ptr::eq(&self.connection, &**snapshot)
             || snapshot.is_autocommit()
             || !self.connection.is_readonly("main")?
@@ -92,14 +110,20 @@ impl ReadStore {
         if normalized(&definition) != normalized(LEGACY) {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        // Exact MCP list: all incoming/outgoing grants of this profile,
-        // including revoked; no peer list, credential, or grant activation.
-        let mut statement = snapshot.prepare(
+        // The REST list selects only active incoming metadata; the MCP
+        // list retains incoming/outgoing and revoked. Neither reads peers.
+        let sql = if incoming_only {
+            "SELECT id,owner_id,grantee_id,account_ref,folder_id,revoked_at
+             FROM main.profile_shares
+             WHERE grantee_id=?1 COLLATE BINARY AND revoked_at IS NULL
+             ORDER BY created_at"
+        } else {
             "SELECT id,owner_id,grantee_id,account_ref,folder_id,revoked_at
              FROM main.profile_shares
              WHERE owner_id=?1 COLLATE BINARY OR grantee_id=?1 COLLATE BINARY
-             ORDER BY created_at",
-        )?;
+             ORDER BY created_at"
+        };
+        let mut statement = snapshot.prepare(sql)?;
         let rows = statement.query_map([owner.user_id()], |row| {
             let revoked: Option<f64> = row.get(5)?;
             if revoked.is_some_and(|value| !value.is_finite()) {
