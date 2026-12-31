@@ -350,6 +350,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/semantic_coverage_observation.rs',
+    'rust/userio-read-store/src/semantic_coverage_observation_tests.rs',
     'rust/userio-read-store/src/workspace_exclusions_read.rs',
     'rust/userio-read-store/src/workspace_exclusions_read.sql',
     'rust/userio-read-store/src/workspace_exclusions_read_tests.rs',
