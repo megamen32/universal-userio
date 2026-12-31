@@ -204,10 +204,9 @@ mod tests {
             pending_candidate_positions(&candidates, &[10], 1, 2).unwrap(),
             [2, 3]
         );
-        assert_eq!(
-            pending_candidate_positions(&candidates, &[], i64::MAX, 1).unwrap(),
-            []
-        );
+        assert!(pending_candidate_positions(&candidates, &[], i64::MAX, 1)
+            .unwrap()
+            .is_empty());
         assert!(pending_candidate_positions(&candidates, &[], -1, 1).is_err());
     }
 
@@ -243,7 +242,7 @@ mod tests {
         assert_eq!(preview.positions, [0]);
         assert_eq!(preview.mode_used, ModeUsed::Hybrid);
         let preview = rank_preview(SemanticMessageMode::Semantic, false, &[], 1).unwrap();
-        assert_eq!(preview.positions, []);
+        assert!(preview.positions.is_empty());
         assert_eq!(preview.mode_used, ModeUsed::Text);
         let invalid = [RankObservation {
             kind: Kind::Semantic,
