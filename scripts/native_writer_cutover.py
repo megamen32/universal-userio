@@ -550,3 +550,111 @@ def activate_staged_writer_from_rehearsal(plan, *, binary, binary_manifest, bina
             raise RuntimeError("native activation failed to replace process; preserve artifacts")
     except (OSError,ValueError,UnicodeError) as error:
         raise RuntimeError("staged activation refused or outcome unknown; preserve artifacts") from error
+
+
+@dataclass(frozen=True)
+class FrozenLegacySnapshot:
+    """Exact closed origin and separately installed immutable copy facts."""
+    source_facts: tuple
+    backup: ArtifactShape
+    separate_device: bool
+
+
+def _frozen_source(plan):
+    directory = Path(plan.shared_mount)
+    path = directory / "userio.sqlite3"  # existing deployed process contract
+    if not directory.is_absolute() or path.resolve(strict=True) != path:
+        raise RuntimeError("legacy database path is not exact")
+    return path
+
+
+def _closed_origin_facts(path, file):
+    # A clean stopped legacy database must have no residual SQLite sidecars.
+    # Do not use immutable SQLite against a live or uncheckpointed origin.
+    if any(os.path.lexists(str(path)+suffix) for suffix in ("-wal","-shm","-journal")):
+        raise RuntimeError("legacy database is not closed")
+    def facts(info):
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns,
+                info.st_mode,info.st_uid,info.st_gid,info.st_nlink)
+    info = os.fstat(file.fileno())
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or info.st_mode & 0o022
+            or info.st_size <= 0 or info.st_size > 64*1024*1024
+            or facts(path.lstat()) != facts(info)):
+        raise RuntimeError("legacy closed database identity or supported extent refused")
+    return facts(info)
+
+
+def snapshot_frozen_legacy_source(plan, backup_directory, verify_exclusive):
+    """Actual closed original to exclusive fsynced protected artifact.
+
+    The real operator provides the current stopped-role/mount/fd observation
+    before and after the effect. This routine never opens the origin writable,
+    never checkpoints it and never assumes that a same-device copy is an
+    independent backup. Both artifacts are preserved on uncertainty.
+    """
+    try:
+        path = _frozen_source(plan)
+        directory = _selected_rehearsal_path(backup_directory, plan.shared_mount)
+        expected_directory = _private_directory(directory)
+        if any(directory.iterdir()):
+            raise RuntimeError("fresh protected frozen snapshot directory required")
+        verify_exclusive()
+        fd = os.open(path, os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        with os.fdopen(fd,"rb") as source:
+            before = _closed_origin_facts(path,source)
+            dir_fd = os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+            try:
+                info = os.fstat(dir_fd)
+                if (info.st_dev,info.st_ino) != expected_directory:
+                    raise RuntimeError("snapshot destination changed")
+                out_fd = os.open("frozen-legacy.sqlite3",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=dir_fd)
+                with os.fdopen(out_fd,"wb") as target:
+                    os.fchmod(target.fileno(),0o600)
+                    digest = hashlib.sha256()
+                    count = 0
+                    while chunk := source.read(1024*1024):
+                        count += len(chunk)
+                        if count > before[2]:
+                            raise RuntimeError("legacy origin grew during snapshot")
+                        digest.update(chunk)
+                        target.write(chunk)
+                    if count != before[2] or _closed_origin_facts(path,source) != before:
+                        raise RuntimeError("legacy origin changed during snapshot")
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+            verify_exclusive()
+            if _closed_origin_facts(path,source) != before or _private_directory(directory)!=expected_directory:
+                raise RuntimeError("frozen source or destination changed after copy")
+        backup = _inspect_artifact_shape(directory/"frozen-legacy.sqlite3")
+        if (backup.file_identity == before[:2] or backup.size != count or backup.digest != digest.hexdigest()):
+            raise RuntimeError("frozen snapshot readback mismatch")
+        result = FrozenLegacySnapshot(before,backup,backup.file_identity[0]!=before[0])
+        verify_frozen_legacy_source(plan,result,verify_exclusive)
+        return result
+    except (OSError, sqlite3.Error) as error:
+        raise RuntimeError("closed legacy snapshot unavailable; preserve existing artifacts") from error
+
+
+def verify_frozen_legacy_source(plan,snapshot,verify_exclusive):
+    """Read back the exact original before any pre-candidate legacy restart."""
+    try:
+        path = _frozen_source(plan)
+        verify_exclusive()
+        fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        with os.fdopen(fd,"rb") as source:
+            before = _closed_origin_facts(path,source)
+            if before != snapshot.source_facts:
+                raise RuntimeError("frozen legacy origin changed")
+            digest = hashlib.sha256()
+            while chunk := source.read(1024*1024):
+                digest.update(chunk)
+            verify_exclusive()
+            if (_closed_origin_facts(path,source)!=before or digest.hexdigest()!=snapshot.backup.digest):
+                raise RuntimeError("frozen legacy origin readback mismatch")
+        return True
+    except (OSError, sqlite3.Error) as error:
+        raise RuntimeError("frozen legacy origin unavailable; preserve both databases") from error
