@@ -44,6 +44,7 @@ FROM rust:1.95-trixie AS native-server-build
 WORKDIR /build
 COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /build/
 COPY rust/userio-native-server/src /build/src
+COPY rust/userio-native-server/src/protected_descriptor_primitives.rs rust/userio-native-server/src/gmail_account_list_custody.rs rust/userio-native-server/src/gmail_mailbox_config_custody.rs rust/userio-native-server/src/gmail_mailbox_identity.rs /userio-native-server/src/
 # Keep the Cargo ../userio-core path dependency in its exact sibling layout.
 COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /userio-core/
 COPY rust/userio-core/src /userio-core/src

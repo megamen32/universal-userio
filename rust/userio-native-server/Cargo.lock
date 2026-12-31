@@ -940,6 +940,7 @@ dependencies = [
  "sha2",
  "subtle",
  "time",
+ "toml",
  "unicode-general-category",
  "userio-core",
  "userio-provider-http",

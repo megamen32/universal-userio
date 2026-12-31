@@ -24,7 +24,10 @@ def test_fixed_generated_legacy_topology():
 def test_fixed_metadata_custody_has_no_content_or_launch_effect():
     source = (NATIVE / "backend_process_config_custody.rs").read_text()
     assert 'c"/"' in source and 'c"etc"' in source and 'c"userio-containers"' in source and 'c"processes.json"' in source
-    assert "libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC" in source
+    shared = (NATIVE / "protected_descriptor_primitives.rs").read_text()
+    assert '#[path = "protected_descriptor_primitives.rs"]' in source
+    assert "libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC" in shared
+    assert not any(token in shared for token in ("read_to_string(", "Command::", "O_RDWR", "O_CREAT |", "/proc/self/fd"))
     assert "m.uid() == uid" in source and "m.gid() == gid" in source and "mode == 0o600" in source
     assert "m.nlink() == 1" in source and "uid == 0" in source
     assert "symlink_metadata" in source and re.search(r"descriptor\s*\.metadata\(\)", source) and "custody.recheck()?" in source

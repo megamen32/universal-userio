@@ -79,3 +79,20 @@ def test_actual_legacy_expected_mailbox_display_relation_without_binding():
     assert 'ConfiguredHimalayaProcess::from_existing_config(self.alias.as_str(), "Inbox")' in source
     assert "MissingProtectedMailboxSource" in source and "MissingExactChildConfiguration" in source
     assert "NativeHimalayaRead::from_existing_binding" not in source and ".spawn(" not in source
+
+
+def test_private_same_source_protected_mailbox_matches_retained_identity():
+    source=(ROOT/"rust/userio-read-store/src/configured_gmail_protected_source.rs").read_text()
+    reader=(ROOT/"rust/userio-read-store/src/configured_gmail_reader_spec.rs").read_text()
+    docker=(ROOT/"Dockerfile").read_text()
+    for module in ("protected_descriptor_primitives", "gmail_account_list_custody", "gmail_mailbox_config_custody"):
+        assert f'../../userio-native-server/src/{module}.rs' in source
+        assert f'rust/userio-native-server/src/{module}.rs' in docker
+    assert 'contains_selected_alias(&self.alias)' in source
+    assert 'matches_expected(expected)' in source
+    assert 'ProtectedMailboxSource::select(&self.registry.alias, &self.expected_address)' in source
+    assert 'mailbox.recheck(&self.expected_address)?' in reader
+    assert 'MissingExactChildConfiguration' in reader and 'MissingIngressSink' in reader
+    assert 'pub(crate) fn retain_protected_mailbox' in source
+    assert 'pub fn ' not in source and 'Command::' not in source
+    assert 'feature = "gmail-mailbox-config"' in reader

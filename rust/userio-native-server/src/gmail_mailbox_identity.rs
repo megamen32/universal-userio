@@ -19,6 +19,12 @@ pub(in super::super) struct MailboxIdentity {
     address: String,
 }
 
+impl MailboxIdentity {
+    pub(in super::super) fn matches_expected(&self, expected: &str) -> bool {
+        self.address == expected
+    }
+}
+
 #[derive(Deserialize)]
 struct SelectedAccount {
     email: Option<String>,
@@ -173,6 +179,9 @@ email="other@example.invalid"
             selected_mailbox(bytes, "fixture").ok().unwrap().address,
             "fixture@example.invalid"
         );
+        let identity = selected_mailbox(bytes, "fixture").ok().unwrap();
+        assert!(identity.matches_expected("fixture@example.invalid"));
+        assert!(!identity.matches_expected("other@example.invalid"));
         let fallback = br#"[accounts.fixture.imap.sasl.plain]
 username="fallback@example.invalid"
 password="fictional"

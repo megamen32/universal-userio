@@ -26,52 +26,9 @@ mod sms_native_provider_selection;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const COMPONENTS: [&CStr; 3] = [c"etc", c"userio-containers", c"processes.json"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CustodyError {
-    UnsupportedOwner,
-    InvalidMetadata,
-    Changed,
-    Unavailable,
-    InvalidManifest,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    links: u64,
-    size: u64,
-    mtime: i64,
-    mtime_nsec: i64,
-    ctime: i64,
-    ctime_nsec: i64,
-}
-
-impl From<&Metadata> for Identity {
-    fn from(m: &Metadata) -> Self {
-        Self {
-            device: m.dev(),
-            inode: m.ino(),
-            mode: m.mode(),
-            uid: m.uid(),
-            gid: m.gid(),
-            links: m.nlink(),
-            size: m.size(),
-            mtime: m.mtime(),
-            mtime_nsec: m.mtime_nsec(),
-            ctime: m.ctime(),
-            ctime_nsec: m.ctime_nsec(),
-        }
-    }
-}
-
-fn effective_owner() -> (u32, u32) {
-    // SAFETY: these libc functions have no pointer arguments or side effects.
-    unsafe { (libc::geteuid(), libc::getegid()) }
-}
+#[path = "protected_descriptor_primitives.rs"]
+mod protected_descriptor_primitives;
+use protected_descriptor_primitives::{effective_owner, open_path_at, CustodyError, Identity};
 
 fn validate(m: &Metadata, index: usize, owner: (u32, u32)) -> Result<(), CustodyError> {
     let (uid, gid) = owner;
@@ -97,20 +54,6 @@ fn validate(m: &Metadata, index: usize, owner: (u32, u32)) -> Result<(), Custody
     } else {
         Err(CustodyError::InvalidMetadata)
     }
-}
-
-fn open_path_at(parent: i32, name: &CStr, directory: bool) -> io::Result<File> {
-    let mut flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    if directory {
-        flags |= libc::O_DIRECTORY;
-    }
-    // SAFETY: name is NUL terminated, no O_CREAT mode needed, and fd is checked.
-    let fd = unsafe { libc::openat(parent, name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openat returned a new descriptor owned by this scope.
-    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 struct BackendManifestMetadata {

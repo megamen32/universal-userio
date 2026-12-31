@@ -7,11 +7,13 @@ publish = false
 [workspace]
 
 [features]
+gmail-mailbox-config = ["dep:toml"]
 semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/semantic-custom-ca"]
 sms-native-provider-config = ["dep:userio-provider-http"]
 raw-http-transport = ["dep:httparse"]
 
 [dependencies]
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
 httparse = { version = "=1.10.1", optional = true }
 base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
 cookie = { version = "=0.18.4", default-features = false }

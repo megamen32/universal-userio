@@ -442,6 +442,8 @@ def test_read_store_provider_features_are_separate_and_default_off():
 def test_optional_mailbox_toml_pinned_and_default_off():
     manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
     lock=(ROOT/"rust/userio-native-server/Cargo.lock").read_text()
-    assert 'gmail-mailbox-config = ["dep:toml"]' in manifest
+    assert 'gmail-mailbox-config = ["dep:toml", "userio-read-store/gmail-mailbox-config"]' in manifest
+    store=(ROOT/"rust/userio-read-store/Cargo.toml").read_text()
+    assert 'gmail-mailbox-config = ["dep:toml"]' in store
     assert 'toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }' in manifest
     assert 'name = "toml"\nversion = "1.2.3+spec-1.1.0"' in lock

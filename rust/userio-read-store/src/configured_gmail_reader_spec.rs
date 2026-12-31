@@ -23,6 +23,8 @@ pub(crate) enum GmailReaderSpecError {
     InvalidExpectedIdentity,
     StoreUnavailable,
     Changed,
+    ProtectedMailboxUnavailable,
+    ProtectedMailboxMismatch,
 }
 
 fn expected_address(
@@ -90,7 +92,11 @@ fn expected_address(
     Ok(address)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "gmail-mailbox-config")))]
 struct MissingProtectedMailboxSource;
+#[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+#[path = "configured_gmail_protected_source.rs"]
+mod protected_source;
 struct MissingExactChildConfiguration;
 struct MissingIngressSink;
 
@@ -99,7 +105,10 @@ pub(crate) struct PreparedConfiguredGmailReader<'a, 'owner, 'store> {
     expected_address: String,
     process: ConfiguredHimalayaProcess,
     decoder: CanonicalHimalayaDecoder,
+    #[cfg(not(all(target_os = "linux", feature = "gmail-mailbox-config")))]
     mailbox: MissingProtectedMailboxSource,
+    #[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+    mailbox: Option<protected_source::ProtectedMailboxSource>,
     child_config: MissingExactChildConfiguration,
     sink: MissingIngressSink,
 }
@@ -122,7 +131,10 @@ impl<'owner, 'store> ConfiguredGmailRegistration<'owner, 'store> {
             expected_address: address,
             process,
             decoder,
+            #[cfg(not(all(target_os = "linux", feature = "gmail-mailbox-config")))]
             mailbox: MissingProtectedMailboxSource,
+            #[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+            mailbox: None,
             child_config: MissingExactChildConfiguration,
             sink: MissingIngressSink,
         })
@@ -132,6 +144,13 @@ impl PreparedConfiguredGmailReader<'_, '_, '_> {
     pub(crate) fn recheck(&self) -> Result<(), GmailReaderSpecError> {
         if expected_address(self.registry)? != self.expected_address {
             return Err(GmailReaderSpecError::Changed);
+        }
+        #[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+        if let Some(mailbox) = &self.mailbox {
+            mailbox.recheck(&self.expected_address)?;
+            if expected_address(self.registry)? != self.expected_address {
+                return Err(GmailReaderSpecError::Changed);
+            }
         }
         Ok(())
     }
