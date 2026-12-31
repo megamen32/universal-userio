@@ -828,6 +828,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/primary_draft_mutation.rs',
     'rust/userio-read-store/src/primary_draft_mutation_tests.rs',
     'rust/userio-read-store/src/primary_original_send_state.rs',
+    'rust/userio-read-store/src/primary_sms_reconcile.rs',
     'rust/userio-read-store/src/primary_sms_send.rs',
     'rust/userio-read-store/src/primary_sms_send_tests.rs',
     'rust/userio-read-store/src/configured_global_connected_poll_source.rs',
