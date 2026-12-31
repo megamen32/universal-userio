@@ -3376,12 +3376,40 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
         primary_request(&transport, &headers, &search("omega attachment"), true).status,
         503
     );
-    let mut unsupported = search("alpha beta");
-    unsupported["params"]["arguments"]["mode"] = json!("hybrid");
-    assert_eq!(
-        primary_request(&transport, &headers, &unsupported, true).status,
-        503
-    );
+    let mut hybrid = search("alpha beta");
+    hybrid["params"]["arguments"]["mode"] = json!("hybrid");
+    let fallback = primary_request(&transport, &headers, &hybrid, true);
+    assert_eq!(fallback.status,200);
+    let fallback=&fallback.body["result"]["structuredContent"];
+    assert_eq!(fallback["results"][0]["message_id"],"owned-hit");
+    assert_eq!(fallback["mode_used"],"text");
+    assert_eq!(fallback["semantic"],json!({"available":false,"reason":"not_configured"}));
+    let mut all = hybrid.clone();
+    all["params"]["arguments"]["match_type"] = json!("all");
+    all["params"]["arguments"]["limit"] = json!(1);
+    let full = primary_request(&transport, &headers, &all, true);
+    assert_eq!(full.status,200);
+    assert_eq!(full.body["result"]["structuredContent"]["results"][0]["match_type"],"exact");
+    let mut ignored=all.clone();
+    ignored["params"]["arguments"]["ignored_chats"]=json!(["search-chat"]);
+    let ignored=primary_request(&transport,&headers,&ignored,true);
+    assert_eq!(ignored.status,200);
+    assert_eq!(ignored.body["result"]["structuredContent"]["results"],json!([]));
+    assert_eq!(ignored.body["result"]["structuredContent"]["next_offset"],0);
+    all["params"]["arguments"]["limit"] = json!(10);
+    assert_eq!(primary_request(&transport,&headers,&all,true).status,503);
+    let mut fuzzy = search("alpha beta");
+    fuzzy["params"]["arguments"]["match_type"] = json!("fuzzy");
+    assert_eq!(primary_request(&transport,&headers,&fuzzy,true).status,503);
+    // Actual configured semantic coverage is still not implemented by this route.
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_search_settings(user_id,qdrant_url,qdrant_collection,embedding_url,embedding_model)
+      VALUES('fictional-configured-owner','https://fixture.invalid','fixture','https://fixture.invalid','fixture-model');").unwrap();
+    drop(db);
+    assert_eq!(primary_request(&transport,&headers,&hybrid,true).status,503);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DELETE FROM user_search_settings WHERE user_id='fictional-configured-owner';").unwrap();
+    drop(db);
     // Stored full tokens use their own verified principal, never the configured owner.
     let stored = "Authorization: Bearer fixture-primary-full\r\n";
     let same_owner = "Authorization: Bearer fixture-primary-read-disabled\r\n";

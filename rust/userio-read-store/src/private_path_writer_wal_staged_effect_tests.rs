@@ -611,6 +611,9 @@ fn raw_selected_stage_exact_search_uses_retained_coverage_cache() {
     assert_eq!(invalidated.status,200);
     assert_eq!(invalidated.body["result"]["structuredContent"]["results"],json!([]));
     assert_eq!(search("missing receipt","text","fictional-stage-search").status,503);
-    assert_eq!(search("alpha beta","hybrid","fictional-stage-search").status,503);
+    let hybrid=search("alpha beta","hybrid","fictional-stage-search");
+    assert_eq!(hybrid.status,200);
+    assert_eq!(hybrid.body["result"]["structuredContent"]["semantic"],json!({"available":false,"reason":"not_configured"}));
+    assert_eq!(hybrid.body["result"]["structuredContent"]["mode_used"],"text");
     assert_ne!(search("alpha beta","text","wrong-stage-search").body["result"]["structuredContent"]["ok"],Value::Bool(true));
 }
