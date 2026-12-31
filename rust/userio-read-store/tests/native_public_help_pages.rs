@@ -86,15 +86,21 @@ fn legacy_public_help_navigation_matches_exact_embedded_html_without_credentials
         assert_eq!(status,200,"{path}");
         assert_eq!(body.as_slice(),guide,"{path}");
     }
+    let phone=include_bytes!("../../../src/universal_userio/static/connect-phone.html");
+    for path in ["/connect-phone","/connect-phone?fixture=1"] {
+        let (status,body) = http("GET",path);
+        assert_eq!(status,200,"{path}");
+        assert_eq!(body.as_slice(),phone,"{path}");
+    }
 }
 
 #[test]
 fn help_navigation_refuses_unlisted_paths_and_non_get() {
-    for path in ["/docs/other","/docs.html","/docs//","/connect-mcp/","/docs/%2e%2e/connect-mcp","/docs/../connect-mcp","/Docs","/connect-phone"] {
+    for path in ["/docs/other","/docs.html","/docs//","/connect-mcp/","/docs/%2e%2e/connect-mcp","/docs/../connect-mcp","/Docs","/connect-phone/","/connect-phone.html","/connect-phone/../docs","/sms-gateway/agent/download"] {
         assert_eq!(http("GET",path).0,404,"{path}");
     }
     for method in ["POST","DELETE","PUT","HEAD"] {
-        for path in ["/docs","/docs/","/docs/index.html","/connect-mcp"] {
+        for path in ["/docs","/docs/","/docs/index.html","/connect-mcp","/connect-phone"] {
             assert_eq!(http(method,path).0,405,"{method} {path}");
         }
     }

@@ -27,10 +27,12 @@ fn raw_selected_stage_serves_exact_public_help_without_credentials() {
     let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
     let docs=include_bytes!("../../../src/universal_userio/static/docs.html");
     let guide=include_bytes!("../../../src/universal_userio/static/connect-mcp.html");
+    let phone=include_bytes!("../../../src/universal_userio/static/connect-phone.html");
     for (target,expected) in [
         ("/docs",docs.as_slice()),("/docs/",docs.as_slice()),
         ("/docs/index.html",docs.as_slice()),("/docs?view=short",docs.as_slice()),
         ("/connect-mcp",guide.as_slice()),("/connect-mcp?source=fictional",guide.as_slice()),
+        ("/connect-phone",phone.as_slice()),("/connect-phone?fixture=1",phone.as_slice()),
     ] {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();
@@ -45,11 +47,12 @@ fn raw_selected_stage_serves_exact_public_help_without_credentials() {
             _ => panic!("missing public HTML for {target}"),
         }
     }
-    for target in ["/docs/other","/docs.html","/docs//","/connect-mcp/","/docs/%2e%2e/connect-mcp","/connect-phone"] {
+    for target in ["/docs/other","/docs.html","/docs//","/connect-mcp/","/docs/%2e%2e/connect-mcp","/connect-phone/","/connect-phone.html","/sms-gateway/agent/download"] {
         assert!(!NativeConfiguredMetadataTransport::is_frontend_target("GET",target));
         assert!(!NativeConfiguredMetadataTransport::is_public_help_target(target));
     }
     for method in ["POST","DELETE","PUT","HEAD"] {
         assert!(!NativeConfiguredMetadataTransport::is_frontend_target(method,"/docs"));
+        assert!(!NativeConfiguredMetadataTransport::is_frontend_target(method,"/connect-phone"));
     }
 }
