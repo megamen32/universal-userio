@@ -4,3 +4,6 @@
 pub mod matrix_gap;
 pub mod whatsapp_queue;
 pub mod sms_inbound;
+
+// Pure semantic HTTP endpoint and untrusted bounded response contract.
+pub mod semantic_endpoint_contract;
