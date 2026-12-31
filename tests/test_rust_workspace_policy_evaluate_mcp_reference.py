@@ -69,6 +69,6 @@ def test_primary_raw_dispatch_reaches_exact_policy_evaluation_and_terminal_gate(
     source=(P/"primary_mcp_admission.rs").read_text()
     assert 'Some("userio.workspace.policy.evaluate")' in source
     assert 'Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate"' in source
-    assert "owner_workspace_policy_evaluate_mcp_in_snapshot(" in source
+    assert "owner_workspace_policy_evaluate_mcp_in_snapshot(" in (P/"primary_mcp_read_body.rs").read_text()
     post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
     assert "PrimaryReadTool::WorkspacePolicyEvaluate" in post and 'contains_key("conversation_id")' in post
