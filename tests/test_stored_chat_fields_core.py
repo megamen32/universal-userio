@@ -255,3 +255,31 @@ def test_hidden_chat_is_rejected_before_configured_connector_read(tmp_path, chan
         assert dispatcher.dispatch("userio.channels.read", {"channel": channel, "chat_id": "visible"},
                                    principal=principal)["chat"]["id"] == "visible"
         assert reads == [{"chat_id": "visible"}]
+
+
+def test_hidden_chat_is_rejected_before_direct_export(tmp_path, monkeypatch):
+    store = SQLiteUserIOStore(tmp_path / "direct-export.sqlite")
+    owner = store.owner()
+    account = "telegram:fixture-export"
+    store.register_account(account_id=account, provider="telegram", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    hidden_id = "fixture-hidden-export"
+    store.ingest(InboxMessage("telegram", f"{account}|101:1", "101", "fixture", 1,
+                              peer_id="101", conversation_kind="direct"),
+                 conversation_id=hidden_id, policy=ConversationPolicy("fixture"),
+                 account_ref=account, user_id=owner.user_id)
+    principal = UserPrincipal(owner.user_id, owner.username, owner.role, hidden_chats=(hidden_id,))
+    calls = []
+
+    def unexpected_export(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"markdown": "must-not-be-read"}
+
+    monkeypatch.setattr("universal_userio.chat_export.export_conversation", unexpected_export)
+    service = UserIOService(store, None, None)
+    for dispatcher in (UserIOMcpSurface(store, service),
+                       __import__("universal_userio.mcp_dispatch", fromlist=["UserIOToolDispatcher"]).UserIOToolDispatcher(store, service)):
+        result = dispatcher.dispatch("userio.channels.export", {"conversation_id": hidden_id},
+                                     principal=principal)
+        assert result == {"ok": False, "error": "closed for this connection"}
+    assert calls == []
