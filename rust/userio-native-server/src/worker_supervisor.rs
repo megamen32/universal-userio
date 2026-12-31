@@ -367,6 +367,10 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerSupervisor<H, C> {
         self.stopping = true;
     }
 
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping
+    }
+
     /// Reconcile the current handle first, then reserve once per observed
     /// generation. The trusted runtime run loop calls this only after startup
     /// succeeds, never for a failed initial primary readiness check. The

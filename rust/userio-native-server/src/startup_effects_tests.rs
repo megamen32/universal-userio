@@ -214,7 +214,7 @@ fn configured_but_not_acquired_worker_does_not_infer_initial_launch() {
 
 #[test]
 fn uncertain_worker_reconciliation_cannot_launch_a_new_generation() {
-    let (mut supervisor, clock) = supervisor();
+    let (mut supervisor, _) = supervisor();
     let spec = spec();
     let first = Rc::new(State::default());
     let forbidden = |_: &TelegramProcessSpec| -> Result<Fake, LaunchError<()>> {
@@ -226,6 +226,13 @@ fn uncertain_worker_reconciliation_cannot_launch_a_new_generation() {
         Err(TickError::Unresolved)
     ));
     assert!(supervisor.resolve_initial_failure(&ticket).is_ok());
+    assert!(matches!(
+        poll_configured_with(&mut supervisor, Some(&spec), forbidden),
+        Ok(TickState::Stopping)
+    ));
+    // A separate successful startup exercises fatal polling failure; the
+    // previous unresolved startup is not revived on the same supervisor.
+    let (mut supervisor, clock) = self::supervisor();
     assert!(start_with(&mut supervisor, &spec, None, |_| {
         Ok::<_, LaunchError<()>>(Fake(first.clone()))
     })
@@ -239,6 +246,16 @@ fn uncertain_worker_reconciliation_cannot_launch_a_new_generation() {
     ));
     assert_eq!(generation(&supervisor).number(), 1);
     assert_eq!(first.dropped.get(), 0);
+    // Even when status becomes available, a fatal tick cannot be retried
+    // into a new start. Only the stop path may reconcile the old handle.
+    first.reap_error.set(false);
+    assert!(matches!(
+        poll_configured_with(&mut supervisor, Some(&spec), forbidden),
+        Ok(TickState::Stopping)
+    ));
+    assert_eq!(first.dropped.get(), 0);
+    assert!(supervisor.stop().unwrap().complete());
+    assert_eq!(first.dropped.get(), 1);
 }
 
 #[test]
@@ -501,4 +518,36 @@ fn successful_unattached_terminal_is_reported_without_installing_a_generation() 
     let exit = report.workers[0].unattached_exit.as_ref().unwrap();
     assert!(exit.success);
     assert!(exit.prior_generation.is_none());
+}
+
+#[test]
+fn stopping_tick_neither_polls_owned_handle_nor_launches_even_without_a_spec() {
+    let (mut owner, _) = supervisor();
+    let spec = spec();
+    let state = Rc::new(State::default());
+    assert!(
+        start_with(&mut owner, &spec, None, |_| Ok::<_, LaunchError<()>>(Fake(
+            state.clone()
+        )))
+        .is_ok()
+    );
+    owner.request_shutdown();
+    state.reap_error.set(true); // any attempted reconciliation would fail
+    let forbidden = |_: &TelegramProcessSpec| -> Result<Fake, LaunchError<()>> {
+        panic!("stopping must not launch")
+    };
+    assert!(matches!(
+        poll_configured_with(&mut owner, Some(&spec), forbidden),
+        Ok(TickState::Stopping)
+    ));
+    assert!(matches!(
+        poll_configured_with(&mut owner, None, forbidden),
+        Ok(TickState::Stopping)
+    ));
+    assert_eq!(state.dropped.get(), 0);
+    assert!(!owner.report().complete());
+    state.reap_error.set(false);
+    state.exit.set(Some(true));
+    assert!(owner.stop().unwrap().clean());
+    assert_eq!(state.dropped.get(), 1);
 }

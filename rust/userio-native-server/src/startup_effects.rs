@@ -352,32 +352,46 @@ fn poll_configured_with<H: OwnedWorkerHandle, C: StopClock, U>(
     spec: Option<&TelegramProcessSpec>,
     launch: impl FnOnce(&TelegramProcessSpec) -> Result<H, LaunchError<U>>,
 ) -> Result<TickState, TickError<H, U>> {
-    let Some(spec) = spec else {
-        return Ok(TickState::NotConfigured);
-    };
-    let report = supervisor.reconcile().map_err(TickError::Poll)?;
-    let row = report
-        .workers
-        .into_iter()
-        .find(|row| row.id == ID)
-        .ok_or(TickError::Unowned)?;
-    if row.initial_start_pending || row.replacement_pending {
-        return Err(TickError::Unresolved);
+    // Legacy Supervisor.run never enters another worker poll after stop
+    // and its finally block latches shutdown on any fatal poll/start error.
+    // The existing supervisor, not this restart tick, owns shutdown/reaping.
+    if supervisor.is_stopping() {
+        return Ok(TickState::Stopping);
     }
-    let generation = row.generation.ok_or(TickError::Unowned)?;
-    match row.status {
-        WorkerStatus::NotStarted => return Err(TickError::Unowned),
-        WorkerStatus::Owned(StopOutcome::Pending { .. }) => return Ok(TickState::Waiting),
-        WorkerStatus::Owned(StopOutcome::Exited { .. }) => {}
+    let result = (|| {
+        let Some(spec) = spec else {
+            return Ok(TickState::NotConfigured);
+        };
+        let report = supervisor.reconcile().map_err(TickError::Poll)?;
+        let row = report
+            .workers
+            .into_iter()
+            .find(|row| row.id == ID)
+            .ok_or(TickError::Unowned)?;
+        if row.initial_start_pending || row.replacement_pending {
+            return Err(TickError::Unresolved);
+        }
+        let generation = row.generation.ok_or(TickError::Unowned)?;
+        match row.status {
+            WorkerStatus::NotStarted => return Err(TickError::Unowned),
+            WorkerStatus::Owned(StopOutcome::Pending { .. }) => return Ok(TickState::Waiting),
+            WorkerStatus::Owned(StopOutcome::Exited { .. }) => {}
+        }
+        // Reserve again inside start_with. The supervisor owns the backoff,
+        // start budget, stopping state, generation token and launch reservation.
+        match start_with(supervisor, spec, Some(&generation), launch) {
+            Ok(()) => Ok(TickState::Restarted),
+            Err(StartError::Registration(RegistrationError::Backoff { .. })) => {
+                Ok(TickState::Backoff)
+            }
+            Err(StartError::Registration(RegistrationError::Stopping)) => Ok(TickState::Stopping),
+            Err(error) => Err(TickError::Start(error)),
+        }
+    })();
+    if result.is_err() {
+        supervisor.request_shutdown();
     }
-    // Reserve again inside start_with. The supervisor owns the backoff,
-    // start budget, stopping state, generation token and launch reservation.
-    match start_with(supervisor, spec, Some(&generation), launch) {
-        Ok(()) => Ok(TickState::Restarted),
-        Err(StartError::Registration(RegistrationError::Backoff { .. })) => Ok(TickState::Backoff),
-        Err(StartError::Registration(RegistrationError::Stopping)) => Ok(TickState::Stopping),
-        Err(error) => Err(TickError::Start(error)),
-    }
+    result
 }
 
 /// Shared real effect path, with a private fake launcher for deterministic
