@@ -144,8 +144,10 @@ def test_verified_plain_adapter_selection_inherits_only_existing_stored_list():
 def test_actual_primary_socket_uses_same_read_snapshot_stored_list_and_tool_receipt():
     admission = (ROOT / "rust/userio-read-store/src/primary_mcp_admission.rs").read_text()
     stored_list = SOURCE.read_text()
-    assert "owner_primary_mcp_channels_list_in_snapshot(" in admission
-    assert "StoredHttpStage::PostOuter" in admission
+    body = (ROOT / "rust/userio-read-store/src/primary_mcp_read_body.rs").read_text()
+    principal = (ROOT / "rust/userio-read-store/src/primary_mcp_principal.rs").read_text()
+    assert "owner_primary_mcp_channels_list_in_snapshot(" in body
+    assert "StoredHttpStage::PostOuter" in principal
     assert "tool.name()" in admission
     assert "inspect_core_read_schema()" in stored_list
     assert "std::ptr::eq(&self.connection, &**snapshot)" in stored_list
