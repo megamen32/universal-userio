@@ -177,3 +177,7 @@ impl MaxAttachmentSequence<'_> {
 #[cfg(test)]
 #[path = "max_attachment_ordinal_plan_tests.rs"]
 mod tests;
+
+// Fixed stale ordinal DELETE source only; actual writer unavailable.
+#[path = "max_stale_attachment_delete_source.rs"]
+mod delete_source;
