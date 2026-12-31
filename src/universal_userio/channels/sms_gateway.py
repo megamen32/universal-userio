@@ -58,17 +58,32 @@ class AndroidSmsGatewayClient:
                  projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None) -> None:
         self._url, self._token, self._runner = url.rstrip('/'), token, runner
         self._projection_evaluator = projection_evaluator
+        self._configured_inbound_transport = runner is urllib.request.urlopen
         self._original_status_reader = original_status_reader
     def inbound(self, *, device_id: str = '') -> list[SmsInboundMessage]:
-        result=self._request('GET','/v1/inbound'+('?device_id='+urllib.parse.quote(device_id,safe='') if device_id else '')); messages=result.get('messages')
-        if not isinstance(messages,list): raise RuntimeError('Android SMS Gateway returned invalid inbound messages')
+        from universal_userio.rust_core_binding import (
+            configured_read_evaluator, native_sms_inbound_reader_for,
+        )
         if self._projection_evaluator is _CONFIGURED_INBOUND_PROJECTION:
-            from universal_userio.rust_core_binding import configured_read_evaluator
             self._projection_evaluator = configured_read_evaluator()
-        if self._projection_evaluator is not None:
+        # Explicit injected HTTP runners retain their contract; only the
+        # already configured production gateway uses this native effect.
+        reader = (native_sms_inbound_reader_for(self._projection_evaluator)
+                  if self._configured_inbound_transport else None)
+        if reader is not None:
+            try:
+                messages = reader(self._url, self._token, device_id)
+            except Exception:
+                raise RuntimeError('native SMS inbound unavailable') from None
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python transport rollback.
+            result=self._request('GET','/v1/inbound'+('?device_id='+urllib.parse.quote(device_id,safe='') if device_id else '')); messages=result.get('messages')
+        if not isinstance(messages,list): raise RuntimeError('Android SMS Gateway returned invalid inbound messages')
+        if reader is None and self._projection_evaluator is not None:
             rows = _native_inbound_rows(messages, self._projection_evaluator)
         else:
-            # REMOVE_AFTER 2027-03-31: explicit Python rollback for inbound row selection.
+            # Retain exact shape and scope checks at the host import boundary.
+            # REMOVE_AFTER 2027-03-31: Python rollback for inbound row selection.
             rows = (item for item in messages if isinstance(item, Mapping)
                     and all(isinstance(item.get(k), str) and item[k].strip()
                             for k in ('id', 'from', 'body', 'receivedAt')))

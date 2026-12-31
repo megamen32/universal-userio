@@ -399,11 +399,45 @@ fn sms_original_status<'py>(
     to_python(py, result.unwrap_or(Value::Null))
 }
 
+/// Existing SMS polling GET and scoped decode. The host retains its verified
+/// local-timezone conversion for the raw provider ISO timestamps.
+#[pyfunction]
+fn sms_inbound<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    device_id: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_core::sms_gateway_inbound::ExistingInboundScope;
+    use userio_provider_http::sms_inbound::{ExistingSmsReadConfig, SmsInboundHttpClient};
+    let unavailable = || pyo3::exceptions::PyRuntimeError::new_err("native_sms_inbound_unavailable");
+    let rows = py
+        .detach(|| {
+            let scope = if device_id.is_empty() {
+                ExistingInboundScope::GatewayAccount
+            } else {
+                ExistingInboundScope::Device(device_id.to_owned())
+            };
+            let mut client = SmsInboundHttpClient::from_existing_config(
+                ExistingSmsReadConfig { url: base.to_owned(), token: token.to_owned() },
+                scope,
+            ).map_err(|_| ())?;
+            client.read_candidates().map_err(|_| ())
+        })
+        .map_err(|_| unavailable())?;
+    let messages = rows.into_iter().map(|row| serde_json::json!({
+        "id":row.message_id,"from":row.sender,"body":row.body,
+        "receivedAt":row.received_at_raw,"device_id":row.device_id
+    })).collect();
+    to_python(py, Value::Array(messages))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
+    module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

@@ -7,8 +7,8 @@ use userio_core::sms_gateway_http_transport::{
     SmsInboundHttpAdapter,
 };
 use userio_core::sms_gateway_inbound::{
-    read_timestamped_inbound, ExistingInboundScope, TimestampedGatewayError,
-    TimestampedInboundCandidate,
+    read_inbound, read_timestamped_inbound, ExistingInboundScope, GatewayReadError,
+    InboundCandidate, TimestampedGatewayError, TimestampedInboundCandidate,
 };
 use userio_core::sms_gateway_timestamp::VerifiedNaiveTimezone;
 use userio_core::sms_native_history::{observe_page, HistoryCursor, HistoryPage};
@@ -178,6 +178,16 @@ impl SmsInboundHttpClient {
         observe_page(cursor, &decoded, timezone).map_err(|_| SmsHttpError::InvalidHistory)
     }
 
+    /// The live Python host still owns its local-timezone conversion for
+    /// naive ISO timestamps. Move the actual GET and scoped decode without
+    /// guessing a timezone or exposing unrelated provider fields.
+    pub fn read_candidates(
+        &mut self,
+    ) -> Result<Vec<InboundCandidate>, GatewayReadError<InboundHttpError<SmsHttpError>>> {
+        let mut adapter = SmsInboundHttpAdapter::from_existing(Some(self));
+        read_inbound(adapter.as_mut())
+    }
+
     /// The bound native effect feeds the existing typed decode/time path.
     /// No default timezone is invented for naive provider timestamps.
     pub fn read(
@@ -203,15 +213,19 @@ impl ExistingSmsGatewayHttpRunner for SmsInboundHttpClient {
         &mut self,
         request: &FixedInboundHttpRequest,
     ) -> Result<InboundHttpResponse, Self::Error> {
-        self.runner.get(
+        let response = self.runner.get(
             &SmsHttpRequest {
                 url: format!("{}{}", self.url, request.relative_path()),
                 timeout: Duration::from_secs(request.timeout_seconds()),
                 content_type: request.content_type(),
-                max_response_bytes: None,
+                max_response_bytes: Some(MAX_NATIVE_HISTORY_BYTES),
             },
             &self.token,
-        )
+        )?;
+        if response.body.len() > MAX_NATIVE_HISTORY_BYTES {
+            return Err(SmsHttpError::HistoryTooLarge);
+        }
+        Ok(response)
     }
 }
 
@@ -219,7 +233,6 @@ impl ExistingSmsGatewayHttpRunner for SmsInboundHttpClient {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
-    use userio_core::sms_gateway_inbound::GatewayReadError;
     type Seen = Rc<RefCell<Vec<(String, Duration, String, bool)>>>;
 
     struct Fake {
@@ -292,6 +305,29 @@ mod tests {
                 true
             )]
         );
+    }
+
+    #[test]
+    fn host_candidates_keep_naive_iso_and_reject_foreign_scope_before_import() {
+        let body = serde_json::json!({"messages":[
+            {"id":"one","from":"fixture","body":"hello","receivedAt":"2026-01-01T12:00:00","device_id":"device"},
+            {"id":"other","from":"fixture","body":"other","receivedAt":"2026-01-01T12:00:01","device_id":"foreign"}
+        ]});
+        let (mut client, seen) = client(
+            ExistingInboundScope::Device("device".into()),
+            response(200, body.to_string().as_bytes()),
+        );
+        let rows = client.read_candidates().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].message_id, "one");
+        assert_eq!(rows[0].received_at_raw, "2026-01-01T12:00:00");
+        assert_eq!(seen.borrow().len(), 1);
+        let oversized = vec![b' '; MAX_NATIVE_HISTORY_BYTES + 1];
+        let (mut large, _) = self::client(
+            ExistingInboundScope::GatewayAccount,
+            response(200, &oversized),
+        );
+        assert!(large.read_candidates().is_err());
     }
 
     #[test]
