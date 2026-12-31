@@ -70,6 +70,148 @@ fn assert_original(db: &Connection) {
 }
 
 #[test]
+fn actual_primary_feedback_actor_owner_expiry_and_ignore_are_admitted_together() {
+    use crate::primary_write_transaction::apply_primary_stored_feedback;
+    let setup = || {
+        let db = fixture();
+        db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+            INSERT INTO users VALUES('owner-a','fixture','owner'),('owner-b','foreign','user');
+            CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);").unwrap();
+        for (id, bearer, owner, scope) in [
+            ("full", "synthetic-full", "owner-a", "full_access"),
+            ("ro", "synthetic-ro", "owner-a", "read_only"),
+            ("foreign", "synthetic-foreign", "owner-b", "full_access"),
+        ] {
+            db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,4000000)",
+            params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+        }
+        db
+    };
+    let read = setup();
+    let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 3000000.)
+        .unwrap()
+        .unwrap();
+    let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 3000000.)
+        .unwrap()
+        .unwrap();
+    let ro = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 3000000.)
+        .unwrap()
+        .unwrap();
+    let mut writer = setup();
+    let args = json!({"event_seq":1,"request_id":"req","label":"ignore_chat"});
+    assert!(
+        apply_primary_stored_feedback(&mut writer, "synthetic-ro", &ro, &ro, &args, || 3000000.)
+            .is_err()
+    );
+    assert!(apply_primary_stored_feedback(
+        &mut writer,
+        "synthetic-foreign",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    assert!(apply_primary_stored_feedback(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"event_seq":4,"request_id":"req","label":"important"}),
+        || 3000000.
+    )
+    .is_err());
+    assert!(apply_primary_stored_feedback(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"event_seq":1,"request_id":"req","label":"important","actor":"mcp:forged"}),
+        || 3000000.
+    )
+    .is_err());
+    writer.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='owner-a' AND key='capability:send'").unwrap();
+    assert!(apply_primary_stored_feedback(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    writer.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='owner-a' AND key='capability:send'").unwrap();
+    assert_original(&writer);
+    writer.execute_batch("CREATE TRIGGER sabotage AFTER UPDATE ON workspace_chat_rules WHEN NEW.user_id='owner-a' BEGIN UPDATE workspace_chat_rules SET action='allow' WHERE user_id=NEW.user_id AND conversation_id=NEW.conversation_id; END;").unwrap();
+    assert!(apply_primary_stored_feedback(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    assert_original(&writer);
+    writer.execute_batch("DROP TRIGGER sabotage").unwrap();
+    assert_eq!(
+        apply_primary_stored_feedback(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"event_seq":1,"request_id":"req","label":"important"}),
+            || 3000000.
+        )
+        .unwrap(),
+        json!({"ok":true,"event_seq":1,"request_id":"req","feedback":{"label":"important","actor":"mcp:fixture","at":3000000.}})
+    );
+    assert_eq!(
+        count(
+            &writer,
+            "SELECT COUNT(*) FROM drafts WHERE user_id='owner-a' AND id='old'"
+        ),
+        0
+    );
+    assert_eq!(
+        scalar(
+            &writer,
+            "SELECT action FROM workspace_chat_rules WHERE user_id='owner-a'"
+        ),
+        "allow"
+    );
+    assert_eq!(
+        apply_primary_stored_feedback(&mut writer, "synthetic-full", &outer, &inner, &args, || {
+            3000001.
+        })
+        .unwrap()["feedback"]["actor"],
+        "mcp:fixture"
+    );
+    assert_eq!(
+        scalar(
+            &writer,
+            "SELECT action FROM workspace_chat_rules WHERE user_id='owner-a'"
+        ),
+        "ignore"
+    );
+    assert_eq!(scalar(&writer,"SELECT value FROM user_preferences WHERE user_id='owner-a' AND key='workspace_policy_revision'"),"5");
+    assert_eq!(
+        count(
+            &writer,
+            "SELECT COUNT(*) FROM workspace_events WHERE user_id='owner-b' AND eligible=1"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &writer,
+            "SELECT COUNT(*) FROM drafts WHERE user_id='owner-b' AND id='old'"
+        ),
+        1
+    );
+}
+
+#[test]
 fn complete_ignore_feedback_expiry_and_deny_rule_commit_exact_result() {
     let mut db = fixture();
     let owner = owner();
