@@ -174,8 +174,16 @@ impl<H: OwnedWorkerHandle, C: StopClock> WorkerLifecycle<H, C> {
                 }
                 Phase::Grace(deadline) if now >= deadline => {
                     // Reconcile above first, so an already-reaped worker is
-                    // never force-stopped.
-                    self.begin_force(now.saturating_add(FORCE_GRACE))?;
+                    // never force-stopped. As for the grouped supervisor,
+                    // the force window is anchored to the original grace
+                    // deadline, not the time of a delayed retry.
+                    let force_deadline = deadline.saturating_add(FORCE_GRACE);
+                    if now >= force_deadline {
+                        // No force effect has occurred. Retain the handle
+                        // for future reconciliation, never create a new window.
+                        return Ok(StopOutcome::Pending { forced: false });
+                    }
+                    self.begin_force(force_deadline)?;
                 }
                 Phase::Forced(deadline) if now >= deadline => {
                     return Ok(StopOutcome::Pending { forced: true });

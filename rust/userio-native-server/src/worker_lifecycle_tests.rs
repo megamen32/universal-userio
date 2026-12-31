@@ -63,8 +63,7 @@ impl StopClock for FakeClock {
 
 fn fixture(state: State) -> (WorkerLifecycle<FakeHandle, FakeClock>, Rc<RefCell<State>>) {
     let state = Rc::new(RefCell::new(state));
-    let worker =
-        WorkerLifecycle::with_clock(FakeHandle(state.clone()), FakeClock(state.clone()));
+    let worker = WorkerLifecycle::with_clock(FakeHandle(state.clone()), FakeClock(state.clone()));
     (worker, state)
 }
 
@@ -189,4 +188,77 @@ fn uncertain_effects_are_never_retried() {
     let state = state.borrow();
     assert_eq!(state.now, GRACE + FORCE_GRACE);
     assert_eq!((state.graceful, state.forced, state.dropped), (1, 1, 0));
+}
+
+#[test]
+fn retry_inside_force_window_uses_original_absolute_deadline() {
+    let (mut worker, state) = fixture(State {
+        graceful_error: true,
+        ..State::default()
+    });
+    assert!(worker.stop().is_err());
+    {
+        let mut state = state.borrow_mut();
+        assert_eq!(state.now, Duration::ZERO);
+        assert_eq!((state.graceful, state.forced, state.dropped), (1, 0, 0));
+        state.now = GRACE + Duration::from_secs(2);
+        state.graceful_error = false;
+    }
+    assert_eq!(
+        worker.stop().unwrap(),
+        StopOutcome::Pending { forced: true }
+    );
+    {
+        let state = state.borrow();
+        assert_eq!(state.now, GRACE + FORCE_GRACE);
+        assert_eq!((state.graceful, state.forced, state.dropped), (1, 1, 0));
+    }
+    assert_eq!(
+        worker.stop().unwrap(),
+        StopOutcome::Pending { forced: true }
+    );
+    assert_eq!(state.borrow().now, GRACE + FORCE_GRACE);
+}
+
+#[test]
+fn expired_force_window_never_creates_late_effect_and_reaps_naturally() {
+    for delay in [
+        GRACE + FORCE_GRACE,
+        GRACE + FORCE_GRACE + Duration::from_secs(20),
+    ] {
+        let (mut worker, state) = fixture(State {
+            graceful_error: true,
+            ..State::default()
+        });
+        assert!(worker.stop().is_err());
+        {
+            let mut state = state.borrow_mut();
+            state.now = delay;
+            state.graceful_error = false;
+        }
+        let pending = StopOutcome::Pending { forced: false };
+        assert_eq!(worker.stop().unwrap(), pending);
+        assert_eq!(worker.stop().unwrap(), pending);
+        {
+            let mut state = state.borrow_mut();
+            assert_eq!(state.now, delay);
+            assert_eq!((state.graceful, state.forced, state.dropped), (1, 0, 0));
+            state.exit_at = Some(delay);
+            state.success = false;
+        }
+        let exit = StopOutcome::Exited {
+            success: false,
+            forced: false,
+        };
+        assert_eq!(worker.reconcile().unwrap(), Some(exit));
+        assert_eq!(worker.stop().unwrap(), exit);
+        assert_eq!(
+            (
+                state.borrow().graceful,
+                state.borrow().forced,
+                state.borrow().dropped
+            ),
+            (1, 0, 1)
+        );
+    }
 }
