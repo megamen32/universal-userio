@@ -42,6 +42,39 @@ pub(crate) fn write_sdk_history(file: &File, payload: &[u8]) -> io::Result<u64> 
     write_exclusive(file, payload, 8 * 1024u64.pow(2), false, true)
 }
 
+/// Existing parent reads only its previously reserved SDK result descriptor.
+pub(crate) fn read_sdk_history(file: &File) -> io::Result<Vec<u8>> {
+    let before = file.metadata()?;
+    let size = before.len();
+    if size == 0 || size > 8 * 1024u64.pow(2) || !exclusive_private(&before, size) {
+        return Err(invalid());
+    }
+    let mut payload = vec![0; size as usize];
+    file.read_exact_at(&mut payload, 0)?;
+    let after = file.metadata()?;
+    if !exclusive_private(&after, size)
+        || before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || before.uid() != after.uid()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(invalid());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+    if !value
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|messages| messages.iter().all(serde_json::Value::is_object))
+    {
+        return Err(invalid());
+    }
+    // Return the observed bytes, never a decimal/text reserialization.
+    Ok(payload)
+}
+
 fn write_exclusive(
     file: &File,
     payload: &[u8],

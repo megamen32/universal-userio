@@ -1,10 +1,11 @@
 """Original SDK child result publication on its parent-reserved private file."""
 import os
+import json
 from pathlib import Path
 import stat
 import tempfile
 from universal_userio.rust_core_binding import (
-    CoreBindingError,configured_read_evaluator,native_voice_sdk_history_writer_for,
+    CoreBindingError,configured_read_evaluator,native_voice_sdk_history_writer_for,native_voice_sdk_history_reader_for,
 )
 
 MAX_HISTORY=8*1024*1024
@@ -77,3 +78,32 @@ class SdkHistoryTarget:
                 try:os.fsync(directory)
                 finally:os.close(directory)
         finally:Path(temporary).unlink(missing_ok=True)
+
+def _observation(metadata):
+    return (_identity(metadata),metadata.st_uid,metadata.st_mode,metadata.st_nlink,
+            metadata.st_size,metadata.st_mtime_ns,metadata.st_ctime_ns)
+
+
+def read_sdk_history(path):
+    evaluate=configured_read_evaluator()
+    reader=None if evaluate is None else native_voice_sdk_history_reader_for(evaluate)
+    if evaluate is not None and reader is None:raise CoreBindingError()
+    path=Path(path)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb",buffering=0) as stream:
+        before=os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or stat.S_IMODE(before.st_mode)!=0o600
+                or before.st_uid!=os.geteuid() or before.st_nlink!=1
+                or not 0<before.st_size<=MAX_HISTORY):
+            raise ValueError("invalid private SDK history")
+        payload=os.pread(stream.fileno(),before.st_size,0) if reader is None else reader(stream)
+        if (type(payload) is not bytes or len(payload)!=before.st_size
+                or not _same_bytes(stream.fileno(),payload)
+                or _observation(os.fstat(stream.fileno()))!=_observation(before)
+                or _observation(path.stat(follow_symlinks=False))!=_observation(before)):
+            raise ValueError("invalid retained SDK history readback")
+    value=json.loads(payload)
+    messages=value.get("messages") if isinstance(value,dict) else None
+    if not isinstance(messages,list) or not all(isinstance(item,dict) for item in messages):
+        raise ValueError("invalid SDK history messages")
+    return messages

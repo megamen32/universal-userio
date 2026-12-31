@@ -97,3 +97,17 @@ fn sdk_history_uses_existing_private_bound_and_exact_bytes() {
     file.read_to_end(&mut observed).unwrap();
     assert_eq!(observed, bytes);
 }
+
+#[test]
+fn parent_sdk_history_read_observes_exact_private_bytes_and_shape() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("history", 0o600);
+    let history = br#"{"messages":[{"role":"assistant","content":"fixture"}]}"#;
+    write_sdk_history(&file, history).unwrap();
+    file.seek(SeekFrom::Start(3)).unwrap();
+    assert_eq!(read_sdk_history(&file).unwrap(), history);
+    assert_eq!(file.stream_position().unwrap(), 3);
+    let bad = dir.create("bad-history", 0o600);
+    write_sdk_history(&bad, br#"{"messages":[1]}"#).unwrap();
+    assert!(read_sdk_history(&bad).is_err());
+}

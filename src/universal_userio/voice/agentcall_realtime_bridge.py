@@ -1142,6 +1142,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         self.stream_final_at = None
         self.stream_first_text_at = None
         self.stream_first_fact_at = None
+        sdk_result_reserved=False
         try:
             if heard_fact:
                 # This is an actual owner-scoped read, before any SDK request.
@@ -1160,6 +1161,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 # refresh validates immutable caller/session binding per tool.
                 self._worker_context.write_text(context_path.read_text())
                 result_path.touch(mode=0o600,exist_ok=False)
+                sdk_result_reserved=True
                 turn=TurnProcess(worker,{'prompt':str(prompt_path),'result':str(result_path),
                     'stream':str(stream_path),'turn':context_path.stem.removeprefix('turn-'),
                     'agent':'voice_status' if status_prompt else 'voice','timeout':self.config.fast_agent_timeout,
@@ -1184,10 +1186,14 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
             # global Fast Agent session, or resend an accepted action here.
             if result_path.exists():
                 try:
-                    exported = json.loads(result_path.read_text(encoding="utf-8"))
-                    saved = exported.get("messages")
-                    if isinstance(saved, list) and all(isinstance(m, dict) for m in saved):
-                        self.messages = saved
+                    if sdk_result_reserved:
+                        from universal_userio.voice.agentcall_sdk_history import read_sdk_history
+                        self.messages=read_sdk_history(result_path)
+                    else:  # Existing nonstreaming CLI rollback result contract.
+                        exported = json.loads(result_path.read_text(encoding="utf-8"))
+                        saved = exported.get("messages")
+                        if isinstance(saved, list) and all(isinstance(m, dict) for m in saved):
+                            self.messages = saved
                 except (OSError, ValueError, AttributeError):
                     _log("fast-agent could not read this call's exported history")
             prompt_path.unlink(missing_ok=True)
