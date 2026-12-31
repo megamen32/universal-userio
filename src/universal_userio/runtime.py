@@ -285,7 +285,10 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
         )
     telegram_outbox = telegram_outbox_from_env(environment, store=store)
     whatsapp_bridge_url = environment.get("USERIO_WHATSAPP_BRIDGE_URL", "").strip()
-    whatsapp_outbox = WhatsAppBridgeClient(whatsapp_bridge_url) if whatsapp_bridge_url else None
+    from .rust_core_binding import native_whatsapp_original_status_reader_for, store_read_evaluator
+    whatsapp_outbox = (WhatsAppBridgeClient(whatsapp_bridge_url,
+        original_status_reader=native_whatsapp_original_status_reader_for(store_read_evaluator(store)))
+        if whatsapp_bridge_url else None)
     notify_chat = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT", "").strip()
     notify_chat_id = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT_ID", "").strip()
     notify_account_ref = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_ACCOUNT_REF", "").strip()

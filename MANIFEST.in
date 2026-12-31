@@ -9,3 +9,6 @@ include rust/userio-core/tests/fixtures/unicode-15.0.0/CaseFolding.part3.txt
 include rust/userio-core/tests/fixtures/unicode-15.0.0/LICENSE
 include rust/userio-core/tests/fixtures/unicode-15.0.0/PROVENANCE.md
 include tests/test_rust_search_raw_normalize_reference.py
+
+include rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock
+recursive-include rust/userio-provider-http/src *.rs

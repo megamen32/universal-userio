@@ -356,9 +356,32 @@ fn evaluate_batch<'py>(
     Ok(responses)
 }
 
+/// Existing private configured caller only; unlike evaluate(), this specific
+/// companion performs one fixed provider GET and does not accept a generic
+/// command or URL from a public request.
+#[pyfunction]
+fn whatsapp_original_status<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    timeout: f64,
+    chat_id: &str,
+    user_id: &str,
+    account_ref: &str,
+    attempt_id: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let timeout = std::time::Duration::try_from_secs_f64(timeout)
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_original_status_unavailable"))?;
+    let result = py.detach(|| userio_provider_http::whatsapp_original_status::read_original_status(
+        base, token, timeout, [chat_id, user_id, account_ref, attempt_id],
+    )).map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_original_status_unavailable"))?;
+    to_python(py, result.unwrap_or(Value::Null))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

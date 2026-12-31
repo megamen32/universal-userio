@@ -67,11 +67,12 @@ class WhatsAppBridgeClient:
     def __init__(
         self, base_url: str = DEFAULT_BRIDGE_URL, *, timeout: float = 30.0,
         runner: Any = urllib.request.urlopen,
-        token: str | None = None,
+        token: str | None = None, original_status_reader=None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._runner = runner
+        self._original_status_reader = original_status_reader
         # userio-whatsapp-qr guards its operator API with the shared UserIO
         # bearer token; the hermes bridge ignores the extra header.
         self._token = os.environ.get("USERIO_API_TOKEN", "") if token is None else token
@@ -130,12 +131,22 @@ class WhatsAppBridgeClient:
             "chat_id": chat_id, "user_id": user_id,
             "account_ref": account_ref, "attempt_id": attempt_id,
         })
-        try:
-            row = self._request("GET", "/send-attempt?" + query)
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
+        if self._original_status_reader is not None:
+            try:
+                row = self._original_status_reader(self.base_url, self._token, self.timeout,
+                    chat_id, user_id, account_ref, attempt_id)
+            except Exception:
+                raise RuntimeError("native WhatsApp original journal unavailable") from None
+            if row is None:
                 return None
-            raise
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
+            try:
+                row = self._request("GET", "/send-attempt?" + query)
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    return None
+                raise
         if not isinstance(row, dict) or any(row.get(key) != expected for key, expected in (
                 ("attempt_id", attempt_id), ("account_ref", account_ref),
                 ("chat_id", chat_id))):

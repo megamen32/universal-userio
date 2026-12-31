@@ -667,6 +667,7 @@ BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/src/matrix_gap_tests.rs',
     'rust/userio-provider-http/src/sms_inbound.rs',
     'rust/userio-provider-http/src/whatsapp_queue.rs',
+    'rust/userio-provider-http/src/whatsapp_original_status.rs',
     'rust/userio-provider-http/src/semantic_endpoint_contract.rs',
     'rust/userio-provider-http/src/registry_http_process_source.rs',
     'rust/userio-provider-http/src/registry_http_process_source_tests.rs',

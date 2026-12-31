@@ -93,6 +93,12 @@ def _native_companion_for(evaluate, companion_name):
         raise CoreBindingError() from None
 
 
+def native_whatsapp_original_status_reader_for(evaluate):
+    """Fixed private HTTP companion of the selected runtime, not a pure command."""
+    selected = _native_companion_for(evaluate, "whatsapp_original_status")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

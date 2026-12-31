@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 userio-core = { path = "../userio-core" }
+userio-provider-http = { path = "../userio-provider-http" }
 serde_json = "=1.0.157"
 # Proposed ABI3 dependency. Lock/compile/import must be verified before enablement.
 pyo3 = { version = "=0.30.1", features = ["abi3-py310", "extension-module"] }
