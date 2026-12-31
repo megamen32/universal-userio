@@ -3495,3 +3495,58 @@ fn actual_direct_rest_secretary_exact_role_owner_and_read_gate() {
     assert_eq!(denied.status,403);
     assert_eq!(denied.body,json!({"error":"owner required"}));
 }
+
+#[test]
+fn raw_primary_literal_contact_resolution_uses_exact_owned_enabled_account() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:send','0',0)
+        ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+        INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+          ('fictional-other-owner','sms:fixture','sms','fixture sms',1,0,'fixture-only-reference',1),
+          ('fictional-other-owner','whatsapp:fixture','whatsapp','fixture wa',1,0,'fixture-only-reference',1),
+          ('fictional-other-owner','matrix:fixture','matrix','fixture matrix',1,0,'fixture-only-reference',1),
+          ('fictional-other-owner','sms:disabled','sms','disabled',1,1,'fixture-only-reference',0),
+          ('fictional-other-owner','telegram:fixture','telegram','fixture live',1,1,'fixture-only-reference',1),
+          ('fictional-configured-owner','sms:foreign','sms','foreign',1,1,'fixture-only-reference',1);").unwrap();
+    drop(db);
+    let full="Authorization: Bearer fixture-primary-full\r\n";
+    let resolve=|account:&str,identifier:&str,headers:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.contacts.resolve",
+            "arguments":{"account_ref":account,"identifier":identifier}}});
+        primary_request(&transport,headers,&body,true)
+    };
+    let sms=resolve("sms:fixture","8 (999) 000-00-00",full);
+    assert_eq!(sms.status,200);
+    let sms=&sms.body["result"]["structuredContent"];
+    assert_eq!(sms["peer"],json!({"provider":"sms","account_ref":"sms:fixture","channel":"sms","peer_id":"+79990000000",
+        "display_name":"+79990000000","route_id":"sms","peer_kind":"direct","identifier":"8 (999) 000-00-00"}));
+    assert!(!sms.to_string().contains("fixture-only-reference"));
+    let wa=resolve("whatsapp:fixture","+7 (999) 000-00-00",full);
+    assert_eq!(wa.body["result"]["structuredContent"]["peer"]["peer_id"],"79990000000");
+    assert_eq!(wa.body["result"]["structuredContent"]["peer"]["route_id"],"whatsapp-reply");
+    let matrix=resolve("matrix:fixture","!room:fixture.invalid",full);
+    assert_eq!(matrix.body["result"]["structuredContent"]["peer"],json!({"provider":"matrix","account_ref":"matrix:fixture",
+        "channel":"matrix:fixture","peer_id":"!room:fixture.invalid","display_name":"!room:fixture.invalid",
+        "route_id":"matrix-read-only","peer_kind":"group","identifier":"!room:fixture.invalid"}));
+    for (account,identifier,code) in [
+        ("sms:foreign","+79990000000","contact_account_not_found"),
+        ("sms:disabled","+79990000000","contact_account_disabled"),
+        ("sms:fixture","123","contact_phone_required"),
+        ("matrix:fixture","@not-room:fixture.invalid","contact_matrix_room_id_required"),
+    ] {
+        let reply=resolve(account,identifier,full);
+        assert_eq!(reply.status,200);
+        assert_eq!(reply.body["result"]["structuredContent"]["code"],code);
+        assert_eq!(reply.body["result"]["structuredContent"]["ok"],false);
+    }
+    assert_eq!(resolve("telegram:fixture","@fixture",full).status,503);
+    assert_ne!(resolve("sms:fixture","+79990000000","Authorization: Bearer fixture-primary-readonly\r\n").body["result"]["structuredContent"]["ok"],true);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-other-owner' AND key='capability:read'").unwrap();
+    drop(db);
+    assert_eq!(resolve("sms:fixture","+79990000000",full).body["result"]["structuredContent"]["error"],"read_capability_disabled");
+}
