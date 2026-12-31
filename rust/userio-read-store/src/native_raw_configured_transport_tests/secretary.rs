@@ -120,7 +120,7 @@ fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() 
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
     let db = rusqlite::Connection::open(&path).unwrap();
-    let sql = include_str!("../tests/fixtures/secretary_store_read.sql")
+    let sql = include_str!("../../tests/fixtures/secretary_store_read.sql")
         .replace("fictional-owner", "fictional-configured-owner")
         .replace("fictional-foreign", "fictional-other-owner");
     db.execute_batch(&sql).unwrap();
@@ -151,7 +151,7 @@ fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() 
     drop(db);
     let before = fs::read(&path).unwrap();
     let reference: serde_json::Value = serde_json::from_str(include_str!(
-        "../tests/fixtures/secretary_store_read_reference.json"
+        "../../tests/fixtures/secretary_store_read_reference.json"
     ))
     .unwrap();
     for (target, key) in [

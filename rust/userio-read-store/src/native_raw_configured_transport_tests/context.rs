@@ -94,7 +94,7 @@ fn actual_raw_context_wire_keeps_same_owned_snapshot_order_or_refuses() {
         }
     }
     let fixtures: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/fixtures/owner_context_wire.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/owner_context_wire.json")).unwrap();
     let case = &fixtures[0];
     let f = Fixture::new();
     let path = configured_fixture(&f, "context-exact-wire.sqlite");

@@ -103,7 +103,7 @@ fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema() 
     let linked = add_primary_fixture(&path);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(include_str!(
-        "../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
+        "../../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
     ))
     .unwrap();
     db.execute_batch(
@@ -215,11 +215,11 @@ fn actual_primary_inbox_max_exact_receipt_link_and_mirror_refusal() {
     let linked = add_primary_fixture(&path);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(include_str!(
-        "../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
+        "../../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
     ))
     .unwrap();
     db.execute_batch(include_str!(
-        "../tests/fixtures/mcp_inbox_verified_max_rows.sql"
+        "../../tests/fixtures/mcp_inbox_verified_max_rows.sql"
     ))
     .unwrap();
     drop(db);

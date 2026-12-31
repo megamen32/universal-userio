@@ -50,7 +50,7 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
     let (other, _) = fixture(&other_f);
     let good = format!("Authorization: {AUTH}\r\n");
     let reference: serde_json::Value = serde_json::from_str(include_str!(
-        "../tests/fixtures/private_read_http_list.json"
+        "../../tests/fixtures/private_read_http_list.json"
     ))
     .unwrap();
     let case = &reference["cases"][0];
