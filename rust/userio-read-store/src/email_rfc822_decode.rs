@@ -103,17 +103,63 @@ fn content_type<'a>(mail: &'a ParsedMail<'_>) -> &'a str {
     }
 }
 
+/// The legacy compat32 parameter list retains the first ordinary duplicate.
+/// mailparse's BTreeMap retains the last; select the first plain parameter
+/// before handing its value to the same pinned parser for unquoting. Extended
+/// RFC2231 parameters remain with mailparse, including its continuation logic.
+fn first_ordinary_parameter(header: &str, name: &str) -> Option<String> {
+    let (mut quoted, mut escaped) = (false, false);
+    let mut segments = header.split(|c| {
+        if escaped {
+            escaped = false;
+            return false;
+        }
+        if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        }
+        c == ';' && !quoted
+    });
+    segments.next(); // initial MIME type/disposition, not a parameter
+    for segment in segments {
+        let parameter = segment.split_once('=');
+        let key = parameter.map_or(segment, |(key, _)| key);
+        if !key.trim_matches(python_space).eq_ignore_ascii_case(name) {
+            continue;
+        }
+        if parameter.is_none() {
+            return Some(String::new()); // legacy bare parameter is empty
+        }
+        // Exactly one recognized plain parameter; an empty first value
+        // must not fall through to a later duplicate or the Content-Type.
+        return Some(
+            parse_content_disposition(&format!("attachment;{segment}"))
+                .params
+                .remove(name)
+                .unwrap_or_default(),
+        );
+    }
+    None
+}
+
 fn filename(mail: &ParsedMail<'_>) -> Option<String> {
     // compat32 does not decode RFC2047 words in ordinary filename
     // parameters; mailparse still performs the RFC2231 parameter decoding.
-    let disposition =
-        raw_header(mail, "Content-Disposition").map(|header| parse_content_disposition(&header));
-    let ctype = raw_header(mail, "Content-Type").map(|header| parse_content_type(&header));
+    let disposition = raw_header(mail, "Content-Disposition").and_then(|header| {
+        first_ordinary_parameter(&header, "filename").or_else(|| {
+            parse_content_disposition(&header).params.remove("filename")
+        })
+    });
     disposition
-        .as_ref()
-        .and_then(|d| d.params.get("filename"))
-        .or_else(|| ctype.as_ref().and_then(|c| c.params.get("name")))
-        .map(|value| value.trim().to_owned())
+        .or_else(|| {
+            raw_header(mail, "Content-Type").and_then(|header| {
+                first_ordinary_parameter(&header, "name").or_else(|| {
+                    parse_content_type(&header).params.remove("name")
+                })
+            })
+        })
+        .map(|value| value.trim_matches(python_space).to_owned())
         .filter(|value| !value.is_empty())
 }
 
