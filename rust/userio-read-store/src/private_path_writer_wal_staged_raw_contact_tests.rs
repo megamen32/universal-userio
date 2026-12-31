@@ -181,7 +181,14 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     let ordinary_terminal = phone_get("/v1/conversations/phone-chat", "fictional-chat-full");
     assert_eq!(ordinary_terminal.status, 200);
     assert_eq!(ordinary_terminal.body, phone_reference["populated"]);
+    // All preceding primary-owner and denied requests leave the other
+    // owner's proposed draft untouched; check on the retained reader.
+    assert_eq!(transport.fictional_stage_draft_exists("fictional-owner","owned-expiry"),Some(false));
+    assert_eq!(transport.fictional_stage_draft_exists("fictional-other","foreign-expiry"),Some(true));
+    // Legacy conversation() expires the *admitted caller's* old drafts
+    // before the scoped conversation lookup, even for an absent target.
     assert_ne!(phone_get("/v1/conversations/phone-chat", "fictional-chat-foreign").status, 200);
+    assert_eq!(transport.fictional_stage_draft_exists("fictional-other","foreign-expiry"),Some(false));
     // A plausible canonical archive event with invalid/unproved custody is
     // not known absent. Preserve the refusal without opening real audio.
     assert_eq!(phone_get("/v1/conversations/phone-unverified-archive", "fictional-chat-full").status, 503);
@@ -211,7 +218,8 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     drop(transport);
     let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='owned-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
-    assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='foreign-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    // Only the explicit admitted foreign credential read above may expire it.
+    assert_eq!(db.query_row("SELECT count(*) FROM drafts WHERE id='foreign-expiry'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
 #[cfg(feature = "raw-http-transport")]

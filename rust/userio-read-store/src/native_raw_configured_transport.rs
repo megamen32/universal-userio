@@ -251,6 +251,19 @@ impl NativeConfiguredMetadataTransport {
         }).ok().flatten()
     }
 
+    // Inspect only the synthetic draft outcome using the already-retained
+    // reader; never open a third main-file descriptor during stage custody.
+    #[cfg(all(test, target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"), feature = "audited-writer-sqlite"))]
+    pub(crate) fn fictional_stage_draft_exists(&self, user: &str, draft: &str) -> Option<bool> {
+        let TransportRuntime::Staged { primary, .. } = &self.runtime else { return None; };
+        primary.try_borrow().ok()?.with_read_runtime(|runtime| {
+            runtime.retained_stage_store().connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM drafts WHERE user_id=?1 AND id=?2)",
+                rusqlite::params![user, draft], |row| row.get::<_, bool>(0),
+            ).ok()
+        }).ok().flatten()
+    }
+
     /// Optional exact operator-selected synthetic loopback acceptance on
     /// the already-held stage owner/writer. No HTTP request activates it.
     #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="sms-native-provider-config"))]
