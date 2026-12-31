@@ -103,7 +103,7 @@ def test_native_staged_sql_matches_legacy_constraint_coverage_and_rolls_back():
 
 
 def test_native_stage_checks_constraints_and_never_owns_marker_or_transaction():
-    text = MODULE.read_text().split("#[cfg(test)]", 1)[0]
+    text = MODULE.read_text().split("pub(crate) fn stage_index_cleanup_with_marker", 1)[0]
     assert "const LEGACY_SCHEMA_VERSION: i64 = 1;" in text
     assert "PRAGMA main.user_version" in text
     assert "if observed_version >= LEGACY_SCHEMA_VERSION" in text

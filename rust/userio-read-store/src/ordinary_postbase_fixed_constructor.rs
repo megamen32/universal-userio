@@ -13,7 +13,7 @@ use crate::{
     semantic_trigger_stage::stage_semantic_triggers,
     semantic_v1_base_schema::stage_semantic_v1_base,
     semantic_v2_base_schema::stage_semantic_v2_base,
-    sqlite_index_overhead_migration::stage_index_overhead_cleanup,
+    sqlite_index_overhead_migration::stage_index_cleanup_with_marker,
     telegram_state_schema_migration::stage_telegram_state_schema,
     workspace_batches_base_schema::stage_workspace_batches_base,
     workspace_events_additive_migration::{
@@ -57,12 +57,10 @@ pub(crate) enum PostBaseStage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MissingPostBasePhase {
     OwnerBootstrapAndLegacyConversion,
-    IndexVersionMarker,
     WritableCustody,
 }
 const MISSING: &[MissingPostBasePhase] = &[
     MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
-    MissingPostBasePhase::IndexVersionMarker,
     MissingPostBasePhase::WritableCustody,
 ];
 
@@ -91,8 +89,9 @@ fn stage_fixed_subset(
     }
     // Existing legacy constructor, store.py 293 onward. Exact secretary
     // rebuild and workspace policy/event rows participate in this isolated
-    // transaction; no global user_version marker, deployment or write grant.
-    fixed!(IndexCleanup, stage_index_overhead_cleanup(tx));
+    // transaction; only the legacy index-maintenance marker is advanced here,
+    // not whole-runtime readiness, deployment or write custody.
+    let expected_marker = fixed!(IndexCleanup, stage_index_cleanup_with_marker(tx, unchanged_marker));
     fixed!(ContactNames, migrate_contact_names_schema(tx));
     fixed!(
         SecretaryLegacyRebuildOrCurrent,
@@ -140,7 +139,7 @@ fn stage_fixed_subset(
     fixed!(SemanticV2, stage_semantic_v2_base(tx));
     fixed!(SemanticTriggers, stage_semantic_triggers(tx));
     let after: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
-    if after != unchanged_marker {
+    if after != expected_marker {
         return Err(OrdinaryBaseObservationError::MarkerChanged);
     }
     Ok((observed, queued_at))

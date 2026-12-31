@@ -4,7 +4,7 @@ import re
 ROOT=Path(__file__).resolve().parents[1]
 RUST=ROOT/"rust/userio-read-store/src"
 ORDER=[
- ("IndexCleanup","stage_index_overhead_cleanup"),
+ ("IndexCleanup","stage_index_cleanup_with_marker"),
  ("ContactNames","migrate_contact_names_schema"),
  ("SecretaryLegacyRebuildOrCurrent","stage_secretary_schema"),
  ("WorkspaceFlags","stage_workspace_event_flags"),
@@ -32,7 +32,7 @@ def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     assert "self.base.transaction" in text
     assert ".rollback()" in text
     assert "transaction.commit()" not in text
-    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","WritableCustody"):
+    for gap in ("OwnerBootstrapAndLegacyConversion","WritableCustody"):
         assert "MissingPostBasePhase::"+gap in text
 
 def test_real_legacy_relative_order():

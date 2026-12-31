@@ -43,6 +43,7 @@ const SPECS: [IndexSpec; 2] = [
 pub(crate) enum IndexCleanupError {
     ConstraintCoverage(&'static str),
     UnexpectedRedundantIndex(&'static str),
+    MarkerChanged,
     Storage(rusqlite::Error),
 }
 
@@ -181,6 +182,50 @@ pub(crate) fn stage_index_overhead_cleanup(
         observed_version,
         target_version: LEGACY_SCHEMA_VERSION,
     })
+}
+
+/// Actual legacy index migration marker, inside the constructor's retained
+/// rollback-owned transaction. This is only SQLite index-maintenance version
+/// 1, not a whole-runtime readiness or owner authority claim.
+pub(crate) fn stage_index_cleanup_with_marker(
+    tx: &Transaction<'_>,
+    expected_original: i64,
+) -> Result<i64, IndexCleanupError> {
+    let original: i64 = tx.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+    if original != expected_original {
+        return Err(IndexCleanupError::MarkerChanged);
+    }
+    let expected = match stage_index_overhead_cleanup(tx)? {
+        IndexCleanupStage::AlreadyCurrent => original,
+        IndexCleanupStage::PendingSchemaMarker {
+            observed_version,
+            target_version,
+        } => {
+            if observed_version != original || target_version != LEGACY_SCHEMA_VERSION {
+                return Err(IndexCleanupError::MarkerChanged);
+            }
+            for spec in &SPECS {
+                verify_ordinary_shape(tx, spec)?;
+                let still_exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=?1 COLLATE NOCASE)",
+                    [spec.redundant],
+                    |r| r.get(0),
+                )?;
+                if still_exists {
+                    return Err(IndexCleanupError::UnexpectedRedundantIndex(spec.redundant));
+                }
+            }
+            if tx.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))? != original {
+                return Err(IndexCleanupError::MarkerChanged);
+            }
+            tx.execute_batch(include_str!("sqlite_index_version_marker.sql"))?;
+            target_version
+        }
+    };
+    if tx.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))? != expected {
+        return Err(IndexCleanupError::MarkerChanged);
+    }
+    Ok(expected)
 }
 
 #[cfg(test)]
@@ -359,5 +404,41 @@ mod tests {
             assert_eq!(version(&tx), 0);
             tx.rollback().unwrap();
         }
+    }
+
+    #[test]
+    fn actual_index_cleanup_marker_advances_only_after_exact_drop_and_rolls_back() {
+        let mut db = fixture();
+        let tx = db.transaction().unwrap();
+        assert_eq!(stage_index_cleanup_with_marker(&tx, 0).unwrap(), 1);
+        assert_eq!(version(&tx), 1);
+        assert!(!has_index(&tx, "message_attachments_msg_idx"));
+        assert!(!has_index(&tx, "visitor_sessions_user_idx"));
+        tx.rollback().unwrap();
+        assert_eq!(version(&db), 0);
+        assert!(has_index(&db, "message_attachments_msg_idx"));
+    }
+
+    #[test]
+    fn actual_index_marker_preserves_current_and_refuses_wrong_prestate() {
+        let mut db = fixture();
+        db.execute_batch("PRAGMA user_version=7").unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(stage_index_cleanup_with_marker(&tx, 0).is_err());
+        assert_eq!(stage_index_cleanup_with_marker(&tx, 7).unwrap(), 7);
+        assert!(has_index(&tx, "message_attachments_msg_idx"));
+        tx.rollback().unwrap();
+        assert_eq!(version(&db), 7);
+    }
+
+    #[test]
+    fn actual_index_marker_refuses_malformed_index_without_advancing() {
+        let mut db = fixture();
+        db.execute_batch("DROP INDEX visitor_sessions_user_idx; CREATE INDEX visitor_sessions_user_idx ON visitor_sessions(visitor_hash)").unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(stage_index_cleanup_with_marker(&tx, 0).is_err());
+        assert_eq!(version(&tx), 0);
+        assert!(has_index(&tx, "message_attachments_msg_idx"));
+        tx.rollback().unwrap();
     }
 }

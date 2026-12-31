@@ -53,6 +53,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
     assert_eq!(pending.missing(), MISSING);
     assert!(pending.queued_at_metadata().added());
     let tx = &pending.additives.base.transaction;
+    assert_eq!(tx.query_row("PRAGMA main.user_version",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     let catalogue = names(tx);
     for expected in [
         "conversation_secretary_jobs_root_idx",
@@ -75,6 +76,8 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
     assert!(!scalar_exists(tx));
     let receipt = pending.rollback().unwrap();
     assert_eq!(receipt.missing, MISSING);
+    assert_eq!(receipt.additives.base.unchanged_marker,0);
+    assert_eq!(db.query_row("PRAGMA main.user_version",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert!(receipt.queued_at_metadata_was_added);
     assert!(names(&db).is_empty());
     assert!(!scalar_exists(&db));
