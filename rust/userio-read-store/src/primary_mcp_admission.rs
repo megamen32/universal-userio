@@ -697,6 +697,7 @@ impl NativeReadRuntimeHandle {
                 store,
                 &pair,
                 &request,
+                header(head, "Authorization").ok_or_else(unavailable)?,
                 header(head, "Sec-Fetch-Site") != Some("same-origin"),
             )?;
             if !inbound.proves_no_inbound_match_for(policy) {

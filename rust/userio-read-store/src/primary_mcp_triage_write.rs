@@ -72,12 +72,28 @@ pub(super) fn serve_triage_set_without_writer(
     store: &ReadStore,
     pair: &PrimaryPrincipalPair<'_, '_>,
     request: &Value,
+    authorization: &str,
     compact: bool,
 ) -> Result<NativeReadReply, NativeReadReply> {
     if !is_triage_set(request) {
         return Err(invalid_frame());
     }
     let _normalized_patch = normalize_patch(request)?;
+    // The existing pair was observed twice from the exact retained TCP
+    // head. Bind the real framed bearer to both read receipts here, never
+    // convert configured service identity into a stored-token write grant.
+    // Once an independently activated writer exists, these same receipts,
+    // bearer and normalized patch are the operation effect inputs.
+    if let PrimaryPrincipalPair::Stored(outer, inner) = pair {
+        let bearer =
+            crate::bearer_header_text::stored_bearer_text(authorization).ok_or_else(unavailable)?;
+        if outer.metadata() != inner.metadata()
+            || !outer.matches_presented_bearer(bearer)
+            || !inner.matches_presented_bearer(bearer)
+        {
+            return Err(unavailable());
+        }
+    }
     if !store
         .connection
         .is_readonly("main")

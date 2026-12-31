@@ -193,13 +193,16 @@ fn checked_send(db: &Connection, owner: &str) -> Result<(), TriageEffectError> {
 
 /// Operation-specific effect on an already-owned writable connection. The
 /// eventual primary dispatcher must supply the actual framed POST /mcp
-/// bearer and its normalized triage.set patch, not an owner or a read-side
-/// receipt. This does not open or activate that writer. Actual stored full
+/// bearer, both exact matched read-side receipts and its normalized
+/// triage.set patch, never a caller-provided owner. The read receipts
+/// bind identity but cannot supply writable authority. This does not open or activate that writer. Actual stored full
 /// personal admission, capability and readback are all inside this one
 /// immediate transaction, with current admission rechecked before commit.
 pub(crate) fn apply_primary_stored_triage_request(
     connection: &mut Connection,
     bearer: &str,
+    read_outer: &VerifiedStoredToken<'_>,
+    read_inner: &VerifiedStoredToken<'_>,
     patch: &Value,
     mut clock: impl FnMut() -> f64,
 ) -> Result<Value, TriageEffectError> {
@@ -211,12 +214,18 @@ pub(crate) fn apply_primary_stored_triage_request(
     }) {
         return Err(InvalidPatch);
     }
+    if read_outer.metadata() != read_inner.metadata()
+        || !read_outer.matches_presented_bearer(bearer)
+        || !read_inner.matches_presented_bearer(bearer)
+    {
+        return Err(StoredAdmission);
+    }
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let started = clock();
     let result = {
         let outer = admitted_stored_triage_token(&tx, bearer, started)?;
         let inner = admitted_stored_triage_token(&tx, bearer, started)?;
-        if outer.metadata() != inner.metadata() {
+        if outer.metadata() != inner.metadata() || outer.metadata() != read_outer.metadata() {
             return Err(StoredAdmission);
         }
         let owner =
@@ -279,6 +288,68 @@ mod tests {
         }
         db
     }
+    #[test]
+    fn actual_read_pair_and_presented_bearer_cannot_be_remapped_by_writer() {
+        let read = auth_fixture();
+        let outer = match_stored_bearer(&read, "synthetic-a", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = match_stored_bearer(&read, "synthetic-a", 10.)
+            .unwrap()
+            .unwrap();
+        let other = match_stored_bearer(&read, "synthetic-b", 10.)
+            .unwrap()
+            .unwrap();
+        let patch = json!({"enabled":false});
+        let mut writer = auth_fixture();
+        assert!(apply_primary_stored_triage_request(
+            &mut writer,
+            "synthetic-b",
+            &outer,
+            &inner,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_triage_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &other,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch("UPDATE api_tokens SET user_id='b' WHERE id='id-a'")
+            .unwrap();
+        assert!(apply_primary_stored_triage_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &patch,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(revision(&writer, "a"), None);
+        assert_eq!(revision(&writer, "b"), Some(9));
+        writer
+            .execute_batch("UPDATE api_tokens SET user_id='a' WHERE id='id-a'")
+            .unwrap();
+        let reply = apply_primary_stored_triage_request(
+            &mut writer,
+            "synthetic-a",
+            &outer,
+            &inner,
+            &patch,
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(reply["settings"]["revision"], 2);
+        assert_eq!(revision(&writer, "a"), Some(2));
+        assert_eq!(revision(&writer, "b"), Some(9));
+    }
     fn revision(db: &Connection, user: &str) -> Option<i64> {
         db.query_row(
             "SELECT revision FROM workspace_triage_settings WHERE user_id=?1",
@@ -288,23 +359,33 @@ mod tests {
         .optional()
         .unwrap()
     }
+    fn dispatch_fixture(
+        db: &mut Connection,
+        bearer: &str,
+        patch: &Value,
+        clock: impl FnMut() -> f64,
+    ) -> Result<Value, TriageEffectError> {
+        let read = auth_fixture();
+        let outer = match_stored_bearer(&read, bearer, 10.)
+            .map_err(|_| TriageEffectError::StoredAdmission)?
+            .ok_or(TriageEffectError::StoredAdmission)?;
+        let inner = match_stored_bearer(&read, bearer, 10.)
+            .map_err(|_| TriageEffectError::StoredAdmission)?
+            .ok_or(TriageEffectError::StoredAdmission)?;
+        apply_primary_stored_triage_request(db, bearer, &outer, &inner, patch, clock)
+    }
     #[test]
     fn stored_bearer_dispatch_commits_only_its_actual_owner() {
         let mut db = auth_fixture();
-        let reply = apply_primary_stored_triage_request(
-            &mut db,
-            "synthetic-a",
-            &json!({"enabled":false}),
-            || 10.,
-        )
-        .unwrap();
+        let reply =
+            dispatch_fixture(&mut db, "synthetic-a", &json!({"enabled":false}), || 10.).unwrap();
         assert_eq!(
             reply,
             json!({"ok":true,"settings":{"enabled":false,"threshold":0.75,"min_confidence":0.65,"revision":2,"updated_at":10.,"policy_version":"workspace-triage-v1:r2"}})
         );
         assert_eq!(revision(&db, "a"), Some(2));
         assert_eq!(revision(&db, "b"), Some(9));
-        let reply = apply_primary_stored_triage_request(
+        let reply = dispatch_fixture(
             &mut db,
             "synthetic-b",
             &json!({"min_confidence":0.7}),
@@ -328,19 +409,14 @@ mod tests {
             ("synthetic-a", json!({"enabled":false,"owner_id":"b"}), 10.),
             ("synthetic-a", json!({"threshold":2.}), 10.),
         ] {
-            assert!(apply_primary_stored_triage_request(&mut db, bearer, &patch, || now).is_err());
+            assert!(dispatch_fixture(&mut db, bearer, &patch, || now).is_err());
             assert_eq!(revision(&db, "a"), None);
             assert_eq!(revision(&db, "b"), Some(9));
         }
         db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='a'")
             .unwrap();
         assert!(matches!(
-            apply_primary_stored_triage_request(
-                &mut db,
-                "synthetic-a",
-                &json!({"enabled":false}),
-                || 10.
-            ),
+            dispatch_fixture(&mut db, "synthetic-a", &json!({"enabled":false}), || 10.),
             Err(TriageEffectError::SendDisabled)
         ));
         assert_eq!(revision(&db, "a"), None);
@@ -349,22 +425,17 @@ mod tests {
     fn stored_bearer_dispatch_expiry_and_in_transaction_revoke_roll_back() {
         let mut db = auth_fixture();
         let mut times = [10., 50.].into_iter();
-        assert!(apply_primary_stored_triage_request(
-            &mut db,
-            "synthetic-a",
-            &json!({"enabled":false}),
-            || times.next().unwrap()
-        )
-        .is_err());
+        assert!(
+            dispatch_fixture(&mut db, "synthetic-a", &json!({"enabled":false}), || times
+                .next()
+                .unwrap())
+            .is_err()
+        );
         assert_eq!(revision(&db, "a"), None);
         db.execute_batch("CREATE TRIGGER revoke_on_write AFTER INSERT ON workspace_triage_settings WHEN NEW.user_id='a' BEGIN UPDATE api_tokens SET revoked_at=10 WHERE id='id-a'; END").unwrap();
-        assert!(apply_primary_stored_triage_request(
-            &mut db,
-            "synthetic-a",
-            &json!({"enabled":false}),
-            || 10.
-        )
-        .is_err());
+        assert!(
+            dispatch_fixture(&mut db, "synthetic-a", &json!({"enabled":false}), || 10.).is_err()
+        );
         assert_eq!(revision(&db, "a"), None);
         let revoked: Option<f64> = db
             .query_row(

@@ -247,6 +247,12 @@ impl<'s> VerifiedStoredToken<'s> {
         )?;
         Ok(current.as_ref() == Some(&self.metadata))
     }
+    /// Compare the actual framed bearer against this already matched
+    /// receipt, without exposing or retaining the raw input.
+    pub(crate) fn matches_presented_bearer(&self, bearer: &str) -> bool {
+        self.digest == credential_digest(bearer)
+    }
+
     pub(crate) fn metadata(&self) -> &StoredTokenMetadata {
         &self.metadata
     }
