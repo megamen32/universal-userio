@@ -1731,3 +1731,99 @@ fn raw_runtime_release_identity_uses_retained_startup_fact_without_readiness() {
         assert_eq!(fs::read(path).unwrap(), before);
     }
 }
+
+#[test]
+fn actual_primary_inbox_bounded_owner_page_and_unresolved_reply_refusal() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','same','own','route','telegram','Own alpha',2,'telegram:10','p1'),
+        ('fictional-other-owner','older','older','route','telegram','Own older',1,'telegram:10','p2'),
+        ('fictional-configured-owner','same','foreign','route','telegram','Foreign same id',999,'telegram:10','p4');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_reply_to,provider_read,seen_at) VALUES
+        ('fictional-other-owner','telegram','new','same','sender','Own new',30,'',0,40),
+        ('fictional-other-owner','telegram','old','older','sender','Own old',10,'',NULL,NULL),
+        ('fictional-other-owner','telegram','seen','same','sender','Read content',50,'',1,NULL),
+        ('fictional-configured-owner','telegram','new','same','foreign','Foreign content',999,'',0,NULL);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.inbox.list_new","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"channel":"telegram","user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({"ok":true,"messages":[
+        {"source":"telegram","message_id":"new","sender":"sender","body":"Own new","received_at":30.0,"conversation_id":"same","identity_id":null},
+        {"source":"telegram","message_id":"old","sender":"sender","body":"Own old","received_at":10.0,"conversation_id":"older","identity_id":null}
+    ],"warnings":["field user_id is unknown and was ignored; known: limit, channel, ignored_chats"]})
+    );
+    for args in [
+        json!({"limit":"1","ignored_chats":["same"]}),
+        json!({"limit":0}),
+        json!({"channel":"matrix"}),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":true,"messages":[]})
+        );
+    }
+    for args in [json!({"limit":-1}), json!({"limit":101})] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 403);
+        assert!(reply.body.get("result").is_none());
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE messages SET provider_reply_to='existing-target' WHERE user_id='fictional-other-owner' AND message_id='new';").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"ignored_chats":["same"]})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"]["messages"][0]["message_id"],
+        "old"
+    );
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}

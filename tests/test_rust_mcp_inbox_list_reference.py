@@ -242,3 +242,14 @@ def test_inbox_requires_actual_readonly_or_test_only_query_only_before_rows():
     assert body.index('is_readonly("main")') < body.index("unchecked_transaction()")
     assert body.index("#[cfg(test)]") < body.index('"PRAGMA query_only"') < body.index("unchecked_transaction()")
     assert body.index("if !readonly") < body.index("unchecked_transaction()") < body.index("unread_rows(")
+
+def test_native_primary_transport_dispatches_exact_bounded_no_reply_inbox():
+    source=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.inbox.list_new")' in source
+    assert 'Self::StoredInbox => "userio.inbox.list_new"' in source
+    assert "owner_primary_mcp_inbox_in_snapshot(" in source
+    post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::StoredInbox" in post
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "PrivateInboxPage::PendingAssociation" in body
+    assert "inspect_core_read_schema()" in body

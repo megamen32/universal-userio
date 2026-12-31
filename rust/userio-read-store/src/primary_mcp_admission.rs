@@ -10,6 +10,7 @@ use crate::{
     configured_auth_match::ProxyRouteEligibility,
     http_credential_dispatch::ObservedHttpCredential,
     mcp_channels_list::McpListError,
+    mcp_inbox_list::InboxError,
     owner_read_router::{project_capability_status, validate_preference_schema},
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_stored_token::{Scope, StoredGateObservation, VerifiedStoredToken},
@@ -46,6 +47,7 @@ enum PrimaryReadTool {
     WorkspacePolicyGet,
     WorkspacePolicyEvaluate,
     WorkspacePolicyChatsList,
+    StoredInbox,
 }
 
 impl PrimaryReadTool {
@@ -58,6 +60,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
             Some("userio.workspace.policy.evaluate") => Ok(Self::WorkspacePolicyEvaluate),
             Some("userio.workspace.policy.chats.list") => Ok(Self::WorkspacePolicyChatsList),
+            Some("userio.inbox.list_new") => Ok(Self::StoredInbox),
             _ => Err(forbidden()),
         }
     }
@@ -71,6 +74,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
             Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate",
             Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
+            Self::StoredInbox => "userio.inbox.list_new",
         }
     }
 
@@ -83,6 +87,7 @@ impl PrimaryReadTool {
             Self::WorkspaceClaimLog => "event_seq",
             Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
+            Self::StoredInbox => "limit, channel, ignored_chats",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -261,6 +266,21 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::StoredInbox => {
+                    match store.owner_primary_mcp_inbox_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        arguments,
+                        &snapshot,
+                    ) {
+                        Ok(body) => body,
+                        Err(InboxError::Invalid(reason) | InboxError::Refused(reason)) => {
+                            json!({"ok":false,"error":reason})
+                        }
+                        Err(InboxError::Unsupported) => return Err(forbidden()),
+                        Err(InboxError::Unavailable) => return Err(unavailable()),
+                    }
                 }
                 PrimaryReadTool::WorkspacePolicyChatsList => {
                     // Values have already been normalized by the exact
@@ -577,7 +597,9 @@ impl NativeReadRuntimeHandle {
                 ()
             }
             (
-                PrimaryReadTool::StoredChannelsList | PrimaryReadTool::WorkspacePolicyChatsList,
+                PrimaryReadTool::StoredChannelsList
+                | PrimaryReadTool::WorkspacePolicyChatsList
+                | PrimaryReadTool::StoredInbox,
                 Some(_),
             ) => (),
             _ => return Err(forbidden()),

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const TOOL: &str = "userio.inbox.list_new";
 
 #[derive(Debug, PartialEq, Eq)]
-enum InboxError {
+pub(crate) enum InboxError {
     Unavailable,
     Unsupported,
     Refused(&'static str),
@@ -302,11 +302,78 @@ impl ReadStore {
             .connection
             .unchecked_transaction()
             .map_err(|_| Unavailable)?;
-        let rows: Vec<_> = unread_rows(&snapshot, verified.owner, &selection)?
+        let page = Self::project_inbox_page(
+            &snapshot,
+            verified.owner,
+            &selection,
+            nonmax_association::resolve,
+        )?;
+        snapshot.commit().map_err(|_| Unavailable)?;
+        Ok(page)
+    }
+
+    /// The actual retained primary owner-read gate already checked both
+    /// token receipts at this point. Only exact canonical no-reply pages
+    /// have a validated production schema today. An explicit reply target
+    /// requires the separate task-scope/receipt schema custody, not an
+    /// inferred absence or a partial response.
+    pub(crate) fn owner_primary_mcp_inbox_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        arguments: &Value,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::{Refused, Unavailable};
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => return Err(Refused("read_capability_disabled")),
+            ReadCapabilityFact::Unverified => return Err(Unavailable),
+        }
+        let selection = prepare_inbox(arguments)?;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self
+                .connection
+                .is_readonly("main")
+                .map_err(|_| Unavailable)?
+            || !self
+                .connection
+                .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+                .map_err(|_| Unavailable)?
+            || !self
+                .inspect_core_read_schema()
+                .map_err(|_| Unavailable)?
+                .issues()
+                .is_empty()
+        {
+            return Err(Unavailable);
+        }
+        match Self::project_inbox_page(snapshot, owner, &selection, |_, _, _, _| {
+            Err(AssociationUnavailable::ScopeEvidenceUnavailable)
+        })? {
+            PrivateInboxPage::Complete(body) => Ok(body),
+            PrivateInboxPage::PendingAssociation(_) => Err(Unavailable),
+        }
+    }
+
+    fn project_inbox_page(
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+        selection: &InboxSelection,
+        resolve_association: impl Fn(
+            &rusqlite::Connection,
+            &AdmittedOwner<'_>,
+            &InboxRow,
+            &CurrentRow,
+        ) -> Result<Value, AssociationUnavailable>,
+    ) -> Result<PrivateInboxPage, InboxError> {
+        use InboxError::Unavailable;
+        let rows: Vec<_> = unread_rows(snapshot, owner, selection)?
             .into_iter()
             .filter(|r| !selection.ignored.contains(&r.conversation_id))
             .collect();
-        let mut current = current_rows(&snapshot, verified.owner, &rows)?;
+        let mut current = current_rows(snapshot, owner, &rows)?;
         let mut pending = Vec::new();
         let mut messages = Vec::new();
         for row in rows {
@@ -330,7 +397,7 @@ impl ReadStore {
                 .as_deref()
                 .is_some_and(|s| !strip(s).is_empty())
             {
-                match nonmax_association::resolve(&snapshot, verified.owner, &row, &matches[0]) {
+                match resolve_association(snapshot, owner, &row, &matches[0]) {
                     Ok(value) => {
                         association = Some(value);
                         None
@@ -365,7 +432,6 @@ impl ReadStore {
         if !current.is_empty() {
             return Err(Unavailable);
         }
-        snapshot.commit().map_err(|_| Unavailable)?;
         if !pending.is_empty() {
             // No public partial success, fabricated association, extra rows,
             // or guessed absence. Keep the unresolved exact locators only.
