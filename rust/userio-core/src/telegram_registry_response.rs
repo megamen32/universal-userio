@@ -99,6 +99,9 @@ pub(crate) fn observe_history_response(
     }
 }
 
+#[path = "telegram_registry_response_reader.rs"]
+pub(crate) mod reader;
+
 #[cfg(test)]
 #[path = "telegram_registry_response_tests.rs"]
 mod tests;
