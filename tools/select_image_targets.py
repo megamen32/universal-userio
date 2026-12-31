@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "412a47cbaf462ae4979bf8eb4f6491d28c4a4856b82e8768d680df7474e71094",
+    "Dockerfile": "7ebb2689cc54cb7a7407e90c13d77265b06766b0397cbce3078ef49dd5364b9e",
     ".dockerignore": "0170a5959975260087743ed67ca6d6094a0b37aee18b3735bafbbaec731bdd1a",
 }
 

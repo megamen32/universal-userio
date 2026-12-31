@@ -610,7 +610,7 @@ def test_native_candidate_compiles_all_reviewed_existing_runtime_features_withou
     manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text().split("[features]",1)[1].split("[dependencies]",1)[0]
     reviewed=set(re.findall(r"^([a-z0-9-]+) = \[",manifest,re.M))
     assert compiled==reviewed
-    assert {"matrix-native-provider-config","whatsapp-native-draft-send","sms-native-draft-send"}<=compiled
+    assert {"matrix-native-provider-config","vk-native-provider-config","whatsapp-native-draft-send","sms-native-draft-send"}<=compiled
     assert "USERIO_CONNECTORS_V1" not in native_writer_candidate.AUTH_FIELDS
     assert "USERIO_WHATSAPP_BRIDGE_URL" not in native_writer_candidate.AUTH_FIELDS
     assert "USERIO_SMS_GATEWAY_URL" not in native_writer_candidate.AUTH_FIELDS

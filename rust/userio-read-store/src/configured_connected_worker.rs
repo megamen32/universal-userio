@@ -6,6 +6,8 @@ use super::{
     configured_connected_poll_source::SelectedMatrixSlot,
     configured_matrix_poll_source::run_selected_matrix_slot,
 };
+#[cfg(feature="vk-native-provider-config")]
+use super::{configured_connected_poll_source::SelectedVkSlot,configured_vk_personal_source::run_selected_vk_slot};
 use super::{
     configured_connected_poll_source::{
         ConnectedOwnerPollError, ConnectedPollCursor, ConnectedSlotRunReceipt, SelectedEmailSlot,
@@ -28,6 +30,8 @@ use retry::{ConnectedPollRetry, DueObservation, PollObservation, PollSnapshotKey
 pub(crate) enum SelectedSlot<'a, 'owner, 'store> {
     Max(SelectedMaxSlot<'a, 'owner, 'store>),
     Gmail(SelectedEmailSlot<'a, 'owner, 'store>),
+    #[cfg(feature="vk-native-provider-config")]
+    Vk(SelectedVkSlot<'a,'owner,'store>),
     #[cfg(feature = "matrix-native-provider-config")]
     Matrix(SelectedMatrixSlot<'a, 'owner, 'store>),
 }
@@ -36,6 +40,8 @@ impl SelectedSlot<'_, '_, '_> {
         match self {
             Self::Max(slot) => slot.account_id(),
             Self::Gmail(slot) => slot.account_id(),
+            #[cfg(feature="vk-native-provider-config")]
+            Self::Vk(slot)=>slot.account_id(),
             #[cfg(feature = "matrix-native-provider-config")]
             Self::Matrix(slot) => slot.account_id(),
         }
@@ -44,6 +50,8 @@ impl SelectedSlot<'_, '_, '_> {
         match self {
             Self::Max(_) => "max",
             Self::Gmail(_) => "email",
+            #[cfg(feature="vk-native-provider-config")]
+            Self::Vk(_)=>"vk",
             #[cfg(feature = "matrix-native-provider-config")]
             Self::Matrix(_) => "matrix",
         }
@@ -108,6 +116,8 @@ impl ConnectedPollWorker {
             let effect = match slot {
                 SelectedSlot::Max(slot) => run_selected_max_slot(store, owner, slot, writer),
                 SelectedSlot::Gmail(slot) => run_selected_gmail_slot(store, owner, slot, writer),
+                #[cfg(feature="vk-native-provider-config")]
+                SelectedSlot::Vk(slot)=>run_selected_vk_slot(store,owner,slot,writer),
                 #[cfg(feature = "matrix-native-provider-config")]
                 SelectedSlot::Matrix(slot) => run_selected_matrix_slot(store, owner, slot, writer),
             };
@@ -193,7 +203,8 @@ impl ConnectedPollWorker {
                 if !selected.can_read()
                     || !(matches!(selected.provider(), "max" | "email")
                         || (cfg!(feature = "matrix-native-provider-config")
-                            && selected.provider() == "matrix"))
+                            && selected.provider() == "matrix")
+                        || (cfg!(feature="vk-native-provider-config")&&selected.provider()=="vk"))
                 {
                     receipt.skipped += 1;
                     continue;
@@ -238,6 +249,8 @@ impl ConnectedPollWorker {
                             .map_err(|_| "global selected account changed")?
                             .ok_or("global Gmail slot unavailable")?,
                     ),
+                    #[cfg(feature="vk-native-provider-config")]
+                    "vk"=>SelectedSlot::Vk(one.vk_slot(0).map_err(|_|"global selected account changed")?.ok_or("global VK slot unavailable")?),
                     #[cfg(feature = "matrix-native-provider-config")]
                     "matrix" => SelectedSlot::Matrix(
                         one.matrix_slot(0)

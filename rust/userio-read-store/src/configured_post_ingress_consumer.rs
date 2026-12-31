@@ -90,7 +90,7 @@ pub(crate) fn consume_selected_listener_queue(store:&ReadStore,owner:&VerifiedCo
     let (account,provider)=owner.selected_poll_account().ok_or(ListenerQueueError::Scope)?;
     // Selected account proof is derived from the actual global worker slot,
     // not caller-supplied owner or source. No send capability is minted.
-    let source=match provider {"max"=>"max","email"|"matrix"=>account,_=>return Err(ListenerQueueError::Scope)};
+    let source=match provider {"max"=>"max","vk"=>"vk","email"|"matrix"=>account,_=>return Err(ListenerQueueError::Scope)};
     let selected=owner.current_identity(store).map_err(|_|ListenerQueueError::Scope)?;
     if owner.observe_current_writer_identity(writer).map_err(|_|ListenerQueueError::Scope)?!=*selected{return Err(ListenerQueueError::Scope);}
     if !table(writer,"post_ingress_listener_queue")? {return Ok(ListenerQueueOutcome::default());}
