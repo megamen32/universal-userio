@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import hashlib
 
+from .connection_visibility import require_visible, scoped_ignored_chats
+
 READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events', 'forum_topics.list'}
 
 
@@ -74,7 +76,6 @@ def _scoped_conversation(store, principal, source, *, chat_id=None, message_id=N
         or source == 'matrix' and actual_source.startswith('matrix:'))
     if not source_matches:
         raise KeyError('chat_not_found')
-    from .connection_visibility import require_visible
     require_visible(principal, conversation['id'])
     access = grant_for(principal, conversation['account_ref'], str(conversation['id']))
     if access is None:
@@ -235,10 +236,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
     channels = UnifiedChannels(store, service, principal.user_id)
     channel = arguments.get('channel')
     if name == 'userio.channels.list':
-        ignored = arguments.get('ignored_chats', [])
-        if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
-            raise ValueError('invalid_ignored_chats')
-        ignored = frozenset(ignored).union(principal.hidden_chats)
+        ignored = scoped_ignored_chats(store, principal, arguments)
         limit = arguments.get('limit', 100)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit_must_be_1_to_100')
@@ -272,7 +270,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
                 continue
             rows = store.conversations(source=channel, account_ref=grant['account_ref'],
                                        limit=100, user_id=principal.user_id,
-                                       hidden_chats=principal.hidden_chats,
+                                       hidden_chats=tuple(ignored),
                                        conversation_ids=arguments.get('conversation_ids') if principal.hidden_chats else None)
             allowed = None if grant['chats'] is None else {c['conversation_id'] for c in grant['chats']}
             for row in rows:
@@ -292,10 +290,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
 
     if name == 'userio.channels.search':
         from .search_surface import search_tool_response
-        ignored = arguments.get('ignored_chats', [])
-        if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
-            raise ValueError('invalid_ignored_chats')
-        ignored = frozenset(ignored).union(principal.hidden_chats)
+        ignored = scoped_ignored_chats(store, principal, arguments)
         limit = arguments.get('limit', 100)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('limit_must_be_1_to_100')
@@ -349,10 +344,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         return result
 
     if name == 'userio.channels.read':
-        ignored = arguments.get('ignored_chats', [])
-        if not isinstance(ignored, list) or len(ignored) > 100 or any(not isinstance(x, str) for x in ignored):
-            raise ValueError('invalid_ignored_chats')
-        ignored = frozenset(ignored).union(principal.hidden_chats)
+        ignored = scoped_ignored_chats(store, principal, arguments)
         adapter = channels.adapter(channel)
         if channel == 'telegram':
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'),

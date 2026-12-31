@@ -2,8 +2,6 @@
 
 from dataclasses import replace
 
-from .scoped_permissions import dispatch_scoped, enforce
-
 CLOSED = "closed for this connection"
 SCOPE_DENIED = "connection_read_scope_only"
 TOOLS = frozenset({
@@ -15,12 +13,25 @@ TOOLS = frozenset({
 })
 
 
+def canonical_chat_ids(store, user_id, ids):
+    return frozenset(store.resolve_conversation_id(cid.strip(), user_id=user_id) for cid in ids)
+
+
+def scoped_ignored_chats(store, principal, args):
+    ids = args.get("ignored_chats", [])
+    if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(cid, str) for cid in ids):
+        raise ValueError("invalid_ignored_chats")
+    return canonical_chat_ids(store, principal.user_id, ids).union(principal.hidden_chats)
+
+
 def require_visible(principal, conversation_id):
     if conversation_id in principal.hidden_chats:
         raise PermissionError(CLOSED)
 
 
 def dispatch(store, service, principal, name, args):
+    from .scoped_permissions import dispatch_scoped, enforce
+
     # Reuse account grants; reject paths without an auditable chat binding.
     if name not in TOOLS or principal.meeting_recorder:
         return {"ok": False, "error": SCOPE_DENIED}
@@ -71,17 +82,24 @@ def dispatch(store, service, principal, name, args):
                 raise ValueError("limit_must_be_1_to_100")
             return {"ok": True, "messages": store.new_messages(
                 source=args.get("channel"), limit=limit, user_id=principal.user_id,
-                hidden_chats=principal.hidden_chats)}
+                hidden_chats=tuple(scoped_ignored_chats(store, principal, args)))}
         if name == "userio.channels.read":
             enforce(store, scoped, name, args)
+            ignored = scoped_ignored_chats(store, scoped, args)
             from .connector_contract import configured_read
             result = configured_read(store, service, scoped, args)
             if result is not None:
                 record = result.get("chat") or result.get("message") or {}
-                require_visible(scoped, record.get("conversation_id") or record.get("id"))
+                cid = record.get("conversation_id") or record.get("id")
+                require_visible(scoped, cid)
+                if cid in ignored:
+                    raise KeyError("chat_not_found")
                 from .mcp_surface import UserIOMcpSurface
                 return UserIOMcpSurface(store, service, scoped)._include_read_media(
                     {"ok": True, **result}, arguments=args, principal=scoped)
         return dispatch_scoped(store, service, scoped, name, args)
-    except (PermissionError, KeyError, ValueError, TypeError) as error:
+    except KeyError as error:
+        # Keep the requested denial text without distinguishing hidden from absent chats.
+        return {"ok": False, "error": CLOSED if error.args == ("chat_not_found",) else str(error).strip("'")}
+    except (PermissionError, ValueError, TypeError) as error:
         return {"ok": False, "error": str(error).strip("'")}

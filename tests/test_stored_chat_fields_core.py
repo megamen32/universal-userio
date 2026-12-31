@@ -186,6 +186,11 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
     tokens = PersonalTokens(store)
     limited = tokens.create(owner.user_id, "fixture-limited", scope="read_only")
     control = tokens.create(owner.user_id, "fixture-control", scope="read_only")
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO phone_conversation_aliases (user_id,old_id,canonical_id) VALUES (?,?,?)",
+            (owner.user_id, "old-a", "closed-a"),
+        )
     service = UserIOService(store, None, None)
     for surface in (UserIOMcpSurface(store, service), UserIOToolDispatcher(store, service)):
         tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-a", "closed-b"])
@@ -208,6 +213,9 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
             assert call("userio.channels.read", read) == {"ok": False, "error": "closed for this connection"}
             assert call("userio.channels.read", read, control)["chat"]["id"] == cid
             assert call("userio.channels.export", {"conversation_id": cid})["error"] == "closed for this connection"
+        assert call("userio.channels.read", {"channel": "telegram", "chat_id": "missing"}) == {
+            "ok": False, "error": "closed for this connection",
+        }
         assert call("userio.channels.read", {"channel": "telegram", "chat_id": "visible"})["chat"]["id"] == "visible"
         assert {event["message"]["text"] for event in call(
             "userio.messenger.events", {"account_ref": account, "after": 0}
@@ -217,6 +225,11 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
         assert [m["conversation_id"] for m in call("userio.inbox.list_new", {"limit": 1})["messages"]] == ["visible"]
         tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-b"])
         assert call("userio.channels.read", {"channel": "telegram", "chat_id": "closed-a"})["chat"]["id"] == "closed-a"
+        args = {"channel": "telegram", "limit": 1, "ignored_chats": ["old-a"]}
+        assert [x["id"] for x in call("userio.channels.list", args)["chats"]] == ["visible"]
+        assert [m["conversation_id"] for m in call("userio.inbox.list_new", args)["messages"]] == ["visible"]
+        search = {"conversation_id": "closed-a", "ignored_chats": ["old-a"]}
+        assert call("userio.channels.search", search)["results"] == []
 
 
 @pytest.mark.parametrize("channel", ["telegram", "max"])
