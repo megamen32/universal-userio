@@ -73,6 +73,8 @@ mod inbox_content_normalization;
 mod inbox_envelope;
 mod telegram_direct_frame;
 mod telegram_native_event;
+mod telegram_event_date;
+mod telegram_event_message_metadata;
 mod telegram_replay_version;
 mod telegram_replay_readback;
 mod telegram_replay_prior;

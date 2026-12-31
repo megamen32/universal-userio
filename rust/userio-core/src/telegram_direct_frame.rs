@@ -54,6 +54,28 @@ fn positive_ascii_id(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Shared exact claimed-account lexical self-consistency used by direct
+/// incoming and native event paths. Never a registered account match.
+pub(crate) fn lexical_suffix_start(
+    m: &crate::inbox_envelope_metadata::Metadata,
+    account: &str,
+    expected_direction: Direction,
+) -> Option<usize> {
+    if m.source != "telegram" || m.direction != expected_direction || !ascii_peer(&m.peer_id) {
+        return None;
+    }
+    let prefix = format!("{account}|{}:", m.peer_id);
+    if !m
+        .message_id
+        .strip_prefix(prefix.as_str())
+        .is_some_and(positive_ascii_id)
+    {
+        return None;
+    }
+    // Exact UTF-8 lexical prefix, equivalent to Python's account character slice.
+    Some(account.len() + 1)
+}
+
 /// Mirrors exact direct-message frame and lexical source restrictions,
 /// checking self-consistency against the *claimed* account only. The caller
 /// still needs the actual registered account match, read capability, owner,
@@ -81,25 +103,13 @@ pub(crate) fn decode(payload: &Value, arrival: f64) -> Result<Frame<'_>, FrameEr
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or(FrameError::ScopeShapeDenied)?;
-    let m = &message.metadata;
-    if m.source != "telegram" || m.direction != Direction::Incoming || !ascii_peer(&m.peer_id) {
-        return Err(FrameError::ScopeShapeDenied);
-    }
-    let prefix = format!("{account}|{}:", m.peer_id);
-    if !m
-        .message_id
-        .strip_prefix(prefix.as_str())
-        .is_some_and(positive_ascii_id)
-    {
-        return Err(FrameError::ScopeShapeDenied);
-    }
-    // Boundary follows exact UTF-8 bytes of the proven lexical prefix; this
-    // preserves Python's account character slice even for non-ASCII names.
+    let legacy_suffix_start = lexical_suffix_start(&message.metadata, account, Direction::Incoming)
+        .ok_or(FrameError::ScopeShapeDenied)?;
     Ok(Frame::Direct(UntrustedMessageFrame {
         claimed_account: account,
         claimed_route: &object["route_id"],
         message,
-        legacy_suffix_start: account.len() + 1,
+        legacy_suffix_start,
     }))
 }
 
