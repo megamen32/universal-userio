@@ -20,6 +20,8 @@ mod workspace_batches_base_schema;
 mod workspace_claims_base_schema;
 #[path = "auto_reply_schema.rs"]
 mod auto_reply_schema;
+#[path = "auto_reply_rule_mutation.rs"]
+mod auto_reply_rule_mutation;
 // Private proven negative-only workspace migration subset; no marker or grant.
 #[allow(dead_code)]
 mod workspace_policy_negative_migration;

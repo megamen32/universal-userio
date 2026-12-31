@@ -13,7 +13,7 @@ fn normalized(sql:&str)->String{
     sql.replace("IF NOT EXISTS main.","").replace("IF NOT EXISTS ","")
         .chars().filter(|ch|!ch.is_ascii_whitespace()).collect::<String>().to_ascii_lowercase()
 }
-fn validate(db:&Connection)->Result<(),AutoReplySchemaError>{
+pub(crate) fn validate_auto_reply_schema(db:&Connection)->Result<(),AutoReplySchemaError>{
     let objects=[("table","auto_reply_rules","auto_reply_rules"),("index","idx_auto_reply_rule_order","auto_reply_rules"),("table","auto_reply_deliveries","auto_reply_deliveries")];
     let expected:Vec<_>=AUTO_REPLY_SCHEMA.split(';').map(str::trim).filter(|s|!s.is_empty()).collect();
     if expected.len()!=objects.len(){return Err(AutoReplySchemaError::Incompatible);}
@@ -29,14 +29,14 @@ fn validate(db:&Connection)->Result<(),AutoReplySchemaError>{
 pub(crate) fn stage_auto_reply_schema(tx:&Transaction<'_>)->Result<(),AutoReplySchemaError>{
     if tx.is_autocommit(){return Err(AutoReplySchemaError::Incompatible);}
     tx.execute_batch(AUTO_REPLY_SCHEMA)?;
-    validate(tx)
+    validate_auto_reply_schema(tx)
 }
 /// Actual existing personal login GET route. Legacy rules list does not
 /// require the user's resource read capability; caller has verified the
 /// personal direct principal, and no configured service may call this.
 pub(crate) fn auto_reply_rules_in_snapshot(snapshot:&Transaction<'_>,owner:&AdmittedOwner<'_>)->Result<Value,AutoReplySchemaError>{
     if snapshot.is_autocommit(){return Err(AutoReplySchemaError::Incompatible);}
-    validate(snapshot)?;
+    validate_auto_reply_schema(snapshot)?;
     let mut statement=snapshot.prepare(include_str!("auto_reply_rules_read.sql"))?;
     let rules=statement.query_map([owner.user_id()],|r|Ok(json!({
         "id":r.get::<_,String>(0)?,"conversation_id":r.get::<_,String>(1)?,
