@@ -24,11 +24,12 @@ def _gate(route):
     fn = next(n for n in ast.walk(source) if isinstance(n, ast.FunctionDef) and n.name == "do_GET")
     # Keep the existing precondition order; reject source drift rather than
     # select a different authority path or silently skip a newly inserted gate.
-    prefix = fn.body[:6]
-    assert [type(n).__name__ for n in prefix] == ["If", "Assign", "Assign", "Assign", "If", "If"]
+    prefix = fn.body[:7]
+    assert [type(n).__name__ for n in prefix] == ["If", "Assign", "Assign", "Assign", "If", "If", "If"]
     assert ast.unparse(prefix[0].test).startswith("authenticate(inbound_connectors,")
-    assert "meeting_recorder_http_allowed" in ast.unparse(prefix[4].test)
-    assert "messenger_accounts" in ast.unparse(prefix[5].test)
+    assert "restricted.hidden_chats" in ast.unparse(prefix[4].test)
+    assert "meeting_recorder_http_allowed" in ast.unparse(prefix[5].test)
+    assert "messenger_accounts" in ast.unparse(prefix[6].test)
     general_start = next(i for i, n in enumerate(fn.body) if ast.unparse(n) == "principal = self._principal(allow_proxy=True)")
     general = fn.body[general_start:general_start+5]
     assert ast.unparse(general[1].test) == "principal is None"
@@ -58,7 +59,7 @@ def test_verified_read_admission_reference():
         reply = []
         principal = SimpleNamespace(user_id="fixture-owner", meeting_recorder=case["meeting"],
                                     messenger_accounts=[] if case["messenger"] else None,
-                                    read_only=case["read_only"]) if case["principal"] else None
+                                    read_only=case["read_only"], hidden_chats=()) if case["principal"] else None
         request = SimpleNamespace(command="GET", path=ROUTES[case["route"]],
                                   headers={}, _principal=lambda **_: principal,
                                   _reply=lambda status, body: reply.append((status, body)))

@@ -509,8 +509,8 @@ class SQLiteUserIOStore:
             ("oauth_client_id", "TEXT"),
             ("scope", "TEXT"),
             ("account_refs", "TEXT"),
-            ("hidden_chats", "TEXT"),
             ("mandate_id", "TEXT"),
+            ("hidden_chats", "TEXT"),
         ):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE api_tokens ADD COLUMN {name} {definition}")
