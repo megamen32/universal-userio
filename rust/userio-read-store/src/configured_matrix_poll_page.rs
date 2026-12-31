@@ -1,7 +1,8 @@
 //! Receipt-owned registered Matrix polling composition. This consumes one
 //! captured sync page, the exact stored prior cursor and protected endpoint.
 //! Existing core ordinary/gap projection is reused in original room order.
-//! No partial output, sink, cursor commit, route, ACK, or public content getter.
+//! No partial output or external content getter; the private complete-page
+//! consumer must commit and prove all selected effects before progress.
 use super::matrix_transport::{
     self, ExistingMatrixReadConfig, MatrixGapHttpClient, MatrixSyncTimeline,
 };
@@ -127,8 +128,11 @@ fn project_room_sequence(
         let remaining_limit = limit
             .checked_sub(consumed)
             .ok_or(PrivateMatrixPollError::InvalidProjection)?;
-        let result = if room.limited {
-            if prior.is_empty() || room.prev_batch.as_deref().is_none_or(str::is_empty) {
+        // The connected legacy worker passes cursor or "". A limited
+        // initial snapshot imports the recent ordinary timeline only; a
+        // known subsequent cursor must bridge the exact provider gap.
+        let result = if room.limited && !prior.is_empty() {
+            if room.prev_batch.as_deref().is_none_or(str::is_empty) {
                 return Err(PrivateMatrixPollError::MissingHistoryToken);
             }
             gap(room, remaining_limit, &mut shared_calls)?
@@ -232,11 +236,9 @@ impl CapturedMatrixSync<'_, '_, '_, '_, '_, '_> {
         Ok(value)
     }
 }
-struct MissingVerifiedIngressReceipt;
 pub(crate) struct ProjectedMatrixPollPage<'read, 'a, 'endpoint, 'r, 'owner, 'store> {
     captured: CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>,
     projection: Projection,
-    ingress_receipt: MissingVerifiedIngressReceipt,
 }
 impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
     CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>
@@ -272,7 +274,6 @@ impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
         Ok(ProjectedMatrixPollPage {
             captured: self,
             projection,
-            ingress_receipt: MissingVerifiedIngressReceipt,
         })
     }
 }
@@ -337,6 +338,14 @@ mod tests {
             prev_batch: None,
             events: vec![event("$new")],
         }];
+        let initial =
+            project_room_sequence(&missing, "@own:fixture.invalid", true, "", 5, |_, _, _| {
+                panic!("initial limited snapshot must not request gap")
+            })
+            .unwrap();
+        assert_eq!(initial.consumed, 1);
+        assert_eq!(initial.gap_calls, 0);
+        assert_eq!(initial.rows[0]["event_id"], "$new");
         assert!(matches!(
             project_room_sequence(
                 &missing,

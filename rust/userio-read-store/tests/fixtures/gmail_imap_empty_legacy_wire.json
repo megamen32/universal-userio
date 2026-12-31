@@ -1,0 +1,83 @@
+{
+  "initial": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 0 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0005 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [],
+    "candidate": "42:0"
+  },
+  "reset": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 0 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0005 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [],
+    "candidate": "42:0"
+  },
+  "existing": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 0 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0005 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [],
+    "candidate": "42:0"
+  }
+}

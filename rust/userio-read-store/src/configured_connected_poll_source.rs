@@ -157,6 +157,11 @@ fn observe_rows(
         {
             return Err(Incompatible);
         }
+        // A global worker receipt is bound to one exact persisted slot.
+        // The ordinary configured HTTP observer still sees its full owner-local snapshot.
+        if owner.selected_poll_account().is_some_and(|(selected, category)| selected != account_id || category != provider) {
+            continue;
+        }
         // Keep read-disabled and unsupported roles in their actual legacy
         // position; another category must not consume their scheduling slot.
         result.push(ConnectedPollRow {
@@ -270,6 +275,16 @@ impl<'a, 'owner, 'store> SelectedConnectedPollBatch<'a, 'owner, 'store> {
             }),
         )
     }
+    pub(crate) fn vk_slot(&self,index:usize)->Result<Option<SelectedVkSlot<'a,'owner,'store>>,ConnectedOwnerPollError>{
+        self.source.recheck()?;
+        let row=self.batch.selected.get(index).copied().ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
+        Ok((row.category==ProviderCategory::Vk && row.can_read).then_some(SelectedVkSlot{source:self.source,row}))
+    }
+    pub(crate) fn yandex_slot(&self,index:usize)->Result<Option<SelectedYandexSlot<'a,'owner,'store>>,ConnectedOwnerPollError>{
+        self.source.recheck()?;
+        let row=self.batch.selected.get(index).copied().ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
+        Ok((row.category==ProviderCategory::Yandex && row.can_read).then_some(SelectedYandexSlot{source:self.source,row}))
+    }
     pub(crate) fn email_slot(
         &self,
         index: usize,
@@ -312,6 +327,8 @@ impl SelectedMatrixSlot<'_, '_, '_> {
     pub(super) fn matches_account(&self, account_id: &str) -> bool {
         self.row.account_id == account_id
     }
+    pub(super) fn account_id(&self) -> &str { &self.row.account_id }
+
 }
 
 /// The same retained MAX slot, not an arbitrary account ID or grant.
@@ -333,6 +350,33 @@ impl SelectedMaxSlot<'_, '_, '_> {
     pub(super) fn account_id(&self) -> &str {
         &self.row.account_id
     }
+}
+
+/// Exact retained VK account slot; the provider source must check the
+/// actual same-store account and protected personal credential.
+pub(crate) struct SelectedVkSlot<'a,'owner,'store>{
+    source:&'a ConfiguredConnectedPollSource<'owner,'store>,
+    row:&'a ConnectedPollRow,
+}
+impl SelectedVkSlot<'_,'_,'_>{
+    pub(super) fn recheck_scope(&self,store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>)->Result<(),ConnectedOwnerPollError>{
+        if !std::ptr::eq(self.source.store,store)||!std::ptr::eq(self.source.owner,owner){return Err(ConnectedOwnerPollError::ScopeMismatch);}
+        self.source.recheck()
+    }
+    pub(super) fn account_id(&self)->&str{&self.row.account_id}
+}
+
+/// Exact retained Yandex account, not arbitrary supplied identity.
+pub(crate) struct SelectedYandexSlot<'a,'owner,'store>{
+    source:&'a ConfiguredConnectedPollSource<'owner,'store>,
+    row:&'a ConnectedPollRow,
+}
+impl SelectedYandexSlot<'_,'_,'_>{
+    pub(super) fn recheck_scope(&self,store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>)->Result<(),ConnectedOwnerPollError>{
+        if !std::ptr::eq(self.source.store,store)||!std::ptr::eq(self.source.owner,owner){return Err(ConnectedOwnerPollError::ScopeMismatch);}
+        self.source.recheck()
+    }
+    pub(super) fn account_id(&self)->&str{&self.row.account_id}
 }
 
 /// The same retained email slot, not an arbitrary account ID or grant.

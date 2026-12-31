@@ -269,9 +269,170 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_recognized_segments_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_recognized_segments")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_transcription_cursor_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_transcription_cursor")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_digital_silence_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_digital_silence")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_transcription_complete_for(evaluate):
+    """Fixed worker terminal transcription reconciliation."""
+    selected = _native_companion_for(evaluate, "voice_transcription_complete")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_transcription_claim_for(evaluate):
+    """Fixed durable transcription submission decision companions."""
+    reserve = _native_companion_for(evaluate, "voice_transcription_reserve")
+    fail = _native_companion_for(evaluate, "voice_transcription_fail")
+    return (reserve[1], fail[1]) if reserve is not None and fail is not None else None
+
+
+def native_voice_recording_close_for(evaluate):
+    """Fixed per-call recorder finalization and transcription custody."""
+    selected = _native_companion_for(evaluate, "voice_recording_close")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_turn_playback_gate_for(evaluate):
+    """Fixed per-call pending and confirmed-stop state factory."""
+    selected = _native_companion_for(evaluate, "voice_turn_playback_gate")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_session_policy_for(evaluate):
     """Fixed policy after original consumed prepared session receipt."""
     selected = _native_companion_for(evaluate, "voice_session_policy")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_secretary_call_readback_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_secretary_call_readback")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_engine_plan_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_engine_plan")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_worker_boot_route_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_worker_boot_route")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_question_utterance_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_utterance")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_question_admission_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_admission")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_question_readback_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_readback")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_question_receipt_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_receipt")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_question_custody_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_question_custody")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_terminal_plan_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_terminal_plan")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_event_subscribers_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_event_subscribers")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_vad_detector_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_vad_detector")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_recognition_quality_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_recognition_quality")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_hangup_request_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_hangup_request")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_reasoning_mode_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_reasoning_mode")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_recognition_batch_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_recognition_batch")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_turn_stream_state_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_turn_stream_state")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_speech_chunk_budget_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_speech_chunk_budget")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_phrase_cut_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_phrase_cut")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_sdk_prompt_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_prompt")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_sdk_turn_lifecycle_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_turn_lifecycle")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_command_queue_for(evaluate):
+    append = _native_companion_for(evaluate, "voice_command_queue_append")
+    complete = _native_companion_for(evaluate, "voice_command_queue_complete")
+    return (append[1],complete[1]) if append is not None and complete is not None else None
+
+
+def native_telegram_connector_rpc_for(evaluate):
+    selected = _native_companion_for(evaluate, "telegram_connector_rpc")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_matrix_crypto_response_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_matrix_crypto_response")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_transport_frame_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_transport_frame")
     return selected[1] if selected is not None else None
 
 
@@ -301,6 +462,22 @@ def native_archive_track_writer_for(evaluate):
 
 def native_sms_text_sender_for(evaluate):
     selected = _native_companion_for(evaluate, "sms_text_send")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_sdk_history_reader_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_history_read")
+    return selected[1] if selected is not None else None
+
+
+def native_voice_sdk_history_writer_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_sdk_history_write")
+    return selected[1] if selected is not None else None
+
+
+def native_archive_artifact_writer_for(evaluate):
+    """Fixed local same-open transcription artifact effect under archive quota."""
+    selected = _native_companion_for(evaluate, "archive_artifact_write")
     return selected[1] if selected is not None else None
 
 

@@ -1,17 +1,12 @@
-//! Complete an already-verified configured metadata request, rechecking the
-//! original bound authority before dispatching its exact target.
-use super::super::{NativeReadReply, NativeReadRuntimeHandle, OwnerGetReply, VerifiedRawReadFact};
+//! Complete the already-verified configured metadata request, rechecking
+//! the original same-runtime, same-owner bound authority before dispatch.
+use super::super::{NativeReadReply, NativeReadRuntimeHandle};
 use super::{
-    configured_receipt, current_capabilities, forbidden, unavailable, BoundConfiguredMetadata,
-    ConfiguredMetadataResult, ConfiguredMetadataTarget, ConfiguredSourceCursorReceipt,
-    ConfiguredWebhookMetadataReceipt,
+    claim_log_rest_reply, configured_receipt, current_capabilities, forbidden, unavailable,
+    BoundConfiguredMetadata, ConfiguredMetadataResult, ConfiguredMetadataTarget,
+    ConfiguredSourceCursorReceipt, ConfiguredWebhookMetadataReceipt,
 };
-use crate::{
-    owner_read_router::decoded_conversation_id,
-    private_read_target::decode_path,
-    verified_read_admission::{VerifiedCapabilityMask, VerifiedOwnerTarget, VerifiedReadDecision},
-    AdmittedOwner,
-};
+use crate::{private_read_target::decode_path, AdmittedOwner};
 use serde_json::json;
 
 impl NativeReadRuntimeHandle {
@@ -49,6 +44,15 @@ impl NativeReadRuntimeHandle {
         // Self-display reports this exact verified identity but cannot
         // manage connections, irrespective of the observed read setting.
         // It never constructs an admitted resource-owner capability.
+        if bound.target == ConfiguredMetadataTarget::AutoReplyRules {
+            // Existing personal-login-only settings surface; a configured
+            // service identity receives the legacy refusal even if read is on.
+            return Ok(NativeReadReply {
+                status: 403,
+                body: json!({"error":"personal_login_required"}),
+            }
+            .into());
+        }
         if bound.target == ConfiguredMetadataTarget::ConnectionPrincipal {
             return Ok(NativeReadReply {
                 status: 200,
@@ -229,9 +233,6 @@ impl NativeReadRuntimeHandle {
                     legacy_http_inbox_channel, parse_claim_event_path, parse_preflight_event_path,
                 },
                 workspace_chat_policy::ReadCapabilityFact,
-                workspace_chat_policy_reader::claim_log::ClaimLogReadError,
-                workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
-                ReadStore,
             };
             // Legacy rejects disabled read before parsing the event. Query
             // pairs do not select an owner; the verified configured owner
@@ -309,85 +310,17 @@ impl NativeReadRuntimeHandle {
                 snapshot.commit().map_err(|_| unavailable())?;
                 return Ok(NativeReadReply { status: 200, body }.into());
             }
-            validate_workspace_claims_read_snapshot(&snapshot).map_err(|_| unavailable())?;
-            let reply = match ReadStore::workspace_claim_log_read_in_snapshot(
-                &owner,
-                event_seq,
-                ReadCapabilityFact::Enabled,
-                &snapshot,
-            ) {
-                // The shared MCP projection adds its success marker. The
-                // legacy HTTP response contains claim and log only.
-                Ok(body) => NativeReadReply {
-                    status: 200,
-                    body: json!({"claim":body["claim"],"log":body["log"]}),
-                },
-                Err(ClaimLogReadError::ClaimNotFound) => NativeReadReply {
-                    status: 404,
-                    body: json!({"error":"'workspace claim not found'"}),
-                },
-                Err(_) => return Err(unavailable()),
-            };
+            let reply = claim_log_rest_reply(&owner, event_seq, &snapshot)?;
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
-        // The resource decision carries the exact immutable decoded selection
-        // from the original authenticated raw target. The concrete dispatcher
-        // independently decodes that target and compares the same pairs
-        // before requiring read capability and querying this owner.
-        let query = bound.parsed.query_pairs();
-        // Legacy checks read before selecting or decoding a conversation.
-        // Bind exactly the same once-decoded ID and ordered query to the
-        // retained request; the existing router rechecks both selections.
-        let decoded_conversation =
-            if bound.target == ConfiguredMetadataTarget::AnalysisPolicy && capabilities.read {
-                decoded_conversation_id(bound.parsed.path, "/analysis-policy")
-            } else {
-                None
-            };
-        let target = if bound.target == ConfiguredMetadataTarget::AnalysisPolicy {
-            VerifiedOwnerTarget::AnalysisPolicy {
-                raw_path: bound.parsed.path,
-                decoded_conversation: decoded_conversation.as_deref(),
-                query: &query,
-            }
-        } else if bound.target == ConfiguredMetadataTarget::WorkspaceEvents {
-            // The existing owner-wide event handler independently compares
-            // this immutable raw target and query before its bounded read.
-            VerifiedOwnerTarget::WorkspaceEvents {
-                raw_target: bound.raw_target,
-                query: &query,
-            }
-        } else {
-            bound
-                .target
-                .verified_owner_target(&query)
-                .ok_or_else(forbidden)?
-        };
-        let fact = VerifiedRawReadFact::from_existing_authority(
-            "GET",
+        self.finish_generic_owner_metadata(
+            &owner,
+            &capabilities,
             bound.raw_target,
-            VerifiedReadDecision::DirectOwner {
-                owner: &owner,
-                capabilities: VerifiedCapabilityMask {
-                    read: capabilities.read,
-                    send: capabilities.send,
-                    download: capabilities.download,
-                },
-                target,
-            },
-        );
-        if wire_context {
-            return self
-                .service
-                .serve_context_wire("GET", bound.raw_target, fact)
-                .map(ConfiguredMetadataResult::ContextWire)
-                .map_err(|reply| match reply {
-                    OwnerGetReply::Handled { status, body } => NativeReadReply { status, body },
-                    OwnerGetReply::Unhandled => unavailable(),
-                });
-        }
-        let reply = self.serve_verified(Some(self.bind_verified_request(fact)));
-        Ok(reply.into())
+            &bound.parsed,
+            bound.target,
+            wire_context,
+        )
     }
 }

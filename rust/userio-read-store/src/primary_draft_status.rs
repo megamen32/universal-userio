@@ -12,7 +12,7 @@ use crate::{
     private_stored_token::VerifiedStoredToken,
     AdmittedOwner, ReadStore,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 pub(crate) struct DraftStatusQuery<'a> {
@@ -60,8 +60,8 @@ pub(crate) fn parse_status_query(args: &Value) -> Result<DraftStatusQuery<'_>, P
     })
 }
 
-fn read_status_after_expiry(
-    tx: &Transaction<'_>,
+pub(crate) fn read_status_after_expiry(
+    tx: &Connection,
     owner: &AdmittedOwner<'_>,
     request: &DraftStatusQuery<'_>,
 ) -> Result<Value, PrepareTextError> {

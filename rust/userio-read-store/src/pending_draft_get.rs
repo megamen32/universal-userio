@@ -35,7 +35,7 @@ fn error(status: u16, reason: &str) -> OwnerGetReply {
 // limit and catches int() ValueError (default100). The integer clamp is
 // independent of magnitude: saturate at 201 rather than allocate a bigint.
 // Reuse the existing Unicode decimal table and CPython digit-bound contract.
-fn selected_limit(query: &[(&str, &str)]) -> i64 {
+pub(super) fn selected_limit(query: &[(&str, &str)]) -> i64 {
     let Some(raw) = query
         .iter()
         .find_map(|(k, v)| (*k == "limit" && !v.is_empty()).then_some(*v))

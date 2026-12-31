@@ -120,6 +120,16 @@ fn exact_selected_empty_array_or_legacy_absence_is_only_negative_witness() {
 }
 
 #[test]
+fn exact_selected_nonempty_inbound_identity_is_not_an_empty_witness() {
+    let raw = r#"[{"user_id":"fictional-owner","account_ref":"telegram:fixture","token_file":"/fixture/inbound"}]"#;
+    let config = with_selected_inbound(Some(raw)).unwrap();
+    assert!(config.matches_selected_inbound_config(Some(raw)));
+    assert!(!config.matches_selected_inbound_config(Some("[]")));
+    assert!(!config.matches_selected_inbound_config(None));
+    assert!(config.empty_inbound_registration_witness().is_none());
+}
+
+#[test]
 fn nonempty_or_malformed_inbound_configuration_cannot_prove_no_match() {
     for raw in [
         "[null]",

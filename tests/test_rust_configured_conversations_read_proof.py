@@ -6,11 +6,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_configured_conversation_raw_route_retains_exact_query_and_read_proof():
     source=(ROOT/"rust/userio-read-store/src/read_configured_metadata.rs").read_text()
     completion=(ROOT/"rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
+    dispatch=(ROOT/"rust/userio-read-store/src/read_configured_metadata_owner_dispatch.rs").read_text()
     assert '"/v1/conversations" => Some(Self::Conversations)' in source
     assert "ConfiguredMetadataTarget::Conversations" in source
     assert "VerifiedOwnerTarget::Conversations { query }" in source
-    assert "bound.parsed.query_pairs()" in completion
-    assert "VerifiedRawReadFact::from_existing_authority(" in completion
+    assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
+    assert "parsed.query_pairs()" in dispatch
+    assert "VerifiedRawReadFact::from_existing_authority(" in dispatch
     downstream=(ROOT/"rust/userio-read-store/src/concrete_owner_read_service.rs").read_text()
     assert "ScopedConversationListEffects" in downstream
     admission=(ROOT/"rust/userio-read-store/src/verified_read_admission.rs").read_text()

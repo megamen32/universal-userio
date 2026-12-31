@@ -251,3 +251,279 @@ fn verified_python_fingerprint_vectors_match_same_scope_and_snapshot() {
         }
     }
 }
+
+#[test]
+fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
+    use rusqlite::{params, Connection, OpenFlags};
+    use serde_json::json;
+    let path = std::env::temp_dir().join(format!(
+        "userio-primary-ordinary-get-{}.sqlite",
+        std::process::id()
+    ));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let fixture = super::super::tests::fixture_on(
+        Connection::open(&path).unwrap(),
+        include_str!("../tests/fixtures/ordinary_history_completion.sql"),
+    );
+    let mut writer = fixture.connection;
+    writer.execute_batch("PRAGMA query_only=OFF;
+       ALTER TABLE messages ADD COLUMN provider_reply_to TEXT;
+       CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+       INSERT INTO users VALUES('owner-a','fixture','owner'),('owner-b','foreign','user');
+       CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+       INSERT INTO user_preferences VALUES('owner-a','capability:send','0',1),('owner-a','capability:read','1',1);
+       CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+       CREATE TABLE workspace_triage(user_id TEXT,event_seq INTEGER,draft_ids_json TEXT,selected_draft_id TEXT,send_state TEXT,PRIMARY KEY(user_id,event_seq));
+       CREATE TABLE draft_reply_origins(user_id TEXT,draft_id TEXT,PRIMARY KEY(user_id,draft_id));
+       INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,outbox_receipt) VALUES('owner-a','stale-primary','sms-detail','expired','proposed',1,NULL),('owner-b','foreign-stale-primary','sms-detail','foreign','proposed',1,NULL);").unwrap();
+    for (id, bearer, owner, scope) in [
+        ("full", "synthetic-full", "owner-a", "full_access"),
+        ("ro", "synthetic-ro", "owner-a", "read_only"),
+        ("foreign", "synthetic-foreign", "owner-b", "full_access"),
+    ] {
+        writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,4000000)",params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+    }
+    writer.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind,identity_id,response_mode) VALUES
+     ('owner-a','phone-detail','phone-detail','phone-route','phone','fixture phone',10,'phone:fixture','peer-phone','direct',NULL,'approve'),
+     ('owner-a','empty-phone','empty-phone','phone-route','phone','empty phone',10,'phone:fixture','peer-empty','direct',NULL,'approve'),
+     ('owner-b','phone-detail','phone-detail','phone-route','phone','foreign phone',10,'phone:foreign','peer-phone','direct',NULL,'approve');
+     INSERT INTO phone_conversation_aliases VALUES('owner-a','phone-alias','phone-detail');
+     INSERT INTO contact_names(user_id,source,sender,name,is_explicit,updated_at) VALUES('owner-a','phone','chat:phone:fixture:peer-phone','Fixture phone display',1,10);
+     ").unwrap();
+    // Insert in reverse order so a rowid tie-break would select the wrong
+    // earliest records. The legacy phone history uses message_id instead.
+    for i in (0..202).rev() {
+        writer.execute("INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at,seen_at,edited_at,provider_read,outbox_receipt,deleted_at) VALUES('owner-a','phone',?1,'phone-detail','fixture phone','fictional call','system',10,NULL,NULL,NULL,'',NULL)",[format!("m{i:03}")]).unwrap();
+    }
+    writer.execute_batch("INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at,seen_at,edited_at,provider_read,outbox_receipt,deleted_at) VALUES
+        ('owner-b','phone','m999','phone-detail','foreign phone','foreign','system',10,NULL,NULL,NULL,'',NULL),
+        ('owner-a','phone','deleted-new','phone-detail','fixture phone','deleted','system',20,NULL,NULL,NULL,'',19);").unwrap();
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    let read = ReadStore { connection: db };
+    let outer = crate::private_stored_token::match_stored_bearer(
+        &read.connection,
+        "synthetic-full",
+        3000000.,
+    )
+    .unwrap()
+    .unwrap();
+    let inner = crate::private_stored_token::match_stored_bearer(
+        &read.connection,
+        "synthetic-full",
+        3000000.,
+    )
+    .unwrap()
+    .unwrap();
+    let ro = crate::private_stored_token::match_stored_bearer(
+        &read.connection,
+        "synthetic-ro",
+        3000000.,
+    )
+    .unwrap()
+    .unwrap();
+    let args = json!({"conversation_id":"sms-detail"});
+    assert!(apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-ro",
+        &ro,
+        &ro,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    assert!(apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-foreign",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    writer.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='owner-a' AND key='capability:read'").unwrap();
+    assert!(apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.
+    )
+    .is_err());
+    writer.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='owner-a' AND key='capability:read'").unwrap();
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM drafts WHERE id='stale-primary'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        apply_primary_stored_conversation_get(
+            &mut writer,
+            &read,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"sms-detail","ignored_chats":[" sms-detail "]}),
+            || 3000000.
+        )
+        .unwrap(),
+        json!({"ok":true,"conversation":null})
+    );
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM drafts WHERE id='stale-primary'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    let response = apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 3000000.,
+    )
+    .unwrap();
+    let chat = &response["conversation"];
+    assert_eq!(chat["id"], "sms-detail");
+    assert_eq!(chat["source"], "sms");
+    let cases: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/ordinary_history_completion.json"
+    ))
+    .unwrap();
+    let expected = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "sms-detail")
+        .unwrap();
+    let mut exact = chat.clone();
+    exact.as_object_mut().unwrap().remove("drafts");
+    assert_eq!(exact, expected["body"]);
+
+    assert!(chat["messages"].as_array().is_some_and(|v| !v.is_empty()));
+    assert!(chat["drafts"]
+        .as_array()
+        .is_some_and(|v| v.iter().all(|d| d["id"] != "stale-primary")));
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM drafts WHERE id='stale-primary'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        writer
+            .query_row(
+                "SELECT count(*) FROM drafts WHERE id='foreign-stale-primary'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    let phone = apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"conversation_id":"phone-alias"}),
+        || 3000001.,
+    )
+    .unwrap();
+    let chat = &phone["conversation"];
+    assert_eq!(chat["id"], "phone-detail");
+    assert_eq!(chat["display_name"], "Fixture phone display");
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 200);
+    assert_eq!(messages.first().unwrap()["message_id"], "m002");
+    assert_eq!(messages.last().unwrap()["message_id"], "m201");
+    assert!(messages.iter().all(|m| m["body"] == "fictional call"));
+    assert_eq!(
+        chat["phone_history"],
+        json!({"oldest_id":"m002","has_more":true})
+    );
+    let empty = apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"conversation_id":"empty-phone"}),
+        || 3000001.,
+    )
+    .unwrap();
+    assert_eq!(empty["conversation"]["messages"], json!([]));
+    assert_eq!(
+        empty["conversation"]["phone_history"],
+        json!({"oldest_id":"","has_more":false})
+    );
+    assert_eq!(
+        apply_primary_stored_conversation_get(
+            &mut writer,
+            &read,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"not-there"}),
+            || 3000001.
+        )
+        .unwrap(),
+        json!({"ok":true,"conversation":null})
+    );
+}
+
+#[test]
+fn actual_ordinary_http_shape_uses_only_completed_stored_effects() {
+    use rusqlite::{Connection,OpenFlags};
+    let path=std::env::temp_dir().join(format!("userio-direct-http-ordinary-{}.sqlite",std::process::id()));
+    std::fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let _cleanup=Cleanup(path.clone());
+    let fixture=super::super::tests::fixture_on(Connection::open(&path).unwrap(),include_str!("../tests/fixtures/ordinary_history_completion.sql"));
+    fixture.connection.execute_batch("PRAGMA query_only=OFF; CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key)); INSERT INTO user_preferences VALUES('owner-a','capability:read','1',1);").unwrap();
+    drop(fixture);
+    let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    let store=ReadStore{connection:db};
+    let owner=AdmittedOwner::from_admission("owner-a").unwrap();
+    let cases:Value=serde_json::from_str(include_str!("../tests/fixtures/ordinary_history_completion.json")).unwrap();
+    let expected=cases.as_array().unwrap().iter().find(|case|case["id"]=="max-group").unwrap()["body"].clone();
+    let mut actual=direct_http_ordinary_projection(&store,&owner,"max-group").unwrap().unwrap();
+    assert!(actual.as_object_mut().unwrap().remove("drafts").is_some());
+    assert_eq!(actual,expected);
+    assert!(direct_http_ordinary_projection(&store,&owner,"foreign-only").unwrap().is_none());
+    assert!(direct_http_ordinary_projection(&store,&owner,"tg%2Fdetail").is_err());
+    assert!(direct_http_ordinary_projection(&store,&owner,"matrix-audio").is_err());
+    assert!(direct_http_ordinary_projection(&store,&owner,"phone").is_err());
+}

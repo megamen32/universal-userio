@@ -193,3 +193,8 @@ pub(super) mod registry_entry;
 #[cfg(test)]
 #[path = "configured_telegram_account_read_tests.rs"]
 mod tests;
+
+#[cfg(unix)]
+pub(crate) use registry_entry::{
+    AuthenticatedPassiveTelegram, ConfiguredPassiveInboundRegistry, PassiveInboundError,
+};

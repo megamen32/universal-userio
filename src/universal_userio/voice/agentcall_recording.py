@@ -40,8 +40,11 @@ def archive_guard(root,extraBytes=0):
             for name in files:
                 p=Path(base)/name
                 if not p.is_symlink():total+=p.stat().st_size
-        if total+extraBytes>ARCHIVE_LIMIT:raise RecordingLimit('archive_capacity_exhausted')
-        yield
+        def reserve(growth):
+            if type(growth) is not int or growth<0:raise ValueError('invalid archive growth')
+            if total+growth>ARCHIVE_LIMIT:raise RecordingLimit('archive_capacity_exhausted')
+        reserve(extraBytes)
+        yield reserve
     finally:os.close(fd)
 
 

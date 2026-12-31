@@ -18,6 +18,10 @@ mod workspace_batches_base_schema;
 // Private fixed empty claim/log schema only; no claims or activation.
 #[allow(dead_code)]
 mod workspace_claims_base_schema;
+#[path = "auto_reply_schema.rs"]
+mod auto_reply_schema;
+#[path = "auto_reply_rule_mutation.rs"]
+mod auto_reply_rule_mutation;
 // Private proven negative-only workspace migration subset; no marker or grant.
 #[allow(dead_code)]
 mod workspace_policy_negative_migration;
@@ -100,6 +104,9 @@ mod workspace_triage_base_schema;
 #[allow(dead_code)]
 mod mcp_channels_list;
 mod mcp_channels_read_plain;
+mod mcp_literal_contact;
+mod mcp_account_onboarding;
+mod mcp_stored_messenger_history;
 // Private inbox page and exact association absence proof only.
 #[allow(dead_code)]
 mod mcp_inbox_list;
@@ -169,7 +176,7 @@ pub mod email_imap_read;
 #[cfg(feature = "gmail-native-imap")]
 #[allow(dead_code)]
 pub(crate) mod gmail_imap_wire;
-#[cfg(any(feature = "gmail-native-imap", feature = "gmail-native-smtp"))]
+#[cfg(any(feature = "gmail-native-imap", feature = "gmail-native-smtp",feature="yandex-native-provider-config"))]
 #[allow(dead_code)]
 mod gmail_tls_context;
 #[cfg(feature = "gmail-native-smtp")]
@@ -332,8 +339,10 @@ pub fn audited_writer_sqlite_compiled_check() -> bool {
 pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 #[cfg(all(unix, feature = "raw-http-transport"))]
 pub use read_process_startup::raw_configured_transport::{
-    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest,
+    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest, NativeWebSessionReply, NativePhoneAudioReply,
 };
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use read_process_startup::raw_configured_transport::{read_expiring_owner_get_credential,same_writer_expiring_owner_get_credential,read_delete_draft_credential,same_writer_delete_draft_credential,read_patch_draft_credential,same_writer_patch_draft_credential,read_prepare_credential,same_writer_prepare_credential,read_local_create_credential,same_writer_local_create_credential,read_personal_send_credential,same_writer_personal_send_credential,read_local_read_credential,same_writer_local_read_credential};
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;
@@ -377,6 +386,7 @@ mod search_coverage_projection;
 // Private search request parameters; unsupported match modes remain refused.
 #[allow(dead_code)]
 mod search_request_params;
+mod conversation_search_exact;
 // Private exact text-only search composition, no public route or fallback.
 #[allow(dead_code)]
 mod search_exact_composition;
@@ -465,6 +475,10 @@ mod phone_archive_receipt;
 mod phone_archive_receipt_decoder;
 #[allow(dead_code)]
 mod phone_archive_claim_decoder;
+#[cfg(unix)]
+mod phone_archive_read;
+#[cfg(unix)]
+pub use phone_archive_read::NativePhoneAudioStream;
 mod phone_history_response;
 mod phone_history_handler;
 mod phone_history_admission;
@@ -688,3 +702,5 @@ pub fn rehearse_restored_writer_stage(
         backup, expected_digest, stage_directory, evidence_directory,
     )
 }
+
+mod ai_settings_public;

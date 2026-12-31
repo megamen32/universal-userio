@@ -273,3 +273,4 @@ mod tests {
 
 #[path = "configured_sms_history_read.rs"]
 mod history_read;
+pub(crate) use history_read::run_selected_sms_history;

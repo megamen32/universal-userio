@@ -122,43 +122,26 @@ class SecretaryCallService:
         finally:
             connection.close()
 
-    def get(self, request_id):
+    def get(self, request_id, *, projection=None):
+        from universal_userio.voice.agentcall_secretary_readback import select_secretary_readback
+        projection = projection or select_secretary_readback()
         row, deliveries = self._record(request_id)
-        result = {'requestId': request_id, 'callId': None, 'recipientE164': self.config.recipient_e164,
-                  'state': 'NOT_FOUND', 'receipt': None, 'ownerUserId': self.config.owner_user_id, 'sourceRef': None}
-        if row is None:
-            return result
-        saved = json.loads(row['payload_json']).get('secretary_call')
-        if not isinstance(saved, dict) or saved.get('requestId') != request_id or saved.get('ownerUserId') != self.config.owner_user_id or saved.get('recipientE164') != self.config.recipient_e164:
-            raise ApiError(503, 'RECORD_BINDING_INVALID')
-        if len(deliveries) > 1 or any(delivery['channel'] != 'phone.call' for delivery in deliveries):
-            raise ApiError(503, 'DELIVERY_BINDING_INVALID')
-        delivery = deliveries[0] if deliveries else None
-        states = {'queued': 'QUEUED', 'claimed': 'DISPATCHING', 'sending': 'UNKNOWN', 'uncertain': 'UNKNOWN',
-                  'sent': 'INITIATED', 'failed': 'FAILED', 'cancelled': 'CANCELLED', 'superseded': 'CANCELLED'}
-        state = states.get(delivery['status'], 'UNKNOWN') if delivery else 'SUPPRESSED'
-        try:
-            provider = json.loads(delivery['result_json'] or '{}') if delivery else {}
-        except (ValueError, TypeError):
-            provider = {}
-        call_id = provider.get('call_id') or provider.get('callId') if isinstance(provider, dict) else None
-        call_id = call_id if isinstance(call_id, str) and 0 < len(call_id) <= 256 else None
-        # A sent row without the actual provider identity does not prove dialing.
-        if state == 'INITIATED' and call_id is None:
-            state = 'UNKNOWN'
-        result.update(callId=call_id, state=state, sourceRef=saved['sourceRef'], receipt={
-            'eventId': row['event_id'], 'incidentId': row['incident_id'],
-            'deliveryId': delivery['id'] if delivery else None,
-            'deliveryState': delivery['status'] if delivery else 'suppressed', 'callId': call_id})
-        return result
+        response = projection(request_id, self.config.owner_user_id,
+                              self.config.recipient_e164, row, deliveries)
+        if response.get('ok') is not True:
+            raise ApiError(503, response['error'])
+        return response['result']
 
     def originate(self, data):
         request = self._request(data)
+        # Bind the actual readback projection before any queue mutation.
+        from universal_userio.voice.agentcall_secretary_readback import select_secretary_readback
+        projection = select_secretary_readback()
         existing, _ = self._record(request['requestId'])
         if existing is not None:
             if json.loads(existing['payload_json']).get('secretary_call') != request:
                 raise ApiError(409, 'REQUEST_ID_CONFLICT')
-            return self.get(request['requestId'])
+            return self.get(request['requestId'], projection=projection)
         self._binding()
         key = self._key(request['requestId'])
         event = {'schema': 'notify.event.v1', 'project': self.config.project,
@@ -171,7 +154,7 @@ class SecretaryCallService:
             self.center.create_event(self.config.consumer_token, key, event)
         except IdempotencyConflict:
             raise ApiError(409, 'REQUEST_ID_CONFLICT')
-        return self.get(request['requestId'])
+        return self.get(request['requestId'], projection=projection)
 
 
 def make_handler(service):

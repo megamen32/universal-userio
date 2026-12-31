@@ -284,7 +284,7 @@ fn actual_dispatch_keeps_primary_head_and_body_or_old_bodyless_metadata() {
     let (mut stream, _) = listener.accept().unwrap();
     match receive_dispatch_raw(&mut stream).unwrap() {
         RawDispatch::Primary(pending) => assert_eq!(pending.read_body().unwrap().body(), body),
-        RawDispatch::Metadata(_) => panic!("exact primary POST was classified as metadata"),
+        _ => panic!("exact primary POST was not classified as primary"),
     }
     drop(stream);
     drop(client);
@@ -329,5 +329,230 @@ fn actual_dispatch_keeps_primary_head_and_body_or_old_bodyless_metadata() {
         client.write_all(body).unwrap();
         let (mut stream, _) = listener.accept().unwrap();
         assert!(receive_dispatch_raw(&mut stream).is_err());
+    }
+}
+
+#[test]
+fn actual_rest_workspace_claim_pending_body_and_finite_paths() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"worker_id":"worker"}"#;
+    for (path,route) in [("/v1/workspace/claims",WorkspaceClaimRoute::Claim),("/v1/workspace/claims/7/renew",WorkspaceClaimRoute::Renew(7)),("/v1/workspace/claims/7/complete",WorkspaceClaimRoute::Complete(7)),("/v1/workspace/claims/7/fail",WorkspaceClaimRoute::Fail(7))] {
+        let mut client=TcpStream::connect(address).unwrap();
+        write!(client,"POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        let RawDispatch::WorkspaceClaim(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("rest body lost")};
+        assert_eq!(workspace_claim_route(pending.head().raw_target()),Some(route));
+        client.write_all(body).unwrap();
+        assert_eq!(pending.read_body().unwrap().body(),body);
+    }
+    for path in ["/v1/workspace/claims/0/renew","/v1/workspace/claims/01/fail","/v1/workspace/claims/7/other","/v1/workspace/claims?x=1","/v1/workspace/claims/7%2Frenew"] {
+        assert_eq!(workspace_claim_route(path),None);
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceClaim).is_err());
+    }
+}
+
+#[test]
+fn actual_passive_post_retain_body_and_refuse_aliases_or_duplicate_headers() {
+    use std::{io::Write, net::TcpListener};
+    let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"route_id":"telegram","event":{}}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/messages HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer fictional\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::PassiveTelegram(pending)=receive_dispatch_raw(&mut stream).unwrap() else { panic!("passive POST was not classified"); };
+    assert_eq!(authorization(pending.head()),Some("Bearer fictional"));
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for (target,extra) in [
+        ("/v1/messages?foreign=1",""),
+        ("/v1/messages/",""),
+        ("/v1/messages","Authorization: Bearer other\r\n"),
+        ("/v1/messages","Content-Length: 2\r\n"),
+        ("/v1/messages","Transfer-Encoding: chunked\r\n"),
+    ] {
+        let mut client=TcpStream::connect(address).unwrap();
+        write!(client,"POST {target} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer fictional\r\nContent-Length: 2\r\n{extra}\r\n{{}}").unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        assert!(receive_dispatch_raw(&mut stream).is_err());
+    }
+}
+
+#[test]
+fn actual_auto_reply_rules_post_and_preview_retain_body_no_alias_dispatch() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"action":"delete","id":"fixture"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/auto-replies HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::AutoReplyRules(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact settings POST")};
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    let bytes=format!("POST /v1/auto-replies/preview HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+    assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AutoReplyRules).is_ok());
+    for path in ["/v1/auto-replies?x=1","/v1/auto-replies/"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AutoReplyRules).is_err());
+    }
+}
+
+
+#[test]
+fn actual_secretary_deep_post_body_retains_exact_selected_path() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"retry_of_job_id":"secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/secretary/deep HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryDeep(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact secretary deep POST")};
+    assert_eq!(pending.head().raw_target(),"/v1/conversations/%73ame/secretary/deep");
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/same/secretary/deep/","/v1/conversations/same/secretary/triage","/v1/conversations/same/secretary/deep?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryDeep).is_err());
+    }
+}
+
+
+#[test]
+fn actual_secretary_progress_post_path_and_body_are_exact() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"phase":"accepted","worker_id":"fixture-worker"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryProgress(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact secretary progress POST")};
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress/","/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryProgress).is_err());
+    }
+}
+
+
+#[test]
+fn actual_conversation_account_pin_post_is_exact_finite_route(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"conversation_id":"old","account_id":"account-new"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/set-account HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::ConversationAccountPin(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact local reply account pin")};
+    client.write_all(body).unwrap();assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/set-account/","/v1/conversations/set-account?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::ConversationAccountPin).is_err());
+    }
+}
+
+
+#[test]
+fn actual_analysis_policy_boolean_post_retains_selected_route(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"enabled":false}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/analysis-policy HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::AnalysisPolicyWrite(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact local analysis setting")};
+    client.write_all(body).unwrap();assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/same/analysis-policy/","/v1/conversations/same/analysis-policy?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AnalysisPolicyWrite).is_err());
+    }
+}
+
+#[test]
+fn actual_context_preference_post_retains_bounded_exact_route(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"message_count":5,"summary_token_budget":64}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/preferences/context HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::ContextPreferenceWrite(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("actual direct context setting")};
+    client.write_all(body).unwrap();assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/preferences/context/","/v1/preferences/context?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::ContextPreferenceWrite).is_err());
+    }
+}
+
+#[test]
+fn actual_local_conversation_create_post_uses_exact_finite_route(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"source":"sms","sender":"fixture-peer"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::LocalConversationCreate(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("actual direct local create")};
+    client.write_all(body).unwrap();assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/","/v1/conversations?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::LocalConversationCreate).is_err());
+    }
+}
+
+
+#[test]
+fn actual_ai_settings_public_and_reset_post_excludes_save(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    for path in ["/v1/ai-settings","/v1/ai-settings/reset"]{
+        let mut client=TcpStream::connect(address).unwrap();
+        write!(client,"POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n").unwrap();
+        let(mut stream,_)=listener.accept().unwrap();
+        let RawDispatch::AiSettingsPublic(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("actual public settings/reset route")};
+        client.write_all(b"{}").unwrap();assert_eq!(pending.read_body().unwrap().body(),b"{}");
+    }
+    for path in ["/v1/ai-settings/save","/v1/ai-settings/reset/","/v1/ai-settings?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AiSettingsPublic).is_err());
+    }
+}
+
+
+#[test]
+fn actual_cached_secretary_triage_post_is_distinct_from_deep(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/secretary/triage HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n").unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryTriage(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("actual cached triage")};
+    client.write_all(b"{}").unwrap();assert_eq!(pending.read_body().unwrap().body(),b"{}");
+    for path in ["/v1/conversations/same/secretary/triage/","/v1/conversations/same/secretary/deep","/v1/conversations/same/secretary/triage?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryTriage).is_err());
+    }
+}
+
+#[test]
+fn actual_automatic_workspace_triage_exact_post_path(){
+    let path="/v1/workspace/triage";
+    let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+    assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceAutomaticTriage).is_ok());
+    for path in ["/v1/workspace/triage/","/v1/workspace/triage?event_seq=1","/v1/workspace/triage/1/send"] {
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::WorkspaceAutomaticTriage).is_err());
     }
 }

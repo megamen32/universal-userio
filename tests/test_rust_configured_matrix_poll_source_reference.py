@@ -63,7 +63,7 @@ def test_actual_legacy_connector_reference_and_registered_matrix_source(tmp_path
     rust=(ROOT/"rust/userio-read-store/src/configured_matrix_vault_source.rs").read_text()
     assert "USERIO_CONNECTION_SECRETS_DIR" in rust and "USERIO_MATRIX_CRYPTO_ACCOUNTS" in rust
     assert "libc::O_NOFOLLOW" in rust and "MAX_BYTES" in rust and "check_read_leaf" in rust
-    assert "Sha256::digest" in rust and "MissingTrustedEndpointResolution" in rust
+    assert "Sha256::digest" in rust and "prepare_private_selected_matrix_read" in rust
     assert "ExistingMatrixReadConfig" in rust and "ExistingMatrixSyncScope" in rust and "MatrixSyncHttpClient::" not in rust
     assert "include_own: true" in rust and "limit: 1000" in rust
     assert "prior_sync: Some(row.cursor.clone().unwrap_or_default())" in rust and "reconciliation: row.cursor.is_none()" in rust
@@ -103,7 +103,7 @@ def test_actual_matrix_https_and_admin_split_dns_source_fake_only():
     assert all(term in rust for term in (".redirects(0)",".try_proxy_from_env(false)",".https_only(true)",".max_idle_connections(0)",".resolver(resolver)"))
     assert "MAX_SYNC_BYTES + 1" in rust and "MatrixSyncHttpClient::with_runner" in rust
     assert "../../userio-provider-http/src/matrix_gap.rs" in rust
-    assert "MissingVerifiedIngressReceipt" in rust
+    assert "recheck_expected_cursor" in rust and "CapturedMatrixSync" in rust
 
 
 def test_private_fixed_sync_single_attempt_receipt_source():

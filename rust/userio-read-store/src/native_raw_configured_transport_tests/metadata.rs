@@ -22,7 +22,6 @@ fn raw_header_to_actual_verified_ordinary_metadata_routes_and_unknown_refusal() 
         "/readyz",
         "/v1/accounts/",
         "/v1/workspace/events/",
-        "/v1/search",
         "/v1/preferences/reading?",
         "/v1/preferences/%72eading",
     ] {

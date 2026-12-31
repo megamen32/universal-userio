@@ -5,16 +5,21 @@ use super::*;
 use std::collections::BTreeMap;
 #[path = "configured_inbound_attachment.rs"]
 mod attachments;
-pub(in crate::configured_owner_principal) use attachments::MaxIngressAttachment;
+pub(in crate::configured_owner_principal) use attachments::{MaxIngressAttachment,vk_native_media_url};
 use attachments::{
     apply_attachment_page, prepare_attachment_page, verify_attachment_page, AttachmentState,
 };
 #[path = "configured_inbound_cursor.rs"]
 mod cursor;
+#[path = "configured_inbound_listener_queue.rs"]
+mod listener_queue;
 #[path = "configured_inbound_workspace.rs"]
 mod workspace;
 pub(in crate::configured_owner_principal) use cursor::SelectedPageCursor;
 use cursor::{apply_cursor, prepare_cursor, verify_cursor_readback};
+use listener_queue::{
+    initialize_listener_queue, stage_listener_event, verify_listener_event, ListenerEvent,
+};
 use workspace::{
     apply_contact, apply_conversation, apply_workspace, contact_state, conversation_state,
     event_state,
@@ -41,6 +46,7 @@ struct ReceiptScope {
     source: String,
     credential_reference: String,
     peer: Option<String>,
+    provider_own_user: Option<String>,
 }
 impl ReceiptScope {
     fn capture(
@@ -62,8 +68,15 @@ impl ReceiptScope {
             source: account.source().to_owned(),
             credential_reference: account.credential_ref().to_owned(),
             peer: match account {
-                SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id.to_owned()),
-                SelectedIngressAccount::Gmail { .. } => None,
+                SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} | SelectedIngressAccount::Yandex{peer_id,..} => Some(peer_id.to_owned()),
+                SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => {
+                    None
+                }
+            },
+            provider_own_user: match account {
+                SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user.to_owned()),
+                SelectedIngressAccount::Yandex{own_guid,..}=>Some(own_guid.to_owned()),
+                _ => None,
             },
         }
     }
@@ -87,8 +100,15 @@ impl ReceiptScope {
             && self.credential_reference == account.credential_ref()
             && self.peer.as_deref()
                 == match account {
-                    SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id),
-                    SelectedIngressAccount::Gmail { .. } => None,
+                    SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} | SelectedIngressAccount::Yandex{peer_id,..} => Some(peer_id),
+                    SelectedIngressAccount::Gmail { .. }
+                    | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => None,
+                }
+            && self.provider_own_user.as_deref()
+                == match account {
+                    SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user),
+                    SelectedIngressAccount::Yandex{own_guid,..}=>Some(own_guid),
+                    _ => None,
                 }
     }
 }
@@ -143,7 +163,10 @@ impl StagedCompleteTextPage {
         }
         let writer_snapshot = db.unchecked_transaction()?;
         let reader_snapshot = store.connection.unchecked_transaction()?;
-        if lookup_owner_rows(&writer_snapshot).map_err(|_| Scope)? != *selected
+        if owner
+            .observe_current_writer_identity(&writer_snapshot)
+            .map_err(|_| Scope)?
+            != *selected
             || owner.current_identity(store).map_err(|_| Scope)? != selected
         {
             return Err(Scope);
@@ -188,6 +211,7 @@ struct PageEvidence {
     conversations: BTreeMap<String, workspace::ConversationState>,
     events: Vec<(String, Option<workspace::EventState>)>,
     contacts: BTreeMap<String, Option<workspace::ContactState>>,
+    listeners: Vec<(String, Option<ListenerEvent>)>,
 }
 impl PageEvidence {
     fn counts(&self) -> (usize, usize, usize) {
@@ -219,6 +243,9 @@ impl PageEvidence {
                 return Err(Readback);
             }
         }
+        for (id, event) in &self.listeners {
+            verify_listener_event(db, owner, account, id, event)?;
+        }
         for (sender, state) in &self.contacts {
             if &contact_state(db, owner, source, sender)? != state {
                 return Err(Readback);
@@ -228,6 +255,28 @@ impl PageEvidence {
         Ok(())
     }
 }
+/// Persist only the original observed gateway receipt candidate on its
+/// exact outgoing native row. It is not approval, draft reconciliation or
+/// a resend; the existing read projection still requires an approved draft.
+fn stage_sms_history_receipt(db:&Connection,owner:&str,row:&InboundMessageRow<'_>,state:&mut MessageState,observed:&str)->Result<bool,InboundWriteError>{
+    use InboundWriteError::{Conflict,Readback,Scope};
+    if state.direction!=row.direction || state.sender!=row.sender || state.body!=row.body {
+        return Err(Scope);
+    }
+    if observed.is_empty(){return Ok(false);}
+    if row.direction!="outgoing"{return Err(Scope);}
+    if !state.outbox_receipt.is_empty(){
+        if state.outbox_receipt==observed{return Ok(false);}
+        // Never replace another retained original receipt with a new claim.
+        return Err(Conflict);
+    }
+    if db.execute("UPDATE main.messages SET outbox_receipt=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND direction='outgoing' AND sender=?5 COLLATE BINARY AND body=?6 AND (outbox_receipt IS NULL OR outbox_receipt='')",params![observed,owner,row.message_id,state.conversation,row.sender,row.body])?!=1{
+        return Err(Conflict);
+    }
+    state.outbox_receipt=observed.to_owned();
+    if message(db,owner,"sms",row.message_id)?.as_ref()!=Some(&*state){return Err(Readback);}
+    Ok(true)
+}
 fn stage_complete_text_rows(
     db: &Connection,
     owner: &str,
@@ -235,23 +284,54 @@ fn stage_complete_text_rows(
     rows: &[CompleteTextIngressRow<'_>],
     clock: &mut impl FnMut() -> Result<f64, InboundWriteError>,
 ) -> Result<PageEvidence, InboundWriteError> {
+    stage_complete_text_rows_with_sms(db,owner,account,rows,clock,None)
+}
+fn stage_complete_text_rows_with_sms(
+    db:&Connection,owner:&str,account:SelectedIngressAccount<'_>,
+    rows:&[CompleteTextIngressRow<'_>],
+    clock:&mut impl FnMut()->Result<f64,InboundWriteError>,
+    sms:Option<&[userio_core::sms_native_history::SmsHistoryRow<'_>]>,
+)->Result<PageEvidence,InboundWriteError>{
     use InboundWriteError::{Conflict, Readback, Scope, Unsupported};
+    if matches!(account,SelectedIngressAccount::Sms)!=sms.is_some() || sms.is_some_and(|v|v.len()!=rows.len()){return Err(Scope);}
     account_current(db, owner, account)?;
     let source = account.source();
-    let mut ids = BTreeSet::new();
+    // Matrix replacements project under the original local event ID.
+    // Apply each observed event in order, while retaining only the final
+    // exact persisted state of each ID for page/commit readback. Other
+    // providers' duplicate local IDs remain a hard conflict.
+    let matrix_sequence = matches!(account, SelectedIngressAccount::Matrix { .. });
+    let mut ids = BTreeMap::new();
     let mut messages = Vec::new();
     let mut conversations = BTreeMap::new();
     let mut events = Vec::new();
     let mut contacts = BTreeMap::new();
+    let mut listeners = Vec::new();
+    if !rows.is_empty() {
+        initialize_listener_queue(db)?;
+    }
     let mut receipt = StagedMessageRows {
         inserted: 0,
         existing: 0,
         metadata_changed: 0,
     };
-    for row in rows {
+    for (ordinal,row) in rows.iter().enumerate() {
         let msg = &row.message;
-        if !ids.insert(msg.message_id) {
+        let sms_row=sms.and_then(|v|v.get(ordinal));
+        if let Some(actual)=sms_row {
+            if actual.message_id!=msg.message_id || actual.sender!=msg.sender || actual.sender!=msg.peer_id ||
+                actual.body!=msg.body || actual.direction!=msg.direction || actual.received_at!=msg.received_at ||
+                actual.provider_read!=msg.provider_read || actual.reconciliation!=msg.reconciliation {
+                return Err(Scope);
+            }
+        }
+        let previous = ids.get(msg.message_id).copied();
+        if previous.is_some() && !matrix_sequence {
             return Err(Conflict);
+        }
+        let index = previous.unwrap_or(messages.len());
+        if previous.is_none() {
+            ids.insert(msg.message_id, index);
         }
         let now = clock()?;
         if !now.is_finite() {
@@ -261,22 +341,35 @@ fn stage_complete_text_rows(
         let before = conversation_state(db, owner, &cid)?;
         let attachment_plan = prepare_attachment_page(db, owner, account, &cid, row)?;
         let inserted_before = receipt.inserted;
-        let outcome = apply_row(
+        let mut outcome = apply_row(
             db,
             owner,
             account,
             msg,
             &mut receipt,
-            BodyPolicy::LegacyOrdinary(now),
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::VkObservedHistory}else if matches!(account,SelectedIngressAccount::Yandex{..}){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
+        if let Some(observed)=sms_row {
+            if stage_sms_history_receipt(db,owner,msg,&mut outcome.state,observed.outbox_receipt)? {
+                receipt.metadata_changed+=1;
+            }
+        }
+        if matches!(account,SelectedIngressAccount::Sms) && msg.provider_read==Some(true) && outcome.state.seen_at.is_none() {
+            if db.execute("UPDATE main.messages SET seen_at=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND seen_at IS NULL",params![msg.received_at,owner,msg.message_id,cid])?!=1{return Err(Conflict);}
+            outcome.state.seen_at=Some(msg.received_at);
+        }
         let inserted = receipt.inserted != inserted_before;
+        let listener = (
+            msg.message_id.to_owned(),
+            stage_listener_event(db, owner, account, &cid, msg, inserted, now)?,
+        );
         let event = apply_workspace(db, owner, account, &cid, row, inserted, &before, clock)?;
         if !row.sender_name.is_empty() {
             let contact =
                 apply_contact(db, owner, source, msg.sender, row.sender_name, now, false)?;
             contacts.insert(msg.sender.to_owned(), contact);
         }
-        if matches!(account, SelectedIngressAccount::Max { .. })
+        if matches!(account, SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Vk{..} | SelectedIngressAccount::Yandex{..})
             && !row.conversation_title.is_empty()
         {
             let contact_sender = format!("chat:{}:{}", account.account_ref(), msg.peer_id);
@@ -303,13 +396,22 @@ fn stage_complete_text_rows(
             now,
         )?;
         conversations.insert(cid, next);
-        events.push((msg.message_id.to_owned(), event));
-        messages.push((
+        let event = (msg.message_id.to_owned(), event);
+        let message = (
             msg.message_id.to_owned(),
             msg.peer_id.to_owned(),
             outcome.state,
             persisted_attachments,
-        ));
+        );
+        if previous.is_some() {
+            messages[index] = message;
+            events[index] = event;
+            listeners[index] = listener;
+        } else {
+            messages.push(message);
+            events.push(event);
+            listeners.push(listener);
+        }
     }
     let evidence = PageEvidence {
         rows: receipt,
@@ -317,6 +419,7 @@ fn stage_complete_text_rows(
         conversations,
         events,
         contacts,
+        listeners,
     };
     evidence.recheck(db, owner, account)?;
     Ok(evidence)
@@ -346,17 +449,26 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || lookup_owner_rows(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner
+            .observe_current_writer_identity(tx)
+            .map_err(|_| InboundWriteError::Scope)?
+            != *selected
     {
         return Err(InboundWriteError::Scope);
     }
     let scope = ReceiptScope::capture(&**tx, store, owner, selected, account);
     let phase = tx.savepoint()?;
+    let sms=match cursor {
+        SelectedPageCursor::Sms{prior,page}=>Some(page.ordinary_selection(prior).map_err(|_|InboundWriteError::Scope)?),
+        _=>None,
+    };
     let cursor = prepare_cursor(&phase, selected.user_id(), account, cursor, rows)?;
-    let result =
-        stage_complete_text_rows(&phase, selected.user_id(), account, rows, &mut wall_time)?;
+    let result=stage_complete_text_rows_with_sms(&phase,selected.user_id(),account,rows,&mut wall_time,sms.as_ref().map(|v|v.rows.as_slice()))?;
     after(&phase)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?
@@ -367,7 +479,11 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     account_current(&phase, selected.user_id(), account)?;
     let readback = apply_cursor(&phase, selected.user_id(), cursor, wall_time()?)?;
     result.recheck(&phase, selected.user_id(), account)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected {
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
+    {
         return Err(InboundWriteError::Scope);
     }
     phase.commit()?;

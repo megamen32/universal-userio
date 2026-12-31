@@ -2,7 +2,7 @@
 //! account and exact already-persisted conversation on a held writer
 //! transaction. Never a completed ingress/page ACK: conversation policy,
 //! attachment and workspace effects remain separate. No cursor update here.
-use super::{lookup_owner_rows, VerifiedConfiguredOwner};
+use super::VerifiedConfiguredOwner;
 use crate::{
     inbound_message_mutation_source::{
         metadata_merge::{
@@ -30,85 +30,10 @@ impl From<rusqlite::Error> for InboundWriteError {
     }
 }
 
-/// Private provider modules pass their retained, rechecked account row.
-/// This is not a provider credential, selected writer or grant.
-#[derive(Clone, Copy)]
-pub(super) enum SelectedIngressAccount<'a> {
-    Max {
-        account_ref: &'a str,
-        credential_ref: &'a str,
-        peer_id: &'a str,
-    },
-    Gmail {
-        account_ref: &'a str,
-        credential_ref: &'a str,
-    },
-}
-impl SelectedIngressAccount<'_> {
-    fn account_ref(&self) -> &str {
-        match self {
-            Self::Max { account_ref, .. } | Self::Gmail { account_ref, .. } => account_ref,
-        }
-    }
-    fn credential_ref(&self) -> &str {
-        match self {
-            Self::Max { credential_ref, .. } | Self::Gmail { credential_ref, .. } => credential_ref,
-        }
-    }
-    fn provider(&self) -> &str {
-        match self {
-            Self::Max { .. } => "max",
-            Self::Gmail { .. } => "email",
-        }
-    }
-    fn source(&self) -> &str {
-        match self {
-            Self::Max { .. } => "max",
-            Self::Gmail { account_ref, .. } => account_ref,
-        }
-    }
-    fn valid_key(&self, peer: &str, id: &str) -> bool {
-        match self {
-            Self::Max {
-                account_ref,
-                peer_id,
-                ..
-            } => {
-                let account_valid = account_ref
-                    .strip_prefix("max:")
-                    .is_some_and(|s| canonical_positive(s));
-                let prefix = format!("{account_ref}|{peer_id}:");
-                account_valid
-                    && canonical_peer(peer_id)
-                    && peer == *peer_id
-                    && id.strip_prefix(&prefix).is_some_and(canonical_positive)
-            }
-            Self::Gmail { account_ref, .. } => {
-                let valid = account_ref.strip_prefix("email:").is_some_and(|v| {
-                    v.len() == 28
-                        && v.bytes()
-                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-                });
-                let prefix = format!("{account_ref}:");
-                valid
-                    && !peer.is_empty()
-                    && id
-                        .strip_prefix(&prefix)
-                        .and_then(|v| v.split_once(':'))
-                        .is_some_and(|(validity, uid)| {
-                            canonical_positive(validity) && canonical_positive(uid)
-                        })
-            }
-        }
-    }
-}
-fn canonical_positive(raw: &str) -> bool {
-    raw.parse::<u64>()
-        .is_ok_and(|v| v > 0 && v.to_string() == raw)
-}
-fn canonical_peer(raw: &str) -> bool {
-    raw.parse::<i64>().is_ok_and(|v| v.to_string() == raw)
-}
+#[path = "configured_inbound_account_scope.rs"]
+mod account_scope;
+use account_scope::{canonical_matrix_room, canonical_matrix_user, canonical_peer, vk_peer};
+pub(super) use account_scope::{yandex_identity, SelectedIngressAccount};
 
 /// Normalized text row from actual selected provider observation. Attachment
 /// presence must not be discarded by its producer; unsupported rows refuse.
@@ -139,7 +64,7 @@ impl StagedMessageRows {
     }
 }
 
-fn account_current(
+pub(super) fn account_current(
     db: &Connection,
     owner: &str,
     account: SelectedIngressAccount<'_>,
@@ -155,6 +80,20 @@ fn account_current(
         || rows.next()?.is_some()
     {
         return Err(InboundWriteError::Scope);
+    }
+    if matches!(account, SelectedIngressAccount::Sms) {
+        let enrollment:i64=db.query_row("SELECT COUNT(*) FROM main.legacy_default_account_enrollments WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        let native_readable:i64=db.query_row("SELECT COUNT(*) FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND provider='sms' COLLATE BINARY AND enabled=1 AND can_read=1 AND credential_ref='sms-native:default' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        let reply:i64=db.query_row("SELECT can_reply FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id='sms' COLLATE BINARY",params![owner],|r|r.get(0))?;
+        if enrollment != 1 || native_readable != 1 || reply != 1 {
+            return Err(InboundWriteError::Scope);
+        }
+    }
+    if let SelectedIngressAccount::Matrix { own_user, .. } = account {
+        let display: String = db.query_row("SELECT display_name FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY", params![owner, account.account_ref()], |r|r.get(0))?;
+        if display != own_user || !canonical_matrix_user(own_user) {
+            return Err(InboundWriteError::Scope);
+        }
     }
     Ok(())
 }
@@ -248,6 +187,39 @@ fn apply_row(
     if matches!(account, SelectedIngressAccount::Gmail { .. }) && row.sender != row.peer_id {
         return Err(Scope);
     }
+    if matches!(account, SelectedIngressAccount::Sms)
+        && (row.sender != row.peer_id
+            || row.attachments_present
+            || row.sender_is_bot
+            || row.edited_at.is_some()
+            || !row.provider_reply_to.is_empty()
+            || !row.provider_thread_id.is_empty())
+    {
+        return Err(Scope);
+    }
+
+    if matches!(account, SelectedIngressAccount::Vk { .. }) && !vk_peer(row.sender) {
+        return Err(Scope);
+    }
+    if let SelectedIngressAccount::Yandex { own_guid, .. } = account {
+        if !yandex_identity(row.sender)
+            || (row.direction == "outgoing") != (row.sender == own_guid)
+            || row.attachments_present
+            || row.provider_read.is_some()
+            || !row.provider_reply_to.is_empty()
+            || !row.provider_thread_id.is_empty()
+        {
+            return Err(Scope);
+        }
+    }
+    if let SelectedIngressAccount::Matrix { own_user, .. } = account {
+        if !canonical_matrix_user(row.sender)
+            || (row.direction == "outgoing") != (row.sender == own_user)
+            || row.attachments_present
+        {
+            return Err(Scope);
+        }
+    }
     if row.peer_id.is_empty()
         || row.sender.is_empty()
         || !matches!(row.direction, "incoming" | "outgoing")
@@ -259,12 +231,53 @@ fn apply_row(
     }
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
+    if matches!(account, SelectedIngressAccount::Sms)
+        && message(db, owner, source, row.message_id)?.is_some_and(|prior| {
+            prior.direction != row.direction
+                || (row.direction == "incoming" && !prior.outbox_receipt.is_empty())
+        })
+    {
+        return Err(Scope);
+    }
+    let effect = apply_bound_row(
+        db,
+        owner,
+        source,
+        account.account_ref(),
+        &cid,
+        row,
+        receipt,
+        body_policy,
+    )?;
+    if conversation(db, owner, account, row.peer_id)? != cid {
+        return Err(Readback);
+    }
+    Ok(effect)
+}
+
+// Exact already-verified row scope shared by active complete pages and the
+// separately authorized Telegram passive ordinary path. No workspace,
+// listener or cursor operations in this row mutation.
+fn apply_bound_row(
+    db: &Connection,
+    owner: &str,
+    source: &str,
+    account_ref: &str,
+    cid: &str,
+    row: &InboundMessageRow<'_>,
+    receipt: &mut StagedMessageRows,
+    body_policy: BodyPolicy,
+) -> Result<RowEffect, InboundWriteError> {
+    use InboundWriteError::{Conflict, Readback};
     let before = message(db, owner, source, row.message_id)?;
     let mut body_changed = false;
     let expected = if let Some(old) = before {
         if old.conversation != cid
             || old.sender != row.sender
-            || (matches!(body_policy, BodyPolicy::RequireUnchanged) && old.body != row.body)
+            || (matches!(
+                body_policy,
+                BodyPolicy::RequireUnchanged | BodyPolicy::VkObservedHistory
+            ) && old.body != row.body)
             || old.deleted_at.is_some()
         {
             return Err(Conflict);
@@ -273,8 +286,8 @@ fn apply_row(
             owner,
             source,
             message_id: row.message_id,
-            conversation_id: &cid,
-            account_ref: account.account_ref(),
+            conversation_id: cid,
+            account_ref,
         };
         let incoming = IncomingMetadata {
             scope,
@@ -370,7 +383,7 @@ fn apply_row(
 
         receipt.inserted += 1;
         MessageState {
-            conversation: cid.clone(),
+            conversation: cid.to_owned(),
             sender: row.sender.to_owned(),
             body: row.body.to_owned(),
             direction: row.direction.to_owned(),
@@ -385,9 +398,7 @@ fn apply_row(
             seen_at: None,
         }
     };
-    if message(db, owner, source, row.message_id)?.as_ref() != Some(&expected)
-        || conversation(db, owner, account, row.peer_id)? != cid
-    {
+    if message(db, owner, source, row.message_id)?.as_ref() != Some(&expected) {
         return Err(Readback);
     }
     Ok(RowEffect {
@@ -467,13 +478,19 @@ pub(super) fn stage_message_ingress_checked(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || lookup_owner_rows(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner
+            .observe_current_writer_identity(tx)
+            .map_err(|_| InboundWriteError::Scope)?
+            != *selected
     {
         return Err(InboundWriteError::Scope);
     }
     let phase = tx.savepoint()?;
     let result = stage_bound_rows(&phase, selected.user_id(), account, rows)?;
-    if lookup_owner_rows(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?
@@ -491,3 +508,6 @@ mod tests;
 
 #[path = "configured_inbound_page.rs"]
 pub(super) mod page;
+
+#[path = "configured_telegram_passive_ingress.rs"]
+pub(crate) mod telegram_passive_ingress;

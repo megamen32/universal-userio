@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 #[derive(Debug)]
 pub(crate) enum BeginError {
+    ModelUnavailable,
     ReadDenied,
     InvalidInput,
     EventNotFound,
@@ -216,6 +217,15 @@ pub(crate) fn begin_workspace_triage(
     retry_failed: bool,
     now: f64,
 ) -> Result<BeginReceipt, BeginError> {
+    let tx=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result=stage_begin(&tx,owner,read,event_seq,request_id,retry_failed,now)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn stage_begin(
+    tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,read:ReadCapabilityFact,
+    event_seq:i64,request_id:&str,retry_failed:bool,now:f64,
+)->Result<BeginReceipt,BeginError>{
     use BeginError::*;
     if read != ReadCapabilityFact::Enabled {
         return Err(ReadDenied);
@@ -232,7 +242,6 @@ pub(crate) fn begin_workspace_triage(
         return Err(InvalidInput);
     }
     let owner = owner.user_id();
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     current_read_gate(&tx, owner)?;
     // Existing workspace_event's exact owner, source/message and chat joins.
     // No message body is needed to admit this storage operation.
@@ -291,10 +300,86 @@ pub(crate) fn begin_workspace_triage(
     // only after exact observation and draft lookup. A malformed record
     // cannot leave a hidden new running attempt without a receipt.
     let record = project(&tx, &observed)?;
-    tx.commit()?;
     Ok(BeginReceipt { record, should_run })
 }
 
 #[cfg(test)]
 #[path = "workspace_triage_begin_tests.rs"]
 mod tests;
+
+/// Automatic worker completion for the legacy deterministic preflight stop.
+/// Needed events are not changed without an actual model worker. The caller
+/// rolls back the transaction on all errors (including ModelUnavailable).
+pub(crate) struct AutomaticTriageReceipt{
+    writer:usize,reader:usize,owner:String,seq:i64,expected:Option<Row>,body:Value,
+}
+impl AutomaticTriageReceipt{
+    pub(crate) fn verify_committed(self,writer:&Connection,reader:&Connection,owner:&AdmittedOwner<'_>)->Result<Value,BeginError>{
+        if self.owner!=owner.user_id()||self.writer!=writer as *const Connection as usize||
+            self.reader!=reader as *const Connection as usize||!writer.is_autocommit()||!reader.is_autocommit(){
+            return Err(BeginError::UnexpectedReadback);
+        }
+        for db in [writer,reader]{
+            let tx=db.unchecked_transaction()?;
+            current_read_gate(&tx,owner.user_id())?;
+            if selected(&tx,owner.user_id(),self.seq)?!=self.expected{return Err(BeginError::UnexpectedReadback);}
+            if self.body.get("attempts").is_some(){
+                let row=self.expected.as_ref().ok_or(BeginError::UnexpectedReadback)?;
+                let mut actual=project(&tx,row)?;actual["ok"]=json!(true);
+                if actual!=self.body{return Err(BeginError::UnexpectedReadback);}
+            }
+            tx.commit()?;
+        }
+        Ok(self.body)
+    }
+}
+pub(crate) fn stage_automatic_triage(tx:&Transaction<'_>,reader:&Connection,owner:&AdmittedOwner<'_>,
+    seq:i64,request:&str,max_drafts:i64,now:f64)->Result<AutomaticTriageReceipt,BeginError>{
+    use BeginError::*;
+    if !(0..=2).contains(&max_drafts)||seq<=0||!now.is_finite()||tx.is_autocommit(){return Err(InvalidInput);}
+    current_read_gate(tx,owner.user_id())?;
+    let pending=||json!({"event_seq":seq,"request_id":request,"status":"pending","retryable":true,"drafts":[]});
+    let arrived:Option<f64>=tx.query_row("SELECT MIN(e.queued_at) FROM main.workspace_events e
+       WHERE e.user_id=?1 COLLATE BINARY AND (e.seq=?2 OR e.seq IN (SELECT event_seq FROM main.workspace_batches
+        WHERE user_id=?1 COLLATE BINARY AND leader_seq=?2))",params![owner.user_id(),seq],|r|r.get(0))?;
+    let body=if arrived.is_some_and(|arrival|now<arrival+300.0){pending()}else{
+        let begin=stage_begin(tx,owner,ReadCapabilityFact::Enabled,seq,request,false,now)?;
+        if !begin.should_run {
+            if begin.record["status"]=="running"{pending()}else{begin.record}
+        }else{
+            let check=crate::ReadStore::automatic_preflight_in_admitted_transaction(owner,seq,ReadCapabilityFact::Enabled,tx)
+                .map_err(|_|UnexpectedReadback)?;
+            if check["needed"]!=false{return Err(ModelUnavailable);}
+            let reason=check["reason"].as_str().filter(|s|!s.is_empty()).ok_or(UnexpectedReadback)?;
+            let settings=crate::workspace_triage_base_schema::settings_read::observe_triage_row(tx,owner)
+                .map_err(|_|UnexpectedReadback)?;
+            let policy=settings.as_ref().and_then(|v|v["policy_version"].as_str()).unwrap_or("workspace-triage-v1:r1");
+            let result=json!({"decision":"silent","importance":0.0,"urgency":"none","confidence":1.0,
+                "reason_codes":[reason],"reason_ru":"Автоматический разбор больше не нужен.","action_required":false,
+                "action_summary":"","deadline_at":null,"suggested_replies":[],"safety_override":false,"policy_version":policy});
+            let mut expected=selected(tx,owner.user_id(),seq)?.ok_or(UnexpectedReadback)?;
+            if expected.status!="running"{return Err(UnexpectedReadback);}
+            let raw=serde_json::to_string(&result).map_err(|_|Projection)?;
+            if tx.execute("UPDATE main.workspace_triage SET status='completed',result_json=?1,draft_ids_json='[]',
+               last_error=NULL,updated_at=?2 WHERE user_id=?3 COLLATE BINARY AND event_seq=?4 AND request_id=?5 COLLATE BINARY
+               AND status='running' AND attempts=?6 AND updated_at=?7",params![raw,now,owner.user_id(),seq,
+               expected.request_id,expected.attempts,expected.updated_at])?!=1{return Err(UnexpectedReadback);}
+            expected.status="completed".into();expected.result_json=Some(raw);expected.draft_ids_json="[]".into();
+            expected.last_error=None;expected.updated_at=now;
+            if selected(tx,owner.user_id(),seq)?.as_ref()!=Some(&expected){return Err(UnexpectedReadback);}
+            // The legacy completion's owner-wide expiry is separately
+            // admitted; this automatic service port may complete only
+            // when the exact expiry selection is empty.
+            let expiry_needed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.drafts d
+                WHERE d.user_id=?1 COLLATE BINARY AND d.status='proposed' AND d.created_at<=?2 AND NOT EXISTS(
+                  SELECT 1 FROM main.workspace_triage t WHERE t.user_id=d.user_id
+                    AND t.selected_draft_id=d.id AND t.send_state IN ('sending','sent')))",
+                params![owner.user_id(),now-3.0*24.0*60.0*60.0],|r|r.get(0))?;
+            if expiry_needed{return Err(UnexpectedReadback);}
+            project(tx,&expected)?
+        }
+    };
+    let mut body=body;body["ok"]=json!(true);
+    Ok(AutomaticTriageReceipt{writer:&**tx as *const Connection as usize,reader:reader as *const Connection as usize,
+        owner:owner.user_id().into(),seq,expected:selected(tx,owner.user_id(),seq)?,body})
+}

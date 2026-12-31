@@ -48,7 +48,8 @@ def test_handle_call_consumes_native_policy_for_host_and_provider_callbacks(monk
                 assert cli_hangup.await_count==int(not host and not explicit)
                 assert answer.await_count==hangup.await_count==int(explicit)
         finally:
-            fixture.doCleanups()
+            for call,args,kwargs in reversed(fixture._cleanups):call(*args,**kwargs)
+            fixture._cleanups.clear()
     asyncio.run(run())
     assert calls==[("incoming",True,False,True,False,False,False),
                    ("incoming_guest",True,False,True,False,False,False),
@@ -65,7 +66,8 @@ def test_native_policy_missing_refuses_before_sip_or_speech(monkeypatch):
             assert closed and not any(e.get("event")=="transcript_final" for e in events)
             cli_answer.assert_not_awaited();answer.assert_not_awaited();cli_hangup.assert_not_awaited()
         finally:
-            fixture.doCleanups()
+            for call,args,kwargs in reversed(fixture._cleanups):call(*args,**kwargs)
+            fixture._cleanups.clear()
     asyncio.run(run())
 
 def test_native_session_policy_exact_fixture_if_built():

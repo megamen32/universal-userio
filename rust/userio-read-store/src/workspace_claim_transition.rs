@@ -89,6 +89,7 @@ fn plan(action: Transition<'_>, now: f64) -> Result<Plan, TransitionError> {
     }
 }
 
+#[derive(PartialEq)]
 struct Row {
     owner: String,
     worker: String,
@@ -138,8 +139,8 @@ fn still_read_enabled(tx: &Transaction<'_>, owner: &str) -> Result<(), Transitio
 /// The lease token is validated only against its existing digest and never
 /// returned or changed. Both fixed mutations and observation use one immediate
 /// transaction; if the expected update or exact append is absent, roll back.
-pub(crate) fn transition(
-    connection: &mut Connection,
+pub(crate) fn stage_transition(
+    tx:&Transaction<'_>,reader:Option<&Connection>,
     owner: &AdmittedOwner<'_>,
     read: ReadCapabilityFact,
     event_seq: i64,
@@ -147,9 +148,9 @@ pub(crate) fn transition(
     lease_token: &str,
     action: Transition<'_>,
     now: f64,
-) -> Result<Value, TransitionError> {
+) -> Result<StagedTransition, TransitionError> {
     use TransitionError::*;
-    if read != ReadCapabilityFact::Enabled {
+    if read != ReadCapabilityFact::Enabled || tx.is_autocommit() || reader.is_some_and(|db|!db.is_autocommit()) {
         return Err(ReadDenied);
     }
     let worker = python_trim(worker);
@@ -162,9 +163,9 @@ pub(crate) fn transition(
     }
     let plan = plan(action, now)?;
     let owner = owner.user_id();
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    still_read_enabled(&tx, owner)?;
-    let old = selected(&tx, owner, event_seq)?.ok_or(ClaimNotFound)?;
+    if let Some(db)=reader {if !db.is_readonly("main")? {return Err(ReadDenied);}}
+    still_read_enabled(tx, owner)?;
+    let old = selected(tx, owner, event_seq)?.ok_or(ClaimNotFound)?;
     let expected_hash = format!("{:x}", Sha256::digest(lease_token.as_bytes()));
     if old.worker != worker
         || !bool::from(old.token_hash.as_bytes().ct_eq(expected_hash.as_bytes()))
@@ -191,7 +192,9 @@ pub(crate) fn transition(
             plan.completed_at,
             last_error,
             owner,
-            event_seq
+            event_seq,
+            old.worker, old.token_hash, old.status, old.expires_at, old.attempts,
+            old.claimed_at, old.updated_at, old.completed_at, old.last_error
         ],
     )? != 1
     {
@@ -212,7 +215,7 @@ pub(crate) fn transition(
         return Err(UnexpectedReadback);
     }
     let log_id = tx.last_insert_rowid();
-    let observed = selected(&tx, owner, event_seq)?.ok_or(UnexpectedReadback)?;
+    let observed = selected(tx, owner, event_seq)?.ok_or(UnexpectedReadback)?;
     if observed.worker != worker
         || !bool::from(
             observed
@@ -247,8 +250,8 @@ pub(crate) fn transition(
             },
         )
         .optional()?;
-    if observed_log
-        != Some((
+    if observed_log.as_ref()
+        != Some(&(
             owner.to_owned(),
             event_seq,
             worker.to_owned(),
@@ -259,12 +262,56 @@ pub(crate) fn transition(
     {
         return Err(UnexpectedReadback);
     }
-    tx.commit()?;
-    Ok(
-        json!({"ok":true,"claim":{"event_seq":event_seq,"worker_id":worker,
+    let log=observed_log.ok_or(UnexpectedReadback)?;
+    Ok(StagedTransition{
+        writer:&**tx as *const Connection as usize,reader:reader.map(|db|db as *const Connection as usize),
+        owner:owner.to_owned(),event_seq,row:observed,log_id,log,
+        response:json!({"ok":true,"claim":{"event_seq":event_seq,"worker_id":worker,
         "status":plan.status,"lease_expires_at":plan.expires_at,"attempts":old.attempts,
-        "completed_at":plan.completed_at,"detail":plan.detail}}),
-    )
+        "completed_at":plan.completed_at,"detail":plan.detail}})
+    })
+}
+
+
+pub(crate) struct StagedTransition {
+    writer:usize,reader:Option<usize>,owner:String,event_seq:i64,row:Row,log_id:i64,
+    log:(String,i64,String,String,f64,Option<String>),response:Value,
+}
+impl StagedTransition {
+    fn verify(&self,db:&Connection,owner:&AdmittedOwner<'_>)->Result<(),TransitionError>{
+        use TransitionError::UnexpectedReadback;
+        if owner.user_id()!=self.owner{return Err(UnexpectedReadback);}
+        let snapshot=db.unchecked_transaction()?;
+        still_read_enabled(&snapshot,owner.user_id())?;
+        if selected(&snapshot,owner.user_id(),self.event_seq)?.as_ref()!=Some(&self.row){return Err(UnexpectedReadback);}
+        let log:Option<(String,i64,String,String,f64,Option<String>)>=snapshot.query_row(
+            "SELECT user_id,event_seq,worker_id,action,at,detail FROM main.workspace_claim_log WHERE id=?1 AND user_id=?2 COLLATE BINARY AND event_seq=?3",
+            params![self.log_id,self.owner,self.event_seq],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+        if log.as_ref()!=Some(&self.log){return Err(UnexpectedReadback);}
+        snapshot.commit()?;
+        Ok(())
+    }
+    pub(crate) fn verify_transition_committed(self,writer:&Connection,reader:&Connection,owner:&AdmittedOwner<'_>)->Result<Value,TransitionError>{
+        use TransitionError::UnexpectedReadback;
+        if !writer.is_autocommit()||!reader.is_autocommit()||writer as *const Connection as usize!=self.writer||
+            self.reader!=Some(reader as *const Connection as usize){return Err(UnexpectedReadback);}
+        self.verify(writer,owner)?;
+        self.verify(reader,owner)?;
+        Ok(self.response)
+    }
+}
+
+/// Existing isolated store caller retains the original signature. The raw
+/// primary route uses stage_transition within its already admitted transaction.
+pub(crate) fn transition(
+    connection:&mut Connection,owner:&AdmittedOwner<'_>,read:ReadCapabilityFact,
+    event_seq:i64,worker:&str,lease_token:&str,action:Transition<'_>,now:f64,
+)->Result<Value,TransitionError>{
+    let tx=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let staged=stage_transition(&tx,None,owner,read,event_seq,worker,lease_token,action,now)?;
+    tx.commit()?;
+    staged.verify(connection,owner)?;
+    Ok(staged.response)
 }
 
 #[cfg(test)]

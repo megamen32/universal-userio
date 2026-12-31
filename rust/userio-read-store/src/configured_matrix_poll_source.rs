@@ -175,6 +175,39 @@ impl ConfiguredMatrixPollSource<'_, '_> {
         }
         Ok(())
     }
+
+    // The only permitted mutation for a consumed selected page is its
+    // exact cursor readback. Every other retained row/field remains equal.
+    fn recheck_selected_cursor(
+        &self,
+        selected: &MatrixPollRow,
+        expected: Option<&str>,
+    ) -> Result<(), MatrixPollSourceError> {
+        let current = observe_rows(self.store, self.owner)?;
+        if current.len() != self.rows.len() {
+            return Err(MatrixPollSourceError::Changed);
+        }
+        let mut matched = false;
+        for (old, new) in self.rows.iter().zip(current.iter()) {
+            if std::ptr::eq(old, selected) {
+                matched = true;
+                if old.owner != new.owner
+                    || old.account_id != new.account_id
+                    || old.own_user != new.own_user
+                    || old.reference != new.reference
+                    || new.cursor.as_deref() != expected
+                {
+                    return Err(MatrixPollSourceError::Changed);
+                }
+            } else if old != new {
+                return Err(MatrixPollSourceError::Changed);
+            }
+        }
+        if !matched {
+            return Err(MatrixPollSourceError::MissingBinding);
+        }
+        Ok(())
+    }
 }
 /// Selected owner-local scheduling slot matched to the actual retained Matrix
 /// source. No credential read or provider permission.
@@ -209,7 +242,10 @@ impl<'owner, 'store> ConfiguredMatrixPollSource<'owner, 'store> {
 }
 impl RetainedMatrixPollSlot<'_, '_, '_, '_, '_, '_> {
     pub(crate) fn recheck(&self) -> Result<(), MatrixPollSourceError> {
-        self.source.recheck()?;
+        self.recheck_expected_cursor(self.row.cursor.as_deref())
+    }
+    fn recheck_expected_cursor(&self, expected: Option<&str>) -> Result<(), MatrixPollSourceError> {
+        self.source.recheck_selected_cursor(self.row, expected)?;
         self.selected
             .recheck_scope(self.source.store, self.source.owner)
             .map_err(|_| MatrixPollSourceError::MissingBinding)?;
@@ -227,3 +263,6 @@ mod vault_source;
 #[cfg(test)]
 #[path = "configured_matrix_poll_source_tests.rs"]
 mod tests;
+
+#[cfg(all(target_os = "linux", feature = "matrix-native-provider-config"))]
+pub(crate) use vault_source::run_selected_matrix_slot;

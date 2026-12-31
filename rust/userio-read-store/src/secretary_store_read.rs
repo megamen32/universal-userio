@@ -235,3 +235,15 @@ mod tests {
 #[allow(dead_code)]
 #[path = "secretary_latest_event_metadata.rs"]
 pub(crate) mod latest_event_metadata;
+
+#[path = "secretary_conversation_overview.rs"]
+pub(crate) mod overview;
+
+#[path="secretary_deep_mutation.rs"]
+pub(crate) mod deep_mutation;
+
+#[path="secretary_worker_progress.rs"]
+pub(crate) mod worker_progress;
+
+#[path="secretary_cached_triage.rs"]
+pub(crate) mod cached_triage;

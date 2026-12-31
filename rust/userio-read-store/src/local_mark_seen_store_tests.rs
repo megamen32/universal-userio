@@ -134,3 +134,123 @@ fn duplicate_untrusted_rows_are_refused_before_any_mutation() {
         0
     );
 }
+
+#[test]
+fn actual_primary_mark_seen_uses_exact_owner_read_capability_not_send() {
+    let setup = || {
+        let db = fixture();
+        db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL); INSERT INTO users VALUES('owner-a','fixture','owner'),('owner-b','foreign','user'); CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+            CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+            INSERT INTO user_preferences VALUES('owner-a','capability:send','0',1);").unwrap();
+        for (id, bearer, owner, scope) in [
+            ("full", "synthetic-full", "owner-a", "full_access"),
+            ("ro", "synthetic-ro", "owner-a", "read_only"),
+            ("other", "synthetic-other", "owner-b", "full_access"),
+        ] {
+            db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,50)",
+            params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+        }
+        db
+    };
+    let read = setup();
+    let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+        .unwrap()
+        .unwrap();
+    let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+        .unwrap()
+        .unwrap();
+    let ro = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 10.)
+        .unwrap()
+        .unwrap();
+    let mut writer = setup();
+    let args = serde_json::json!({"source":"telegram","message_id":"ordinary"});
+    writer
+        .execute_batch("INSERT INTO user_preferences VALUES('owner-a','capability:read','0',1)")
+        .unwrap();
+    assert!(apply_primary_stored_mark_seen(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &args,
+        || 10.
+    )
+    .is_err());
+    assert_eq!(state(&writer, "owner-a", "telegram", "ordinary"), None);
+    writer
+        .execute_batch("UPDATE user_preferences SET value='1' WHERE key='capability:read'")
+        .unwrap();
+
+    assert!(
+        apply_primary_stored_mark_seen(&mut writer, "synthetic-ro", &ro, &ro, &args, || 10.)
+            .is_err()
+    );
+    assert!(apply_primary_stored_mark_seen(
+        &mut writer,
+        "synthetic-other",
+        &outer,
+        &inner,
+        &args,
+        || 10.
+    )
+    .is_err());
+    assert_eq!(
+        apply_primary_stored_mark_seen(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .unwrap(),
+        serde_json::json!({"ok":true,"changed":true})
+    );
+    assert_eq!(
+        apply_primary_stored_mark_seen(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 11.
+        )
+        .unwrap(),
+        serde_json::json!({"ok":true,"changed":false})
+    );
+    assert_eq!(state(&writer, "owner-a", "telegram", "ordinary"), Some(10.));
+    assert_eq!(state(&writer, "owner-b", "telegram", "ordinary"), None);
+    assert_eq!(state(&writer, "owner-a", "local", "ordinary"), None);
+    assert_eq!(
+        apply_primary_stored_mark_seen(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &serde_json::json!({"source":"telegram","message_id":"foreign-only"}),
+            || 11.
+        )
+        .unwrap(),
+        serde_json::json!({"ok":true,"changed":false})
+    );
+    writer.execute_batch("CREATE TRIGGER sabotage AFTER UPDATE ON messages WHEN NEW.message_id='outgoing' BEGIN UPDATE messages SET seen_at=NULL WHERE user_id=NEW.user_id AND source=NEW.source AND message_id=NEW.message_id; END;").unwrap();
+    assert!(apply_primary_stored_mark_seen(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &serde_json::json!({"source":"telegram","message_id":"outgoing"}),
+        || 11.
+    )
+    .is_err());
+    assert_eq!(state(&writer, "owner-a", "telegram", "outgoing"), None);
+    assert!(apply_primary_stored_mark_seen(
+        &mut writer,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &serde_json::json!({"source":"telegram","message_id":"deleted","user_id":"owner-b"}),
+        || 11.
+    )
+    .is_err());
+}

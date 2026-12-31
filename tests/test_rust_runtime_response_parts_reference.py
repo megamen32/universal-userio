@@ -64,14 +64,14 @@ def test_private_runtime_transport_uses_existing_verified_read():
 def test_configured_raw_runtime_release_uses_actual_opened_identity_not_readiness():
     rust=ROOT / "rust/userio-read-store/src"
     source=(rust / "read_configured_metadata.rs").read_text()
-    completion=(rust / "read_configured_metadata_completion.rs").read_text()
+    dispatch=(rust / "read_configured_metadata_owner_dispatch.rs").read_text()
     assert '"/v1/runtime" => Some(Self::Runtime)' in source
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
     assert "ConfiguredMetadataTarget::Runtime" in gate
     matches_raw=source.split("fn matches_raw",1)[1].split("fn verified_owner_target",1)[0]
     assert "Self::Runtime" in matches_raw
     assert "VerifiedOwnerTarget::Runtime" in source
-    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in completion
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch
     downstream=(rust / "private_read_service.rs").read_text()
     assert "Some(self.opened.runtime_identity())" in downstream
     startup=(ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()

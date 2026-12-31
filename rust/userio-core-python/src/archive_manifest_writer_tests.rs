@@ -69,3 +69,45 @@ fn wrong_empty_capacity_mode_and_links_refuse_without_write() {
     assert_eq!(file.metadata().unwrap().len(), 0);
     assert!(write_manifest(&File::open(&dir.0).unwrap(), b"data").is_err());
 }
+
+#[test]
+fn actual_artifact_can_exceed_manifest_cap_and_is_exact() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("artifact.tmp", 0o600);
+    let bytes = vec![b'x'; MAX_MANIFEST_BYTES + 70000];
+    assert!(write_manifest(&file, &bytes).is_err());
+    assert_eq!(write_artifact(&file, &bytes).unwrap(), bytes.len() as u64);
+    assert!(write_artifact(&file, b"wrong").is_err());
+    let mut observed = Vec::new();
+    file.read_to_end(&mut observed).unwrap();
+    assert_eq!(observed, bytes);
+}
+
+#[test]
+fn sdk_history_uses_existing_private_bound_and_exact_bytes() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("sdk.tmp", 0o600);
+    let bytes = vec![b'x'; MAX_MANIFEST_BYTES + 10];
+    assert_eq!(
+        write_sdk_history(&file, &bytes).unwrap(),
+        bytes.len() as u64
+    );
+    assert!(write_sdk_history(&file, b"wrong").is_err());
+    let mut observed = Vec::new();
+    file.read_to_end(&mut observed).unwrap();
+    assert_eq!(observed, bytes);
+}
+
+#[test]
+fn parent_sdk_history_read_observes_exact_private_bytes_and_shape() {
+    let dir = SyntheticDir::new();
+    let mut file = dir.create("history", 0o600);
+    let history = br#"{"messages":[{"role":"assistant","content":"fixture"}]}"#;
+    write_sdk_history(&file, history).unwrap();
+    file.seek(SeekFrom::Start(3)).unwrap();
+    assert_eq!(read_sdk_history(&file).unwrap(), history);
+    assert_eq!(file.stream_position().unwrap(), 3);
+    let bad = dir.create("bad-history", 0o600);
+    write_sdk_history(&bad, br#"{"messages":[1]}"#).unwrap();
+    assert!(read_sdk_history(&bad).is_err());
+}

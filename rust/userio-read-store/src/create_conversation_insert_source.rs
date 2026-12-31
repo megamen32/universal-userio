@@ -5,7 +5,7 @@ use super::PreparedCreateKey;
 // Exact legacy SQL. The future admitted writer must supply an exact candidate
 // ID, retain the lookup/transaction binding and verify the resulting row.
 // This module deliberately exposes no executor or ID constructor.
-const INSERT_CONVERSATION: &str = "INSERT OR IGNORE INTO conversations
+pub(super) const INSERT_CONVERSATION: &str = "INSERT OR IGNORE INTO conversations
     (user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at)
     VALUES (?,?,?,?,?,?,NULL,'approve',?)";
 

@@ -137,3 +137,28 @@ fn refusal_or_projection_failure_never_commits() {
         1
     );
 }
+
+#[test]
+fn automatic_wait_then_terminal_replay_without_beginning_new_work(){
+    let mut db=fixture();
+    db.execute_batch("ALTER TABLE workspace_events ADD COLUMN queued_at REAL NOT NULL DEFAULT 100;
+        CREATE TABLE workspace_batches(user_id TEXT,leader_seq INTEGER,event_seq INTEGER);").unwrap();
+    let owner=AdmittedOwner::from_admission("a").unwrap();
+    // Staged caller supplies its separate reader. This age/replay test
+    // uses the same synthetic connection only for the precommit contract.
+    let reader=Connection::open_in_memory().unwrap();
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let waiting=stage_automatic_triage(&tx,&reader,&owner,1,"r",2,399.).unwrap();
+    assert_eq!(waiting.body,json!({"ok":true,"event_seq":1,"request_id":"r","status":"pending","retryable":true,"drafts":[]}));
+    assert!(waiting.expected.is_none());tx.commit().unwrap();
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM workspace_triage",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+    begin(&mut db,&owner,1,"r",400.,false).unwrap();
+    db.execute("UPDATE workspace_triage SET status='completed',result_json='{}' WHERE user_id='a' AND event_seq=1",[]).unwrap();
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    let replay=stage_automatic_triage(&tx,&reader,&owner,1,"r",2,500.).unwrap();
+    assert_eq!(replay.body["status"],"completed");
+    assert_eq!(replay.body["attempts"],1);tx.commit().unwrap();
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    assert!(matches!(stage_automatic_triage(&tx,&reader,&owner,1,"conflict",2,500.),Err(BeginError::RequestConflict)));
+    tx.rollback().unwrap();
+}

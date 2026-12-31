@@ -1,7 +1,7 @@
 //! Execute the admitted primary MCP read over the existing retained snapshot.
 //! No request can select its owner or open another store.
-use super::{current_time, forbidden, read_gate, unavailable, NativeReadReply, PrimaryReadTool};
 use super::principal::PrimaryPrincipalPair;
+use super::{current_time, forbidden, read_gate, unavailable, NativeReadReply, PrimaryReadTool};
 use crate::{
     mcp_channels_list::McpListError,
     mcp_channels_read_plain::PlainReadError,
@@ -281,6 +281,23 @@ pub(super) fn read_primary_body(
                     )
                     .map_err(|_| unavailable())?
                 }
+                PrimaryReadTool::ExactCombinedSearch | PrimaryReadTool::CompanyFetch => {
+                    return Err(unavailable())
+                }
+                PrimaryReadTool::AccountsAdd => {
+                    let username = match pair {
+                        PrimaryPrincipalPair::Stored(_, inner) => inner.metadata().username(),
+                        PrimaryPrincipalPair::Configured(_, inner) => inner
+                            .current_identity(store)
+                            .map_err(|_| unavailable())?
+                            .username(),
+                    };
+                    crate::mcp_account_onboarding::account_add_link(arguments, username)
+                        .map_err(|_| unavailable())?
+                }
+                PrimaryReadTool::LiteralContactResolve => store
+                    .owner_primary_literal_contact_in_snapshot(&owner, arguments, &snapshot)
+                    .map_err(|_| unavailable())?,
                 PrimaryReadTool::StoredChannelRead => {
                     match store
                         .owner_primary_channel_message_in_snapshot(&owner, arguments, &snapshot)
@@ -330,4 +347,31 @@ pub(super) fn read_primary_body(
         return Err(unavailable());
     }
     Ok(body)
+}
+
+/// Existing MCP surface keeps both full conversation search results and
+/// its list-compatible chat aliases. Message scope has no chats field.
+pub(super) fn add_list_search_chats(body: &mut Value) -> Result<(), NativeReadReply> {
+    let rows = body
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(unavailable)?;
+    let mut chats = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut chat = row.as_object().cloned().ok_or_else(unavailable)?;
+        let channel = row["source"].as_str().ok_or_else(unavailable)?;
+        let title = ["display_name", "identity_id", "sender"]
+            .iter()
+            .find_map(|key| row[*key].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or("");
+        let preview = row["preview"].as_str().ok_or_else(unavailable)?;
+        let unread = row["unread_count"].as_i64().ok_or_else(unavailable)?;
+        chat.insert("channel".into(), json!(channel));
+        chat.insert("title".into(), json!(title));
+        chat.insert("last_message_snippet".into(), json!(preview));
+        chat.insert("unread".into(), json!(unread));
+        chats.push(Value::Object(chat));
+    }
+    body["chats"] = json!(chats);
+    Ok(())
 }

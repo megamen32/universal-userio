@@ -31,6 +31,22 @@ pub(crate) struct OpenedReadDependencies {
 }
 
 impl OpenedReadDependencies {
+    // Only the retained activated-stage opener supplies this already opened
+    // read-only descriptor. No raw path, second SQLite open or release claim.
+    pub(crate) fn from_retained_stage(store:ReadStore)->Result<Self,ReadDependencyError> {
+        let unavailable=ReadDependencyError::DatabaseUnavailable;
+        let db=&store.connection;
+        if !db.is_readonly("main").map_err(|_|unavailable)? {return Err(unavailable);}
+        db.execute_batch("PRAGMA query_only=ON;").map_err(|_|unavailable)?;
+        if !db.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0)).map_err(|_|unavailable)? {
+            return Err(unavailable);
+        }
+        Ok(Self {
+            store,identity:RuntimeIdentity::default(),
+            context_model_labels:crate::read_process_startup::current_public_context_model_labels(),
+        })
+    }
+
     pub(crate) fn store(&self) -> &ReadStore {
         &self.store
     }

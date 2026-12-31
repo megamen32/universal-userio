@@ -375,3 +375,23 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn normalize_reconcile_args(args: &Value) -> Result<Value, PrepareTextError> {
+    let mut fields = args
+        .as_object()
+        .ok_or(PrepareTextError::InvalidRequest)?
+        .clone();
+    if let Some(history) = fields.remove("provider_history") {
+        if history != json!(false) {
+            return Err(PrepareTextError::Unsupported);
+        }
+    }
+    if let Some(since) = fields.remove("connector_available_since") {
+        if since.as_f64() != Some(0.) {
+            return Err(PrepareTextError::Unsupported);
+        }
+    }
+    let normalized = Value::Object(fields);
+    crate::primary_approved_replay::parse_approved_replay(&normalized)?;
+    Ok(normalized)
+}

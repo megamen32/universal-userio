@@ -101,3 +101,8 @@ mod token_custody;
 #[cfg(test)]
 #[path = "configured_telegram_registry_entry_tests.rs"]
 mod tests;
+
+#[cfg(unix)]
+pub(crate) use token_custody::{
+    AuthenticatedPassiveTelegram, ConfiguredPassiveInboundRegistry, PassiveInboundError,
+};

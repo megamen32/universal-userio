@@ -105,11 +105,19 @@ impl ReadStore {
         if !expiry.matches(admitted.owner, self) {
             return Err(PendingDraftListError::ExpiryScopeMismatch);
         }
-        let limit = selected_limit.clamp(1, 200);
-        // Preserve the actual legacy SQL, including unspecified tie order
-        // for equal created_at, exact conversation JOIN (no alias inference)
-        // and the chat-key naming rules. Only the admitted owner is selected.
-        let mut statement = self.connection.prepare(
+        read_pending_rows(&self.connection, admitted.owner, selected_limit)
+    }
+}
+fn read_pending_rows(
+    connection: &rusqlite::Connection,
+    owner: &AdmittedOwner<'_>,
+    selected_limit: i64,
+) -> Result<Value, PendingDraftListError> {
+    let limit = selected_limit.clamp(1, 200);
+    // Preserve the actual legacy SQL, including unspecified tie order
+    // for equal created_at, exact conversation JOIN (no alias inference)
+    // and the chat-key naming rules. Only the admitted owner is selected.
+    let mut statement = connection.prepare(
             "SELECT d.id,d.conversation_id,d.body,d.status,d.created_at,
                     c.source,c.sender,c.identity_id,
                     COALESCE((SELECT name FROM contact_names n
@@ -120,25 +128,58 @@ impl ReadStore {
              WHERE d.user_id=?1 AND d.status='proposed'
              ORDER BY d.created_at DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![admitted.owner.user_id(), limit], |r| {
-            Ok(PendingDraftRow {
-                id: r.get(0)?,
-                conversation_id: r.get(1)?,
-                body: r.get(2)?,
-                status: r.get(3)?,
-                created_at: r.get(4)?,
-                source: r.get(5)?,
-                sender: r.get(6)?,
-                identity_id: r.get(7)?,
-                display_name: r.get(8)?,
-            })
-        })?;
-        let mut result = Vec::new();
-        for row in rows {
-            result.push(project_row(row?)?);
-        }
-        Ok(json!({"drafts": result}))
+    let rows = statement.query_map(params![owner.user_id(), limit], |r| {
+        Ok(PendingDraftRow {
+            id: r.get(0)?,
+            conversation_id: r.get(1)?,
+            body: r.get(2)?,
+            status: r.get(3)?,
+            created_at: r.get(4)?,
+            source: r.get(5)?,
+            sender: r.get(6)?,
+            identity_id: r.get(7)?,
+            display_name: r.get(8)?,
+        })
+    })?;
+    let mut result = Vec::new();
+    for row in rows {
+        result.push(project_row(row?)?);
     }
+    Ok(json!({"drafts": result}))
+}
+
+/// Called only by the actual retained direct GET composition after its
+/// authenticated owner-wide expiry. Reuse exactly the prior stored projection.
+pub(crate) fn direct_http_pending_projection(
+    store: &ReadStore,
+    owner: &AdmittedOwner<'_>,
+    raw: &str,
+) -> Result<Value, ()> {
+    let parsed = crate::private_read_target::parse_read_target(raw).map_err(|_| ())?;
+    if parsed.path != "/v1/drafts/pending" {
+        return Err(());
+    }
+    let limit = get::selected_limit(&parsed.query_pairs());
+    let snapshot = store.connection.unchecked_transaction().map_err(|_| ())?;
+    if !snapshot.is_readonly("main").map_err(|_| ())?
+        || !snapshot
+            .query_row("PRAGMA query_only", [], |r| r.get::<_, bool>(0))
+            .map_err(|_| ())?
+    {
+        return Err(());
+    }
+    let result = read_pending_rows(&snapshot, owner, limit).map_err(|_| ())?;
+    if !crate::primary_write_transaction::operation_capability_enabled(
+        &snapshot,
+        owner.user_id(),
+        crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet,
+    )
+    .map_err(|_| ())?
+    {
+        return Err(());
+    }
+    snapshot.commit().map_err(|_| ())?;
+    Ok(result)
 }
 
 // Only the internal post-expiry GET composer uses these private types. A

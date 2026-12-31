@@ -9,7 +9,8 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     path = ROOT / "rust/userio-read-store/src/read_configured_metadata.rs"
     source = path.read_text()
     completion = path.with_name("read_configured_metadata_completion.rs").read_text()
-    both = source + completion
+    dispatch = path.with_name("read_configured_metadata_owner_dispatch.rs").read_text()
+    all_sources = source + completion + dispatch
     expected = {
         "/v1/preferences/reading": ("Reading", "ReadingPreference"),
         "/v1/preferences/ai": ("Ai", "AiPreference"),
@@ -17,7 +18,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         "/v1/preferences/send": ("Send", "SendPreference"),
         "/v1/preferences/context": ("Context", "ContextPreference"),
     }
-    assert set(re.findall(r'"(/v1/preferences/[^"]+)"', both)) == set(expected)
+    assert set(re.findall(r'"(/v1/preferences/[^"]+)"', all_sources)) == set(expected)
     for route, (variant, verified) in expected.items():
         assert f'"{route}" => Some(Self::{variant})' in source
         assert f'Self::{variant} => "{route}"' in source
@@ -30,21 +31,27 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     assert 'raw_target == self.raw_target() && parsed.decoded_query.is_empty()' in source
     assert '!bound.target.matches_raw(bound.raw_target, &bound.parsed)' in completion
     assert ': ConfiguredMetadataTarget,' in source
-    assert 'bound.target.verified_owner_target(&query)' in re.sub(r'\s+', ' ', completion).replace(' .', '.')
+    assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
+    assert "letquery=parsed.query_pairs();" in "".join(dispatch.split())
+    assert "selected_target.verified_owner_target(&query).ok_or_else(forbidden)?" in "".join(dispatch.split())
     assert "empty_inbound_registration_witness()" in source
     assert "proves_no_inbound_match_for" in source
-    assert both.count(".observe_http_credentials(") == 2
+    assert all_sources.count(".observe_http_credentials(") == 2
     assert "PrincipalOrigin::ConfiguredService" in source
     assert "observe_configured_capabilities(verified)" in source
     assert "capabilities != bound.capabilities" in completion
     assert "std::ptr::eq(self, bound.runtime)" in completion
     assert "AdmittedOwner::from_admission(inner_facts.user_id())" in completion
-    assert both.count("AdmittedOwner::from_admission(") == 1
-    assert both.count("VerifiedCapabilityMask {") == 1
+    fixture = source.split("#[cfg(test)]\nmod claim_log_rest_tests", 1)[1].split("fn is_conversation_secretary_path", 1)[0]
+    assert all_sources.count("AdmittedOwner::from_admission(") - fixture.count("AdmittedOwner::from_admission(") == 1
+    # The new exact message-search path and the ordinary verified raw fact
+    # use the same observed mask, neither manufactures a resource grant.
+    assert all_sources.count("VerifiedCapabilityMask {") == 2
+    assert "".join(dispatch.split()).count("VerifiedCapabilityMask{read:capabilities.read,send:capabilities.send,download:capabilities.download,}") == 2
     assert 'inner_facts.role() != "owner"' in completion
-    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in completion
-    assert "pub fn " not in both
-    assert "pub(crate) fn verify_private_configured_metadata" not in both
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch
+    assert "pub fn " not in all_sources
+    assert "pub(crate) fn verify_private_configured_metadata" not in all_sources
     assert "pub(super) fn verify_private_configured_metadata" in source
     assert "pub(super) struct BoundConfiguredMetadata" in source
     native = (ROOT / "rust/userio-native-server/src/main.rs").read_text()

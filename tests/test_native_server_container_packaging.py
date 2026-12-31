@@ -107,7 +107,7 @@ def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
     for path in SOURCES:
         assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
     assert select_image_targets.select([MARKER]) == ("backend", "voice")
-    assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice")
+    assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice", "native-server")
 
 
 def test_native_core_path_dependency_and_receipt_closure():
@@ -123,7 +123,7 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
     for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
         assert f"/userio-core/{path}" in target
-    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/universal-userio/native-core-source/rust/userio-max-adapter /opt/userio-telegram-grammers -type f" in target
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/universal-userio/native-core-source/rust/userio-max-adapter /opt/universal-userio/native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f" in target
     assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
     # The candidate now compiles the reviewed bundled SQLite; the legacy
     # image may still carry system SQLite for its existing Python runtime.
@@ -586,7 +586,7 @@ def test_selected_max_factory_is_packaged_with_exact_dependency_closure():
     assert "COPY rust/userio-max-adapter/src /userio-max-adapter/src" in docker
     assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-max-adapter/src") == 2
     assert "--features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config" in docker
-    assert "native-core-source/rust/userio-max-adapter /opt/userio-telegram-grammers -type f" in docker
+    assert "native-core-source/rust/userio-max-adapter /opt/universal-userio/native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f" in docker
 
 
 def test_selected_dot_streaming_pcm_caller_is_a_revision_hash_input():
@@ -598,3 +598,66 @@ def test_selected_dot_streaming_pcm_caller_is_a_revision_hash_input():
         assert path not in container_release.backend_recovery_hash_paths("old", {})
     with patch.object(container_release, "output", return_value="\n".join([CORE_MARKER, marker])):
         assert path in container_release.backend_recovery_hash_paths("new", {})
+
+
+def test_native_candidate_compiles_all_reviewed_existing_runtime_features_without_activation():
+    import re
+    from scripts import native_writer_candidate
+    docker=(ROOT/"Dockerfile").read_text()
+    stage=docker.split("AS native-server-build",1)[1].split("FROM debian:trixie-slim AS native-server",1)[0]
+    line=next(line for line in stage.splitlines() if line.startswith("RUN cargo build --release --locked --bin userio-native-server"))
+    compiled=set(line.split("--features ",1)[1].split(","))
+    manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text().split("[features]",1)[1].split("[dependencies]",1)[0]
+    reviewed=set(re.findall(r"^([a-z0-9-]+) = \[",manifest,re.M))
+    assert compiled==reviewed
+    assert {"matrix-native-provider-config","vk-native-provider-config","yandex-native-provider-config","whatsapp-native-draft-send","sms-native-draft-send"}<=compiled
+    assert "USERIO_CONNECTORS_V1" not in native_writer_candidate.AUTH_FIELDS
+    assert "USERIO_WHATSAPP_BRIDGE_URL" not in native_writer_candidate.AUTH_FIELDS
+    assert "USERIO_SMS_GATEWAY_URL" not in native_writer_candidate.AUTH_FIELDS
+    assert 'CMD ["--configured-metadata", "--legacy-loopback-env"]' in docker
+
+def test_native_frontend_artifact_owns_exact_current_web_asset_inputs():
+    root="src/universal_userio/static/"
+    files=("index.html","landing.html","assets/userio-onboarding.css","assets/userio-onboarding-theme.js",
+           "assets/index-BxuAv54N.js","assets/index-DClPV7ZK.css",
+           "assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2","assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2",
+           "assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2","assets/geist-latin-wght-normal-BgDaEnEv.woff2",
+           "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2")
+    docker=(ROOT/"Dockerfile").read_text()
+    for name in files:
+        path=root+name
+        assert path in container_release.BACKEND_SOURCE_HASH_PATHS
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path]=="rust/userio-read-store/src/native_raw_frontend.rs"
+        assert "native-server" in select_image_targets.select([path])
+        assert path in docker
+    assert "COPY --from=native-server-build --chmod=u=rwX,go=rX /src/universal_userio/static /opt/universal-userio/src/universal_userio/static" in docker
+    import re
+    # Actual source index and styles reference only the embedded current graph.
+    index=(ROOT/root/"index.html").read_text()
+    assert {f"assets/{name}" for name in re.findall(r'(?:src|href)="/assets/([^"]+)"',index)} <= set(files)
+    for css in ("assets/index-DClPV7ZK.css","assets/userio-onboarding.css"):
+        assert {f"assets/{name}" for name in re.findall(r"([A-Za-z0-9_-]+\.woff2)",(ROOT/root/css).read_text())} <= set(files)
+
+
+def test_selected_yandex_factory_is_packaged_with_exact_dependency_closure():
+    root = "rust/userio-yandex-adapter/"
+    paths = set(git(ROOT, "ls-files", root + "Cargo.toml", root + "Cargo.lock", root + "src").splitlines())
+    assert paths == set(container_release.BACKEND_NATIVE_YANDEX_HASH_PATHS)
+    marker = runtime_release.NATIVE_YANDEX_FACTORY_MARKER
+    assert marker in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+    for path in paths:
+        assert runtime_release.native_yandex_source(path)
+        assert runtime_release.native_server_source(path)
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path] == marker
+        assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
+        assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
+    assert not runtime_release.native_yandex_source(root + "tests/yandex_wire.rs")
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, *sorted(paths)])):
+        assert not paths.intersection(container_release.backend_recovery_hash_paths("old", {}))
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, marker, *sorted(paths)])):
+        assert paths <= set(container_release.backend_recovery_hash_paths("new", {}))
+    docker = (ROOT / "Dockerfile").read_text()
+    assert "COPY rust/userio-yandex-adapter/src /userio-yandex-adapter/src" in docker
+    assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-yandex-adapter/src") == 2
+    assert "--features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config" in docker
+    assert "native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f" in docker

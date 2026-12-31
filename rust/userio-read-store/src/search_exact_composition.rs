@@ -51,6 +51,27 @@ pub(crate) fn verify_exact_body_row<'s, 'a>(
     row: SearchFinalRow,
     tokens: &[&str],
 ) -> Result<Option<VerifiedExactBodyRow<'s, 'a>>, ExactSearchError> {
+    Ok(
+        match verify_exact_body_row_with_unmatched(store, owner, row, tokens)? {
+            ExactBodyEvidence::Matched(row) => Some(row),
+            ExactBodyEvidence::Unmatched(_) => None,
+        },
+    )
+}
+
+pub(crate) enum ExactBodyEvidence<'s, 'a> {
+    Matched(VerifiedExactBodyRow<'s, 'a>),
+    Unmatched(SearchFinalRow),
+}
+
+/// Preserve the same nonmatching live row without copying body bytes, for
+/// the separate existing authorized attachment extraction proof.
+pub(crate) fn verify_exact_body_row_with_unmatched<'s, 'a>(
+    store: &'s ReadStore,
+    owner: &'a AdmittedOwner<'a>,
+    row: SearchFinalRow,
+    tokens: &[&str],
+) -> Result<ExactBodyEvidence<'s, 'a>, ExactSearchError> {
     let raw = exact_live_normalizer_input(owner, &row).map_err(ExactSearchError::Revalidation)?;
     let normalized = normalize_search_text(&raw);
     // Construct typed evidence from this live row and actual native
@@ -75,9 +96,13 @@ pub(crate) fn verify_exact_body_row<'s, 'a>(
     if !exact_live_matches(owner, &row, tokens, Some(evidence))
         .map_err(ExactSearchError::Revalidation)?
     {
-        return Ok(None);
+        return Ok(ExactBodyEvidence::Unmatched(row));
     }
-    Ok(Some(VerifiedExactBodyRow { store, owner, row }))
+    Ok(ExactBodyEvidence::Matched(VerifiedExactBodyRow {
+        store,
+        owner,
+        row,
+    }))
 }
 
 /// Internal ordered identity observation from the very same successfully
@@ -454,12 +479,14 @@ impl ReadStore {
 pub(crate) enum SelectedSearchKind {
     Exact,
     Semantic,
+    Fuzzy,
 }
 impl SelectedSearchKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Exact => "exact",
             Self::Semantic => "semantic",
+            Self::Fuzzy => "fuzzy",
         }
     }
 }

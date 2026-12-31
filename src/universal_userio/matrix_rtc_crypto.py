@@ -8,6 +8,26 @@ import secrets
 import uuid
 
 
+from .rust_core_binding import configured_read_evaluator, native_voice_matrix_crypto_response_for, CoreBindingError
+
+
+def _legacy_crypto_response(line,request_id):
+    if not line or len(line)>65536:
+        raise RuntimeError("Matrix crypto control disconnected")
+    response=json.loads(line)
+    if response.get("type")!="matrix_crypto_result" or response.get("request_id")!=request_id or response.get("error"):
+        raise RuntimeError("Matrix crypto control failed")
+    return response["result"]
+
+
+def _crypto_response_decoder():
+    evaluate=configured_read_evaluator()
+    if evaluate is None:return _legacy_crypto_response
+    decode=native_voice_matrix_crypto_response_for(evaluate)
+    if decode is None:raise CoreBindingError()
+    return decode
+
+
 class CryptoControl:
     """API-side handler: account/room/peer come only from the admitted call."""
     def __init__(self, request):
@@ -49,6 +69,7 @@ class MediaEncryption:
 
     async def rpc(self, *, key=None):
         async with self._lock:
+            decode=_crypto_response_decoder()
             request_id = str(uuid.uuid4())
             event = {"event": "matrix_crypto", "request_id": request_id, "op": "send" if key else "poll"}
             if key:
@@ -56,12 +77,7 @@ class MediaEncryption:
             self.writer.write((json.dumps(event) + "\n").encode())
             await self.writer.drain()
             line = await asyncio.wait_for(self.reader.readline(), timeout=45)
-            if not line or len(line) > 65536:
-                raise RuntimeError("Matrix crypto control disconnected")
-            response = json.loads(line)
-            if response.get("type") != "matrix_crypto_result" or response.get("request_id") != request_id or response.get("error"):
-                raise RuntimeError("Matrix crypto control failed")
-            return response["result"]
+            return decode(line,request_id)
 
     async def prepare(self):
         result = await self.rpc()

@@ -497,6 +497,8 @@ while True:
 
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
         controller = object.__new__(CallController)
+        from universal_userio.voice.agentcall_gateway_lifecycle import create_voice_gateway_lifecycle
+        controller._voice_lifecycle = create_voice_gateway_lifecycle()
         controller.config = SimpleNamespace(request_timeout=1)
 
         async def handle(reader, writer):

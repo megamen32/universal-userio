@@ -17,4 +17,5 @@ rust/userio-native-server/target
 rust/userio-read-store/target
 rust/userio-provider-http/target
 rust/userio-max-adapter/target
+rust/userio-yandex-adapter/target
 connectors/telegram-grammers/target

@@ -10,7 +10,7 @@ use super::{
     read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
     RetainedDatabaseDescriptor, StagedRehearsalError, StagedWal,
 };
-use crate::ReadStore;
+use crate::{ReadStore,read_process_startup::trusted_composition::NativeReadRuntimeHandle};
 use rusqlite::{Connection, OpenFlags};
 
 pub(in super::super) struct ActivatedStageWriter {
@@ -85,8 +85,10 @@ impl ActivatedStageWriter {
                 .ok()
                 .as_ref()
                 == Some(&read.descriptor)
-            && read.store.connection.path() == self.stage.selected.absolute.to_str()
-            && read.store.connection.is_readonly("main").ok() == Some(true)
+            && read.runtime.retained_stage_store().connection.path() == self.stage.selected.absolute.to_str()
+            && read.runtime.retained_stage_store().connection.is_readonly("main").ok() == Some(true)
+            && read.runtime.retained_stage_store().connection.is_autocommit()
+            && read.runtime.retained_stage_store().connection.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0)).ok()==Some(true)
     }
     pub(in super::super) fn attach_read_store(
         self,
@@ -126,7 +128,8 @@ impl ActivatedStageWriter {
             .ok_or(Refused)?;
         let descriptor =
             observe_database_role_descriptor(&now, number, libc::O_RDONLY).map_err(|_| Refused)?;
-        let store = ReadStore { connection: reader };
+        let runtime=NativeReadRuntimeHandle::from_retained_stage_reader(ReadStore {connection:reader})
+            .map_err(|_|Refused)?;
         let wal = observe_sidecar_roles(&suffix_path(&stage.selected.absolute, "-wal"), 2)
             .map_err(|_| Refused)?
             .ok_or(Refused)?;
@@ -134,13 +137,13 @@ impl ActivatedStageWriter {
             .map_err(|_| Refused)?
             .ok_or(Refused)?;
         let read = StageReadBinding {
-            store,
+            runtime,
             descriptor,
             wal,
             shm,
         };
         self.recheck(Some(&read), false)?;
-        Ok(ActivatedPrimaryStage { writer: self, read })
+        Ok(ActivatedPrimaryStage { writer: self, read, #[cfg(feature="sms-native-provider-config")] sms_acceptance:None })
     }
     fn recheck(
         &self,
@@ -250,7 +253,7 @@ impl ActivatedStageWriter {
 }
 
 struct StageReadBinding {
-    store: ReadStore,
+    runtime: NativeReadRuntimeHandle,
     descriptor: RetainedDatabaseDescriptor,
     wal: ObservedSidecar,
     shm: ObservedSidecar,
@@ -258,6 +261,38 @@ struct StageReadBinding {
 pub(crate) struct ActivatedPrimaryStage {
     writer: ActivatedStageWriter,
     read: StageReadBinding,
+    #[cfg(feature="sms-native-provider-config")]
+    sms_acceptance:Option<SmsStageAcceptance>,
+}
+#[cfg(feature="sms-native-provider-config")]
+pub(super) struct SmsStageAcceptance {
+    endpoint:String,
+    interval:f64,
+    next_due:f64,
+    failures:u32,
+    poisoned:bool,
+}
+#[cfg(feature="sms-native-provider-config")]
+impl SmsStageAcceptance {
+    pub(super) fn select(endpoint:&str)->Result<Self,&'static str>{
+        let selected=std::env::var("USERIO_SMS_GATEWAY_URL").map_err(|_|"selected SMS fixture unavailable")?;
+        if selected!=endpoint || std::env::var("USERIO_SMS_GATEWAY_TOKEN").ok().filter(|v|!v.is_empty()).is_none(){
+            return Err("selected SMS fixture changed");
+        }
+        let interval=std::env::var("USERIO_SMS_POLL_INTERVAL_SECONDS").unwrap_or_else(|_|"5".to_owned()).trim().parse::<f64>().map_err(|_|"invalid SMS fixture interval")?;
+        if !interval.is_finite()||interval<=0.0||interval>3600.0{return Err("invalid SMS fixture interval");}
+        Ok(Self{endpoint:endpoint.to_owned(),interval,next_due:0.,failures:0,poisoned:false})
+    }
+    fn observe(&mut self, completed_at:f64, failed:bool)->Result<(),&'static str>{
+        if !completed_at.is_finite(){self.poisoned=true;return Err("SMS worker clock unavailable");}
+        let delay=if failed{
+            self.failures=self.failures.saturating_add(1);
+            self.interval.max(2_f64.powi(self.failures.min(6) as i32)).min(60.)
+        }else{self.failures=0;self.interval};
+        self.next_due=completed_at+delay;
+        if !self.next_due.is_finite(){self.poisoned=true;return Err("SMS worker clock unavailable");}
+        Ok(())
+    }
 }
 impl ActivatedPrimaryStage {
     pub(in super::super) fn activation_evidence(
@@ -268,12 +303,12 @@ impl ActivatedPrimaryStage {
     }
     #[cfg(feature = "raw-http-transport")]
     pub(crate) fn verify_poll_read_owner(&self, store: &ReadStore)
-        -> Result<(&str, &str), StagedRehearsalError> {
-        if !std::ptr::eq(store, &self.read.store) {
+        -> Result<(&str, &str, usize), StagedRehearsalError> {
+        if !std::ptr::eq(store, self.read.runtime.retained_stage_store()) {
             return Err(StagedRehearsalError::ActivationIndeterminate);
         }
         self.writer.recheck(Some(&self.read), false)?;
-        Ok((&self.writer.owner.id, &self.writer.owner.username))
+        Ok((&self.writer.owner.id, &self.writer.owner.username, &self.writer.stage.connection as *const Connection as usize))
     }
 
     #[cfg(feature = "raw-http-transport")]
@@ -284,7 +319,7 @@ impl ActivatedPrimaryStage {
             &mut Connection,
         ) -> R,
     ) -> Result<R, StagedRehearsalError> {
-        let store = &self.read.store;
+        let store = self.read.runtime.retained_stage_store();
         let owner = store.observe_retained_stage_owner(self)
             .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
         let result = call(store, &owner, &mut self.writer.stage.connection);
@@ -294,14 +329,59 @@ impl ActivatedPrimaryStage {
         Ok(result)
     }
 
+    #[cfg(feature="sms-native-provider-config")]
+    pub(super) fn set_sms_acceptance(&mut self, worker:Option<SmsStageAcceptance>){self.sms_acceptance=worker;}
+
+    /// Only the exact private activation intent can select this isolated
+    /// worker. Ordinary stage rehearsal/listener never polls from env alone.
+    #[cfg(all(feature="raw-http-transport",feature="sms-native-provider-config"))]
+    pub(crate) fn poll_sms_acceptance(&mut self,mut clock:impl FnMut()->f64)->Result<(),&'static str>{
+        let Some(mut worker)=self.sms_acceptance.take() else{return Ok(());};
+        let now=clock();
+        let outcome=(||{
+            if worker.poisoned || !now.is_finite(){return Err("SMS worker requires recovery");}
+            if now<worker.next_due{return Ok(());}
+            if std::env::var("USERIO_SMS_GATEWAY_URL").ok().as_deref()!=Some(worker.endpoint.as_str()){
+                worker.poisoned=true;return Err("selected SMS fixture changed");
+            }
+            let actual=self.with_connected_owner(|store,owner,writer|crate::configured_owner_principal::configured_sms_enrollment_observation::run_selected_sms_history(store,owner,writer,None)).map_err(|_|"SMS worker custody changed")?;
+            let failed=match actual{
+                Ok(_)=>false,
+                Err(error) if error.reason.fatal()=>{worker.poisoned=true;return Err("SMS worker commit or readback indeterminate");}
+                Err(_)=>true,
+            };
+            worker.observe(clock(),failed)
+        })();
+        if outcome.is_err(){worker.poisoned=true;}
+        self.sms_acceptance=Some(worker);
+        outcome
+    }
+
+    pub(crate) fn with_read_runtime<R>(&self,call:impl FnOnce(&NativeReadRuntimeHandle)->R)
+        ->Result<R,StagedRehearsalError> {
+        self.writer.recheck(Some(&self.read),false)?;
+        let result=call(&self.read.runtime);
+        self.writer.recheck(Some(&self.read),false)?;
+        Ok(result)
+    }
+
     // Only the actual stage producer creates this handle. Every dispatch
     // receives the exact read connection and still-retained writer together.
     pub(crate) fn with_primary<R>(
         &mut self,
         call: impl FnOnce(&ReadStore, &mut Connection) -> R,
     ) -> Result<R, StagedRehearsalError> {
+        self.with_primary_runtime(|runtime, writer| call(runtime.retained_stage_store(), writer))
+    }
+
+    /// The same activated read runtime owns the existing search coverage cache.
+    /// No secondary reader or per-request replacement is opened.
+    pub(crate) fn with_primary_runtime<R>(
+        &mut self,
+        call: impl FnOnce(&NativeReadRuntimeHandle, &mut Connection) -> R,
+    ) -> Result<R, StagedRehearsalError> {
         self.writer.recheck(Some(&self.read), false)?;
-        let result = call(&self.read.store, &mut self.writer.stage.connection);
+        let result = call(&self.read.runtime, &mut self.writer.stage.connection);
         self.writer.recheck(Some(&self.read), false)?;
         Ok(result)
     }

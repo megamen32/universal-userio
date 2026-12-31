@@ -95,7 +95,7 @@ fn stored_media(
     message: &Message,
     include_images: bool,
 ) -> Result<(Vec<Value>, Vec<Value>), PlainReadError> {
-    use PlainReadError::{Unavailable, Unsupported};
+    use PlainReadError::Unavailable;
     validate_message_attachments_read_snapshot(snapshot).map_err(|_| Unavailable)?;
     let mut statement = snapshot.prepare(
         "SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
@@ -132,7 +132,22 @@ fn stored_media(
     if metadata.len() > 100 {
         return Err(Unavailable);
     }
-    let adapter = message.source.split(':').next().unwrap_or("");
+    let delivery =
+        stored_read_media_delivery(&message.source, &message.id, &metadata, include_images)?;
+    Ok((metadata, delivery))
+}
+
+/// Shared legacy metadata-only delivery. Images that need actual content
+/// remain unsupported, while caller opt-out and stored audio transcript facts
+/// never invoke a provider or download.
+pub(crate) fn stored_read_media_delivery(
+    source: &str,
+    message_id: &str,
+    metadata: &[Value],
+    include_images: bool,
+) -> Result<Vec<Value>, PlainReadError> {
+    use PlainReadError::{Unavailable, Unsupported};
+    let adapter = source.split(':').next().unwrap_or("");
     let adapter = if matches!(adapter, "gmail" | "email") {
         "mail"
     } else {
@@ -156,12 +171,12 @@ fn stored_media(
             continue;
         }
         let mut item = json!({
-            "message_id": message.id,
+            "message_id": message_id,
             "attachment_idx": attachment["idx"],
             "kind": if kind.is_empty() { if is_image { "image" } else { "audio" } } else { &kind },
         });
-        if !message.id.is_empty() && !adapter.is_empty() {
-            item["file_ref"] = json!(format!("{adapter}:{}", message.id));
+        if !message_id.is_empty() && !adapter.is_empty() {
+            item["file_ref"] = json!(format!("{adapter}:{message_id}"));
         }
         if is_image {
             // Explicit opt-out is the only supported image branch here. A
@@ -197,7 +212,85 @@ fn stored_media(
         }
         delivery.push(item);
     }
-    Ok((metadata, delivery))
+    Ok(delivery)
+}
+
+pub(crate) struct StoredChatRead<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) channel: Option<&'a str>,
+    pub(crate) ignored: Vec<&'a str>,
+    pub(crate) include_images: bool,
+}
+
+pub(crate) fn stored_adapter_source_matches(channel: Option<&str>, source: &str) -> bool {
+    match channel {
+        None => true,
+        Some("mail") => {
+            matches!(source, "mail" | "email" | "gmail")
+                || source.starts_with("gmail:")
+                || source.starts_with("email:")
+        }
+        Some("matrix") => source == "matrix" || source.starts_with("matrix:"),
+        Some(channel) => source == channel,
+    }
+}
+
+/// Actual StoredChannelAdapter chat branch only. Explicit provider overrides
+/// and pagination require the existing provider path, never a stored fallback.
+pub(crate) fn parse_stored_chat_read(args: &Value) -> Result<StoredChatRead<'_>, PlainReadError> {
+    use PlainReadError::{Invalid, Unsupported};
+    let ignored = match args.get("ignored_chats") {
+        None => vec![],
+        Some(v) => v
+            .as_array()
+            .filter(|v| v.len() <= 100)
+            .ok_or(Invalid(
+                "ignored_chats must be an array of at most 100 chat ids",
+            ))?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(strip)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(Invalid("ignored_chats must contain non-empty chat ids"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let optional = |key| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(strip)
+            .filter(|s| !s.is_empty())
+    };
+    let channel = optional("channel");
+    if !matches!(
+        channel,
+        None | Some("mail" | "whatsapp" | "matrix" | "vk" | "sms" | "dion")
+    ) {
+        return Err(Unsupported);
+    }
+    if args.get("before_id").is_some_and(|v| !v.is_null())
+        || args.get("history_limit").is_some_and(|v| !v.is_null())
+    {
+        return Err(Invalid("history pagination requires channel=telegram"));
+    }
+    let id = optional("chat_id").ok_or(Invalid("provide exactly one of chat_id or message_id"))?;
+    if optional("message_id").is_some() {
+        return Err(Invalid("provide exactly one of chat_id or message_id"));
+    }
+    if args.get("include_images").is_some_and(|v| !v.is_boolean()) {
+        return Err(Invalid("include_images must be a boolean"));
+    }
+    Ok(StoredChatRead {
+        id,
+        channel,
+        ignored,
+        include_images: args
+            .get("include_images")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    })
 }
 
 impl ReadStore {
@@ -274,16 +367,7 @@ impl ReadStore {
             return Err(Invalid("message_id is ambiguous; provide channel"));
         }
         let row = rows.pop().ok_or(Invalid("message not found"))?;
-        let matches = match channel {
-            None => true,
-            Some("mail") => {
-                matches!(row.source.as_str(), "mail" | "email" | "gmail")
-                    || row.source.starts_with("gmail:")
-                    || row.source.starts_with("email:")
-            }
-            Some("matrix") => row.source == "matrix" || row.source.starts_with("matrix:"),
-            Some(channel) => row.source == channel,
-        };
+        let matches = stored_adapter_source_matches(channel, &row.source);
         if !matches {
             return Err(Invalid("message not found"));
         }

@@ -28,7 +28,7 @@ def test_legacy_configured_comparison_keeps_malformed_trailing_whitespace():
 
 
 def test_source_crosschecks_maintained_parser_but_keeps_raw_value_span():
-    source = RUST.read_text()
+    source = RUST.read_text() + RUST.with_name("raw_http_head_wire.rs").read_text()
     assert "httparse::Request::new" in source
     assert "httparse::Status::Complete" in source
     assert r'strip_suffix("\r\n\r\n")' in source

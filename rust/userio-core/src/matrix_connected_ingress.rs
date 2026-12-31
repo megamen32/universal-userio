@@ -1,7 +1,7 @@
 //! Pure direct InboxMessage relation used by the legacy connected Matrix
 //! worker. This is not the external JSON inbox decoder: the worker calls
 //! InboxMessage directly, preserving body whitespace and signed timestamps.
-//! No admission, receipt, effect, cursor, or public content accessor.
+//! No admission, receipt, effect or cursor. Untrusted normalized data view only.
 use crate::matrix_adapter_core::{Direction, Message};
 use crate::matrix_connected_metadata::{project_connected, CursorPresence};
 use serde_json::Value;
@@ -25,6 +25,42 @@ pub struct ProjectedConnectedMatrixInbox {
     conversation_kind: &'static str,
     route_hint: &'static str,
     reconciliation: bool,
+}
+
+/// Pure normalized input data, not a selected provider receipt. The
+/// backend only stages it from its actual retained captured Matrix page.
+pub struct MatrixInboxRow<'a> {
+    pub source: &'a str,
+    pub account_ref: &'a str,
+    pub message_id: &'a str,
+    pub sender: &'a str,
+    pub body: &'a str,
+    pub received_at: f64,
+    pub peer_id: &'a str,
+    pub direction: &'static str,
+    pub conversation_kind: &'static str,
+    pub route_hint: &'static str,
+    pub reconciliation: bool,
+}
+impl ProjectedConnectedMatrixInbox {
+    pub fn row(&self) -> MatrixInboxRow<'_> {
+        MatrixInboxRow {
+            source: &self.source,
+            account_ref: &self.account_ref,
+            message_id: &self.message_id,
+            sender: &self.sender,
+            body: &self.body,
+            received_at: self.received_at,
+            peer_id: &self.peer_id,
+            direction: match self.direction {
+                Direction::Incoming => "incoming",
+                Direction::Outgoing => "outgoing",
+            },
+            conversation_kind: self.conversation_kind,
+            route_hint: self.route_hint,
+            reconciliation: self.reconciliation,
+        }
+    }
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> Result<&'a str, MatrixIngressProjectionError> {
@@ -162,4 +198,29 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn actual_pure_matrix_projection_exposes_only_untrusted_normalized_row_for_writer() {
+    let own = "@owner:fixture.invalid";
+    let rows = [
+        serde_json::json!({"room_id":"!room:fixture.invalid","event_id":"$one","sender":own,"body":"  fixture  ","received_at":-2.0,"direction":"outgoing"}),
+    ];
+    let projected = project_connected_inbox(
+        "matrix:fixture",
+        own,
+        &["!room:fixture.invalid"],
+        &rows,
+        true,
+        || None,
+    )
+    .unwrap();
+    let row = projected[0].row();
+    assert_eq!(row.message_id, "!room:fixture.invalid:$one");
+    assert_eq!(row.peer_id, "!room:fixture.invalid");
+    assert_eq!(row.body, "  fixture  ");
+    assert_eq!(row.received_at, -2.0);
+    assert_eq!(row.direction, "outgoing");
+    assert!(!row.reconciliation);
 }

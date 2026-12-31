@@ -3,11 +3,9 @@
 The existing systemd service manager owns one bounded job per immutable call.
 It survives gateway restarts; no model/tool turn or phone action is replayed.
 """
-import audioop
 from functools import lru_cache
 import io
 import json
-import math
 import os
 from pathlib import Path
 import struct
@@ -21,24 +19,17 @@ from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_t
 from universal_userio.limits import Limits, limits_from_sources
 from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
-CHUNK_SECONDS=60
-JOB_SECONDS=1100
-SUBMIT_MAX_ATTEMPTS=3
+from universal_userio.voice.agentcall_transcription_chunk import CHUNK_SECONDS, create_transcription_cursor, digital_silence
+from universal_userio.voice.agentcall_transcription_segments import recognized_segments
 
 
 def write_bytes(path, payload):
     from agentcall_recording import archive_guard
-    temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    # Account for both the previous result and its atomic replacement.
-    with archive_guard(path.parent.parent,len(payload)):
-        try:
-            fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-            with os.fdopen(fd,'wb') as f:
-                f.write(payload);f.flush();os.fsync(f.fileno())
-            owner=path.parent.stat()
-            if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
-            os.replace(temporary,path)
-        finally:temporary.unlink(missing_ok=True)
+    from universal_userio.voice.agentcall_transcription_publication import transcription_artifact_writer
+    writer=transcription_artifact_writer()
+    # Existing archive lock accounts for both old and replacement artifact.
+    with archive_guard(path.parent.parent,0) as reserve:
+        _write_owned_bytes_locked(path,payload,reserve,writer)
 
 
 def write_json(path, data):
@@ -81,18 +72,46 @@ def _start_transcription(job):
                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
 
 
-def _write_json_locked(path, data):
+def _write_json_locked(path, data, reserve):
+    from universal_userio.voice.agentcall_transcription_claim import transcription_job_writer
+    writer=transcription_job_writer()
+    payload=json.dumps(data,ensure_ascii=False,indent=2).encode()
+    _write_owned_bytes_locked(path,payload,reserve,writer)
+
+
+def _same_open_bytes(fd,payload):
+    view=memoryview(payload)
+    return all(os.pread(fd,min(65536,len(view)-offset),offset)==view[offset:offset+65536]
+               for offset in range(0,len(view),65536))
+
+
+def _write_owned_bytes_locked(path,payload,reserve,writer):
+    reserve(len(payload))
     temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    fd=os.open(temporary,os.O_RDWR|os.O_CREAT|os.O_EXCL,0o600)
     try:
-        with os.fdopen(fd,'wb') as f:
-            f.write(json.dumps(data,ensure_ascii=False,indent=2).encode())
-            f.flush();os.fsync(f.fileno())
-        owner=path.parent.stat()
-        if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
-        os.replace(temporary,path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        with os.fdopen(fd,'w+b',buffering=0 if writer else 65536) as f:
+            owner=path.parent.stat()
+            if os.geteuid()==0:os.fchown(f.fileno(),owner.st_uid,owner.st_gid)
+            if writer is None:
+                f.write(payload);f.flush();os.fsync(f.fileno())
+            else:
+                got=writer(f,payload)
+                if type(got) is not int or got!=len(payload):raise ValueError('invalid transcription write readback')
+            observed=os.fstat(f.fileno())
+            if observed.st_size!=len(payload) or not _same_open_bytes(f.fileno(),payload):
+                raise ValueError('invalid transcription write readback')
+            candidate=temporary.stat(follow_symlinks=False)
+            if (candidate.st_dev,candidate.st_ino)!=(observed.st_dev,observed.st_ino):
+                raise ValueError('invalid transcription temporary identity')
+            os.replace(temporary,path)
+            retained=path.stat(follow_symlinks=False)
+            if (retained.st_dev,retained.st_ino)!=(observed.st_dev,observed.st_ino) or not _same_open_bytes(f.fileno(),payload):
+                raise ValueError('invalid transcription retained readback')
+            directory_fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(directory_fd)
+            finally:os.close(directory_fd)
+    finally:temporary.unlink(missing_ok=True)
 
 
 # REMOVE_AFTER 2027-02-14: replace the Python transcription-job owner/spawn path with the Rust durable job runner;
@@ -100,32 +119,25 @@ def _write_json_locked(path, data):
 def submit_transcription(value):
     path,data=validate_manifest(value)
     from agentcall_recording import archive_guard
+    from universal_userio.voice.agentcall_transcription_claim import transcription_claim_operations
+    reserve,fail=transcription_claim_operations()
     claim=path.parent/'transcription-job.json'
-    with archive_guard(path.parent.parent,0):
-        if claim.exists():
-            job=json.loads(claim.read_text())
-            if job.get('status') != 'SUBMIT_FAILED':
-                return job
-            attempts=int(job.get('submitAttempts',1))
-            if attempts >= SUBMIT_MAX_ATTEMPTS:
-                return job
-        else:
-            job={'callId':data['callId'],
-                 'unit':'agentcall-transcribe@'+data['callId']+'.service',
-                 'submitAttempts':0}
-        job['submitAttempts']=int(job.get('submitAttempts',0))+1
-        job['status']='QUEUED'
-        _write_json_locked(claim,job)
+    call=data['callId']
+    if call!=path.parent.name:raise ValueError('recording call mismatch')
+    with archive_guard(path.parent.parent,0) as reserve_bytes:
+        previous=json.loads(claim.read_text()) if claim.exists() else None
+        if claim.exists() and type(previous) is not dict:raise ValueError('invalid transcription claim')
+        dispatch,job=reserve(call,previous)
+        if not dispatch:return job
+        _write_json_locked(claim,job,reserve_bytes)
     reserved_attempt=job['submitAttempts']
     try:
         _start_transcription(job)
     except Exception as error:
-        with archive_guard(path.parent.parent,0):
+        with archive_guard(path.parent.parent,0) as reserve_bytes:
             current=json.loads(claim.read_text())
-            if (current.get('status') == 'QUEUED'
-                    and current.get('submitAttempts') == reserved_attempt):
-                current.update(status='SUBMIT_FAILED',error=type(error).__name__)
-                _write_json_locked(claim,current)
+            updated=fail(call,current,reserved_attempt,type(error).__name__)
+            if updated is not None:_write_json_locked(claim,updated,reserve_bytes)
         raise RuntimeError('post-call transcription could not be queued') from None
     return job
 
@@ -168,34 +180,6 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     result=json.loads(raw)
     text=result.get('text')
     if not isinstance(text,str):raise ValueError('STT response missing text')
-    return result
-
-
-def digital_silence(pcm):
-    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
-
-
-def recognized_segments(value, offset, duration):
-    if isinstance(value,str):value={'text':value}
-    if not isinstance(value,dict) or not isinstance(value.get('text'),str):
-        raise ValueError('STT text contract')
-    if 'segments' not in value:
-        # Preserve text-only responses, but never call their whole chunk a
-        # speech interval or infer overlap from it.
-        return [{'start':offset,'end':offset+duration,'text':value['text'].strip(),
-                 'timingSource':'chunk'}] if value['text'].strip() else []
-    items=value['segments']
-    if not isinstance(items,list) or len(items)>1000:raise ValueError('STT segment capacity')
-    result=[]
-    for item in items:
-        if not isinstance(item,dict) or not isinstance(item.get('text'),str):raise ValueError('STT segment text')
-        begin,end=item.get('start'),item.get('end')
-        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (begin,end)):
-            raise ValueError('STT segment timestamp')
-        if not 0<=begin<min(end,duration) or end>duration+0.02:raise ValueError('STT segment outside audio')
-        if item['text'].strip():result.append({'start':offset+begin,'end':offset+min(end,duration),
-            'text':item['text'].strip(),'timingSource':'provider_segment'})
-    if value['text'].strip() and not result:raise ValueError('STT text without timed segments')
     return result
 
 
@@ -283,16 +267,28 @@ def write_timeline(directory,result,suffix):
 
 
 def finish_job(claim, result):
-    if not claim.exists():return
-    job=json.loads(claim.read_text())
-    # A recovered systemd submission error is history, not a failed result.
-    # Reconcile cached results without submitting audio to the provider again.
-    previous_error=job.pop('error',None)
-    if previous_error and job.get('status') in ('SUBMIT_FAILED','COMPLETE'):
-        job.setdefault('submissionError',previous_error)
-    job['status']=result['status']
-    if result.get('error'):job['error']=result['error']
-    write_json(claim,job)
+    from agentcall_recording import archive_guard
+    from universal_userio.voice.agentcall_transcription_claim import transcription_complete_operation
+    with archive_guard(claim.parent.parent,0) as reserve_bytes:
+        if not claim.exists():return
+        call=claim.parent.name
+        job=json.loads(claim.read_text())
+        if claim.name=='transcription-job.json':
+            if job.get('unit')!='agentcall-transcribe@'+call+'.service':
+                raise ValueError('transcription job unit mismatch')
+            output=claim.parent/'transcript.json'
+        elif claim.name in ('timeline-job-v2.json','timeline-job-v3.json'):
+            version=claim.name[-6:-5]
+            if job.get('purpose')!='parallel speech timelines '+version:
+                raise ValueError('transcription timeline job purpose mismatch')
+            output=claim.parent/('transcript-v'+version+'.json')
+        else:raise ValueError('unknown transcription job name')
+        if json.loads(output.read_text())!=result:
+            raise ValueError('transcription terminal receipt changed')
+        complete=transcription_complete_operation()
+        terminal={key:result[key] for key in ("callId","status","error") if key in result}
+        updated=complete(call,job,terminal)
+        _write_json_locked(claim,updated,reserve_bytes)
 
 
 # REMOVE_AFTER 2027-02-14: retire Python transcription/timeline orchestration after native output and interruption parity;
@@ -332,18 +328,17 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     try:
         for role in ('caller','assistant'):
             with wave.open(str(path.parent/data['tracks'][role]),'rb') as w:
-                position=0;rate=w.getframerate()
+                rate=w.getframerate()
+                cursor=create_transcription_cursor(rate)
                 while True:
                     pcm=w.readframes(CHUNK_SECONDS*rate)
                     if not pcm:break
-                    if time.monotonic()-start>JOB_SECONDS:raise TimeoutError('transcription deadline')
-                    seconds=len(pcm)/(2*rate)
-                    if not digital_silence(pcm):
-                        segments=recognized_segments(request(pcm,rate),position/rate,seconds)
+                    offset,seconds,admitted=cursor.next(pcm,time.monotonic()-start)
+                    if admitted:
+                        segments=recognized_segments(request(pcm,rate),offset,seconds)
                         if segments:
                             result['tracks'][role]['segments'].extend(segments)
                             write_json(output,result)
-                    position+=len(pcm)//2
         result['status']='COMPLETE' if result['recordingComplete'] else 'INCOMPLETE'
     except Exception as error:
         result.update(status='INCOMPLETE',error=type(error).__name__)
@@ -354,7 +349,8 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     result['timelineStatus']='UNAVAILABLE' if any(s.get('timingSource')!='provider_segment'
         for track in result['tracks'].values() for s in track['segments']) else 'AVAILABLE'
     result['timingGranularity']='provider speech segments; not individual words'
-    write_json(output,result)
+    # Terminal JSON is the durable completion marker. Publish the exact
+    # derived artifacts first; an interruption leaves PROCESSING on disk.
     text=[]
     for role in ('caller','assistant'):
         text.append(result['tracks'][role]['label']+':')
@@ -362,6 +358,7 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
         text.append('')
     write_bytes(path.parent/('transcript'+suffix+'.txt'),'\n'.join(text).encode())
     write_timeline(path.parent,result,suffix)
+    write_json(output,result)
     finish_job(claim,result)
     return result
 

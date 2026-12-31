@@ -47,7 +47,8 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
             LexicalStructure,
             SemanticV1,
             SemanticV2,
-            SemanticTriggers
+            SemanticTriggers,
+            AutoReplyRules
         ]
     );
     assert_eq!(pending.missing(), MISSING);

@@ -3,7 +3,6 @@
 //! rules only; no new account/route/send grant. Exact scope/readback.
 use super::{InboundMessageRow, InboundWriteError, SelectedIngressAccount};
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
 use userio_core::peer_identity::{conversation_key, PeerLexemes};
 
 #[derive(PartialEq)]
@@ -28,6 +27,24 @@ fn canonical_key(
             }
             (peer, "", "")
         }
+        SelectedIngressAccount::Matrix { .. } => {
+            if !super::canonical_matrix_room(peer) {
+                return Err(Scope);
+            }
+            (peer, "", "")
+        }
+        SelectedIngressAccount::Yandex{peer_id,..}=>{
+            if peer!=peer_id || !super::yandex_identity(peer){return Err(Scope);}
+            (peer,"","")
+        }
+        SelectedIngressAccount::Vk{peer_id,..}=>{
+            if peer!=peer_id || !super::vk_peer(peer){return Err(Scope);}
+            (peer,"","")
+        }
+        SelectedIngressAccount::Sms => {
+            if peer.is_empty() || peer.chars().any(char::is_control) {return Err(Scope);}
+            ("",peer,folded.as_str())
+        }
         SelectedIngressAccount::Gmail { .. } => {
             if !peer.is_ascii()
                 || userio_core::native_himalaya_sender::canonical_sender_address(peer)
@@ -48,7 +65,7 @@ fn canonical_key(
         sender,
         sender_folded,
         telegram_numeric_peer: false,
-        native_sms: false,
+        native_sms: matches!(account,SelectedIngressAccount::Sms),
     }))
 }
 fn read_exact(
@@ -89,7 +106,10 @@ fn require_scope(
 ) -> Result<(), InboundWriteError> {
     use InboundWriteError::Scope;
     let peer_matches = match account {
-        SelectedIngressAccount::Max { .. } => actual.peer == peer,
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Vk{..} | SelectedIngressAccount::Yandex{..} => {
+            actual.peer == peer
+        }
+        SelectedIngressAccount::Sms => actual.peer.is_empty() || actual.peer==peer,
         SelectedIngressAccount::Gmail { .. } => {
             actual.peer.is_empty()
                 || actual.peer == peer
@@ -104,7 +124,7 @@ fn require_scope(
             actual.kind.as_str(),
             "direct" | "group" | "channel" | "unknown"
         )
-        || matches!(account, SelectedIngressAccount::Gmail { .. })
+        || matches!(account, SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms)
             && !matches!(actual.kind.as_str(), "direct" | "unknown")
     {
         return Err(Scope);
@@ -157,7 +177,7 @@ pub(super) fn conversation(
     peer: &str,
 ) -> Result<String, InboundWriteError> {
     let existing = resolve(db, owner, account, peer)?.ok_or(InboundWriteError::Unsupported)?;
-    if existing.kind == "unknown" {
+    if existing.kind == "unknown" && !matches!(account, SelectedIngressAccount::Matrix { .. }) {
         return Err(InboundWriteError::Unsupported);
     }
     Ok(existing.id)
@@ -193,6 +213,10 @@ fn policy_for(
             match account {
                 SelectedIngressAccount::Max { .. } => "max",
                 SelectedIngressAccount::Gmail { .. } => "email-read-only",
+                SelectedIngressAccount::Matrix { .. } => "matrix-read-only",
+                SelectedIngressAccount::Sms => "sms",
+                SelectedIngressAccount::Vk{..}=>"vk-personal-read-only",
+                SelectedIngressAccount::Yandex{..}=>"manual",
             }
             .to_owned(),
             "approve".to_owned(),
@@ -208,8 +232,7 @@ fn policy_for(
     })
 }
 fn deterministic_id(owner: &str, key: &str) -> String {
-    let digest = format!("{:x}", Sha256::digest(format!("{owner}\0{key}").as_bytes()));
-    format!("conv_{}", &digest[..24])
+    crate::create_conversation_key_candidate::deterministic_local_id(owner,key)
 }
 fn presentation_policy(
     db: &Connection,
@@ -269,13 +292,22 @@ pub(super) fn ensure_first_contact(
         || row.sender.is_empty()
         || !account.valid_key(row.peer_id, row.message_id)
         || !matches!(row.direction, "incoming" | "outgoing")
-        || !matches!(kind, "direct" | "group")
-        || matches!(account, SelectedIngressAccount::Gmail { .. })
+        || if matches!(account, SelectedIngressAccount::Matrix { .. }) {
+            kind != "unknown"
+        } else {
+            !matches!(kind, "direct" | "group")
+        }
+        || matches!(account, SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms)
             && (kind != "direct" || row.sender != row.peer_id)
     {
         return Err(Scope);
     }
     if let Some(existing) = resolve(db, owner, account, row.peer_id)? {
+        // Connected Matrix has no actual room kind beyond legacy unknown.
+        // Preserve any existing user/provider-known kind and policy.
+        if matches!(account, SelectedIngressAccount::Matrix { .. }) {
+            return Ok(existing.id);
+        }
         if existing.kind == "unknown" {
             return promote_unknown_kind(db, owner, account, row.peer_id, existing, kind);
         }
@@ -298,8 +330,8 @@ pub(super) fn ensure_first_contact(
     }
     let policy = policy_for(db, owner, account, row.sender)?;
     let stored_peer = match account {
-        SelectedIngressAccount::Max { .. } => row.peer_id,
-        SelectedIngressAccount::Gmail { .. } => "",
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Vk{..} | SelectedIngressAccount::Yandex{..} => row.peer_id,
+        SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Sms => "",
     };
     if db.execute(
         include_str!("inbound_conversation_insert.sql"),

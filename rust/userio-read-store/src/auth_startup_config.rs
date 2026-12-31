@@ -31,6 +31,8 @@ pub(crate) struct SelectedAuthStartup {
     proxy: String,
     visitors: AutoAccountHosts,
     inbound: InboundStartupSelection,
+    inbound_config_digest: [u8; 32],
+    messenger_registry_empty: bool,
     #[cfg(feature = "whatsapp-native-draft-send")]
     whatsapp: Option<WhatsappStartup>,
     #[cfg(feature = "sms-native-draft-send")]
@@ -256,6 +258,10 @@ fn select_sms_startup(
 }
 
 impl SelectedAuthStartup {
+    /// The distinct actual legacy USERIO_CONNECTORS_V1 registry was selected
+    /// successfully and contained no entries. This never grants a connector.
+    pub(crate) fn proves_empty_messenger_registry(&self)->bool { self.messenger_registry_empty }
+
     #[cfg(feature = "sms-native-draft-send")]
     pub(crate) fn selected_sms_gateway(&self) -> Option<SelectedSmsGateway<'_>> {
         Some(SelectedSmsGateway {
@@ -295,6 +301,13 @@ impl SelectedAuthStartup {
         &self.visitors
     }
 
+    /// Exact startup-selected inbound config identity. No raw config or
+    /// token getter and no authority/absence claim for nonempty entries.
+    pub(crate) fn matches_selected_inbound_config(&self, raw: Option<&str>) -> bool {
+        self.inbound_config_digest
+            == crate::private_token_digest::credential_digest(raw.unwrap_or("[]"))
+    }
+
     pub(crate) fn empty_inbound_registration_witness(
         &self,
     ) -> Option<EmptyInboundRegistrationWitness<'_>> {
@@ -308,6 +321,11 @@ impl SelectedAuthStartup {
 pub(crate) fn select_current_process_auth_startup() -> Result<SelectedAuthStartup, AuthStartupError>
 {
     let mut selected = select_auth_startup(|name| Ok(std::env::var_os(name)))?;
+    selected.messenger_registry_empty=match std::env::var_os("USERIO_CONNECTORS_V1") {
+        None=>empty_messenger_registry(None),
+        Some(value)=>value.to_str().is_some_and(|raw|empty_messenger_registry(Some(raw))),
+    };
+
     #[cfg(feature = "whatsapp-native-draft-send")]
     {
         if std::env::var("USERIO_API_TOKEN").ok().as_deref() == Some(selected.service.as_str())
@@ -351,6 +369,12 @@ fn text(value: Option<OsString>) -> Result<Option<String>, AuthStartupError> {
         .transpose()
 }
 
+fn empty_messenger_registry(raw:Option<&str>)->bool {
+    // Match the exact distinct legacy environment default. Malformed,
+    // nonempty or unavailable text cannot prove absence.
+    serde_json::from_str::<Vec<serde_json::Value>>(raw.unwrap_or("[]")).is_ok_and(|entries|entries.is_empty())
+}
+
 fn select_inbound(raw: Option<String>) -> Result<InboundStartupSelection, AuthStartupError> {
     // http_api startup uses os.environ.get(..., '[]'). A successfully
     // selected absence is distinct from an unavailable selector or bad text.
@@ -384,12 +408,17 @@ fn select_auth_startup(
     let proxy = text(select(PROXY)?)?.unwrap_or_default();
     let visitor_config = text(select(VISITORS)?)?.unwrap_or_default();
     let visitors = AutoAccountHosts::from_explicit_config(&visitor_config);
-    let inbound = select_inbound(text(select(INBOUND)?)?)?;
+    let inbound_raw = text(select(INBOUND)?)?;
+    let inbound_config_digest =
+        crate::private_token_digest::credential_digest(inbound_raw.as_deref().unwrap_or("[]"));
+    let inbound = select_inbound(inbound_raw)?;
     Ok(SelectedAuthStartup {
         service,
         proxy,
         visitors,
         inbound,
+        inbound_config_digest,
+        messenger_registry_empty:false,
         #[cfg(feature = "whatsapp-native-draft-send")]
         whatsapp: None,
         #[cfg(feature = "sms-native-draft-send")]
@@ -426,6 +455,15 @@ pub(crate) fn fictional_sms_auth_startup(
             .to_string();
     selected.sms = select_sms_startup(&registry, base, token, owner, "");
     Ok(selected)
+}
+
+#[cfg(test)]
+pub(crate) fn fictional_auth_startup_with_messenger_registry(
+    service:&str,registry:Option<&str>,
+)->Result<SelectedAuthStartup,AuthStartupError>{
+    let mut policy=fictional_auth_startup(service,"")?;
+    policy.messenger_registry_empty=empty_messenger_registry(registry);
+    Ok(policy)
 }
 
 #[cfg(test)]

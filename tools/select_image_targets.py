@@ -15,8 +15,8 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "a3c2ade1ba24162bc1c0e18d75ee1ecd67f9addf0383311558ed6df28ef18770",
-    ".dockerignore": "0170a5959975260087743ed67ca6d6094a0b37aee18b3735bafbbaec731bdd1a",
+    "Dockerfile": "ddc7b08316cb6963fc2685157fc1e6c9d3b504b6eed842804963ba290c1d6acc",
+    ".dockerignore": "77c6f62012c0e4d25e7a032f6d0a6400622d6bd13898a9a06eeb47b5c4bf824f",
 }
 
 
@@ -29,7 +29,21 @@ def affected(path: str) -> tuple[str, ...]:
     }:
         return ALL
     if path.startswith("src/universal_userio/static/"):
-        # Static is contained in all three Python images too (COPY src).
+        # Exact staged frontend embedded sources also rebuild the native candidate.
+        if path in {
+            'src/universal_userio/static/index.html',
+            'src/universal_userio/static/landing.html',
+            'src/universal_userio/static/assets/userio-onboarding.css',
+            'src/universal_userio/static/assets/userio-onboarding-theme.js',
+            'src/universal_userio/static/assets/index-BxuAv54N.js',
+            'src/universal_userio/static/assets/index-DClPV7ZK.css',
+            'src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2',
+            'src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2',
+            'src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2',
+            'src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2',
+            'src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2',
+        }:
+            return ALL
         return LEGACY_IMAGES
     if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE
@@ -65,7 +79,7 @@ def affected(path: str) -> tuple[str, ...]:
         if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":
             return ()
         return ALL
-    if path.startswith(("rust/userio-provider-http/", "rust/userio-max-adapter/")):
+    if path.startswith(("rust/userio-provider-http/", "rust/userio-max-adapter/", "rust/userio-yandex-adapter/")):
         relative = path.split("/", 2)[2]
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND + ("native-server",)

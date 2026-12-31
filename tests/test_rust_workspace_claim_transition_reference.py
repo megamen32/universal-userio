@@ -60,9 +60,14 @@ def test_native_fixed_transaction_matches_actual_legacy(action, kwargs):
     try:
         receipt = actual_legacy(legacy, "fixture-owner", action, 10.0, **kwargs)
         with native:
-            row = native.execute((SQL / "workspace_claim_transition_update.sql").read_text(),
-                (receipt["status"], receipt["lease_expires_at"], 10.0, receipt["completed_at"],
-                 receipt["detail"] if action == "failed" else None, "fixture-owner", 7))
+            old=native.execute("SELECT * FROM workspace_claims WHERE user_id='fixture-owner' AND event_seq=7").fetchone()
+            observed=tuple(old[k] for k in ("worker_id","lease_token_hash","status","lease_expires_at","attempts","claimed_at","updated_at","completed_at","last_error"))
+            sql=(SQL / "workspace_claim_transition_update.sql").read_text()
+            args=(receipt["status"], receipt["lease_expires_at"], 10.0, receipt["completed_at"],
+                 receipt["detail"] if action == "failed" else None, "fixture-owner", 7)
+            assert native.execute(sql,args+(observed[0],"wrong hash",*observed[2:])).rowcount==0
+            assert native.execute(sql,args+(*observed[:3],observed[3]+1,*observed[4:])).rowcount==0
+            row = native.execute(sql,args+observed)
             assert row.rowcount == 1
             row = native.execute((SQL / "workspace_claim_transition_log.sql").read_text(),
                 ("fixture-owner", 7, "worker", action, 10.0, receipt["detail"]))

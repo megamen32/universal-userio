@@ -13,7 +13,7 @@ use crate::{
         raw_http_head::{PendingPrimaryMcp, RawRequestHead},
         receive_refusal,
     },
-    ReadStore,
+    AdmittedOwner, ReadStore,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -27,10 +27,10 @@ use userio_core::{
 
 #[path = "primary_mcp_principal.rs"]
 mod principal;
-use principal::PrimaryPrincipalPair;
+pub(super) use principal::PrimaryPrincipalPair;
 #[path = "primary_mcp_read_body.rs"]
 mod read_body;
-use read_body::read_primary_body;
+use read_body::{add_list_search_chats, read_primary_body};
 #[path = "primary_mcp_runtime_methods.rs"]
 mod runtime_methods;
 #[path = "primary_mcp_triage_write.rs"]
@@ -39,10 +39,14 @@ mod triage_write;
 const MODERN: &str = "2026-07-28";
 
 #[derive(Clone, Copy)]
-enum PrimaryReadTool {
+pub(super) enum PrimaryReadTool {
     Triage,
     StoredChannelsList,
     StoredChannelRead,
+    ExactCombinedSearch,
+    CompanyFetch,
+    LiteralContactResolve,
+    AccountsAdd,
     WorkspaceExclusionsList,
     WorkspaceClaimLog,
     WorkspacePolicyGet,
@@ -72,6 +76,10 @@ impl PrimaryReadTool {
             Some("userio.workspace.triage.get") => Ok(Self::Triage),
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
             Some("userio.channels.read") => Ok(Self::StoredChannelRead),
+            Some("userio.channels.search") => Ok(Self::ExactCombinedSearch),
+            Some("fetch") => Ok(Self::CompanyFetch),
+            Some("userio.contacts.resolve") => Ok(Self::LiteralContactResolve),
+            Some("userio.accounts.add") => Ok(Self::AccountsAdd),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
@@ -89,6 +97,10 @@ impl PrimaryReadTool {
             Self::Triage => "userio.workspace.triage.get",
             Self::StoredChannelsList => "userio.channels.list",
             Self::StoredChannelRead => "userio.channels.read",
+            Self::ExactCombinedSearch => "userio.channels.search",
+            Self::CompanyFetch => "fetch",
+            Self::LiteralContactResolve => "userio.contacts.resolve",
+            Self::AccountsAdd => "userio.accounts.add",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
@@ -122,6 +134,10 @@ impl PrimaryReadTool {
             Self::WorkspacePoll => "after, limit",
             Self::UnreadResource | Self::RecentConversationsResource => "",
             Self::StoredChannelRead => "channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
+            Self::LiteralContactResolve => "account_ref, identifier",
+            Self::AccountsAdd => "provider",
+            Self::CompanyFetch => "id",
+            Self::ExactCombinedSearch => "query, search, channel, scope, mode, match_type, conversation_ids, conversation_id, message_id, account_ref, offset, limit, ignored_chats",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -282,7 +298,13 @@ impl NativeReadRuntimeHandle {
         policy: &SelectedAuthStartup,
         pending: PendingPrimaryMcp<'_>,
     ) -> NativeReadReply {
-        match finish_private_primary_mcp_pending(self.service().store(), None, policy, pending) {
+        match finish_private_primary_mcp_pending(
+            self.service().store(),
+            None,
+            Some(&self.search_text_coverage_cache),
+            policy,
+            pending,
+        ) {
             Ok(reply) | Err(reply) => reply,
         }
     }
@@ -291,6 +313,9 @@ impl NativeReadRuntimeHandle {
 fn finish_private_primary_mcp_pending(
     store: &ReadStore,
     writer: Option<&mut Connection>,
+    search_cache: Option<
+        &std::cell::RefCell<super::configured_search_admission::TextCoverageCache>,
+    >,
     policy: &SelectedAuthStartup,
     pending: PendingPrimaryMcp<'_>,
 ) -> Result<NativeReadReply, NativeReadReply> {
@@ -414,6 +439,18 @@ fn finish_private_primary_mcp_pending(
             | PrimaryReadTool::ProfileShareList,
             Some(args),
         ) if args.is_empty() => (),
+        (PrimaryReadTool::AccountsAdd, Some(args))
+            if args.len() <= 1 && args.keys().all(|k| k == "provider") =>
+        {
+            ()
+        }
+        (PrimaryReadTool::LiteralContactResolve, Some(args))
+            if args.len() == 2
+                && args.contains_key("account_ref")
+                && args.contains_key("identifier") =>
+        {
+            ()
+        }
         (PrimaryReadTool::WorkspaceClaimLog, Some(args))
             if args.len() == 1 && args.contains_key("event_seq") =>
         {
@@ -427,6 +464,8 @@ fn finish_private_primary_mcp_pending(
         (
             PrimaryReadTool::StoredChannelsList
             | PrimaryReadTool::StoredChannelRead
+            | PrimaryReadTool::ExactCombinedSearch
+            | PrimaryReadTool::CompanyFetch
             | PrimaryReadTool::WorkspacePolicyChatsList
             | PrimaryReadTool::StoredInbox
             | PrimaryReadTool::WorkspacePoll,
@@ -437,7 +476,37 @@ fn finish_private_primary_mcp_pending(
     if !inbound.proves_no_inbound_match_for(policy) {
         return Err(unavailable());
     }
-    let body = read_primary_body(store, &pair, tool, &arguments)?;
+    let list_search = matches!(tool, PrimaryReadTool::StoredChannelsList)
+        && arguments
+            .get("search")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                !s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+                    .is_empty()
+            });
+    let body = if matches!(tool, PrimaryReadTool::CompanyFetch) {
+        company_fetch::fetch(
+            store,
+            search_cache.ok_or_else(unavailable)?,
+            &pair,
+            &arguments,
+        )?
+    } else if matches!(tool, PrimaryReadTool::ExactCombinedSearch) || list_search {
+        let owner = pair.current_exact_search_owner(store, tool)?;
+        let cache = search_cache.ok_or_else(unavailable)?;
+        let mut body = super::configured_search_admission::primary_exact_mcp_search(
+            store, cache, &pair, tool, &arguments,
+        )?;
+        if pair.current_owner(store, current_time()?, Some(tool))? != owner {
+            return Err(unavailable());
+        }
+        if list_search && body.get("scope").and_then(Value::as_str) == Some("conversation") {
+            add_list_search_chats(&mut body)?;
+        }
+        body
+    } else {
+        read_primary_body(store, &pair, tool, &arguments)?
+    };
     let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
     response(&request, tool, body, &ignored, compact)
 }
@@ -453,8 +522,14 @@ pub(in super::super) fn serve_staged_primary_pending(
     policy: &SelectedAuthStartup,
     pending: PendingPrimaryMcp<'_>,
 ) -> NativeReadReply {
-    match writer.with_primary(|store, connection| {
-        finish_private_primary_mcp_pending(store, Some(connection), policy, pending)
+    match writer.with_primary_runtime(|runtime, connection| {
+        finish_private_primary_mcp_pending(
+            runtime.service().store(),
+            Some(connection),
+            Some(&runtime.search_text_coverage_cache),
+            policy,
+            pending,
+        )
     }) {
         Ok(Ok(reply) | Err(reply)) => reply,
         Err(_) => unavailable(),
@@ -478,3 +553,6 @@ mod tests {
         }
     }
 }
+
+#[path = "primary_company_fetch.rs"]
+mod company_fetch;

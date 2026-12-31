@@ -8,7 +8,7 @@ def test_selected_max_scope_calls_shared_held_transaction_effect():
     assert "stage_personal_rows" in parent and "stage_message_ingress_checked(" in parent
     assert "ObservedSelectedMax" in parent and "verify_personal_scope" in parent
     effect=(RUST/"configured_inbound_write.rs").read_text()
-    assert "lookup_owner_rows" in effect and "current_identity" in effect
+    assert "observe_current_writer_identity" in effect and "current_identity" in effect
     assert "savepoint()" in effect and "INSERT_MESSAGE" in effect
     assert "source_cursor" not in effect and "max-personal:" not in effect
 
@@ -28,7 +28,8 @@ def test_exact_existing_insert_sql_distinguishes_foreign_scope_and_duplicate():
 
 def test_modern_gmail_exact_email_label_and_selected_recheck_inside_savepoint():
     source=(RUST/"configured_inbound_write.rs").read_text()
-    assert re.search(r'Self::Gmail\s*\{\s*\.\.\s*\}\s*=>\s*"email"', source)
+    scope=(RUST/"configured_inbound_account_scope.rs").read_text()
+    assert re.search(r'Self::Gmail\s*\{\s*\.\.\s*\}\s*=>\s*"email"', scope)
     body=source.split("fn stage_message_ingress_checked",1)[1]
     assert body.index("savepoint()")<body.index("after(&phase)")<body.index("phase.commit()")
 

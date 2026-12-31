@@ -16,10 +16,26 @@ pub(super) struct CapturedSmsInbox {
     route_label: &'static str,
 }
 
+impl CapturedSmsInbox {
+    pub(super) fn ordinary(&self,direction:HistoryDirection)->Result<super::SmsHistoryRow<'_>,HistoryError>{
+        use crate::inbox_envelope_metadata::Direction;
+        let (expected,raw)=match direction {HistoryDirection::Incoming=>(Direction::Incoming,"incoming"),HistoryDirection::Outgoing=>(Direction::Outgoing,"outgoing")};
+        if self.metadata.direction!=expected
+            || self.metadata.source!="sms" || self.account_label!="sms" || self.route_label!="sms"
+            || self.metadata.sender.is_empty() || (raw=="incoming" && !self.outbox_receipt.is_empty())
+            || self.outbox_receipt.chars().any(char::is_control) || !self.metadata.received_at.is_finite() {
+            return Err(HistoryError::MissingDeliveryObservation);
+        }
+        Ok(super::SmsHistoryRow{message_id:&self.metadata.message_id,sender:&self.metadata.sender,body:&self.body,
+            received_at:self.metadata.received_at,provider_read:self.metadata.provider_read,reconciliation:self.metadata.reconciliation,
+            direction:raw,outbox_receipt:&self.outbox_receipt})
+    }
+}
+
 /// Legacy sms_address normalizes ordinary Russian ASCII formatting and
 /// preserves sender names/short codes. Unproved non-ASCII numeric-only
 /// forms refuse rather than guess Python str.isdigit normalization.
-fn sms_address(value: &str) -> Result<String, HistoryError> {
+pub(crate) fn sms_address(value: &str) -> Result<String, HistoryError> {
     let value = python_trim(value);
     if value.is_empty() {
         return Err(HistoryError::InvalidPage);

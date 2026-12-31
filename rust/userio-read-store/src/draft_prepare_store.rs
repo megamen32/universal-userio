@@ -243,6 +243,23 @@ pub(crate) fn parse_known_text_prepare(
     })
 }
 
+pub(crate) enum TextPrepareRequest<'a> {
+    Known(KnownTextPrepare<'a>),
+    Literal(LiteralTextPrepare<'a>),
+}
+
+pub(crate) struct LiteralTextPrepare<'a> {
+    account_ref: &'a str,
+    identifier: &'a str,
+    text: &'a str,
+    request_id: &'a str,
+}
+
+#[path = "draft_prepare_store_literal.rs"]
+mod literal;
+use literal::apply_admitted_text_prepare;
+pub(crate) use literal::parse_text_prepare;
+
 // Exact legacy ContactStart.account selects enabled owner account with
 // stored can_reply, not a live provider/connector capability. Reobserve
 // on this transaction before and after the write; stable alias only.
@@ -344,7 +361,7 @@ pub(crate) fn manual_draft_id(owner_id: &str, request_id: &str) -> String {
     format!("draft_web_{hash:x}")
 }
 
-fn apply_admitted_prepare(
+pub(crate) fn apply_admitted_prepare(
     tx: &Transaction<'_>,
     owner: &AdmittedOwner<'_>,
     request: &KnownTextPrepare<'_>,
@@ -397,6 +414,75 @@ fn apply_admitted_prepare(
     Ok(response)
 }
 
+/// Reuse the exact same response and binding on a retained read-only
+/// snapshot after commit. The row must exist before invoking the idempotent
+/// prepare helper; no insert can be attempted from this readback.
+pub(crate) fn verify_committed_plain_prepare(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    request: &KnownTextPrepare<'_>,
+    now: f64,
+) -> Result<Value, PrepareTextError> {
+    if !tx.is_readonly("main")?
+        || !tx.query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))?
+    {
+        return Err(PrepareTextError::Changed);
+    }
+    let id = manual_draft_id(owner.user_id(), request.request_id);
+    if read_existing(tx, owner, &id)?.is_none() {
+        return Err(PrepareTextError::Changed);
+    }
+    apply_admitted_prepare(tx, owner, request, now)
+}
+
+pub(crate) fn direct_prepare_error(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    request: &KnownTextPrepare<'_>,
+    error: &PrepareTextError,
+) -> &'static str {
+    match error {
+        PrepareTextError::BindingChanged => {
+            match lookup_conversation_identity(db, owner, request.conversation_id) {
+                Ok(None) => "conversation_not_found",
+                Ok(Some(chat))
+                    if request
+                        .account_ref
+                        .is_some_and(|a| !a.is_empty() && a != chat.account_ref) =>
+                {
+                    "contact_account_conflict"
+                }
+                _ => "conversation_binding_changed",
+            }
+        }
+        PrepareTextError::AccountUnavailable => {
+            let chat = lookup_conversation_identity(db, owner, request.conversation_id)
+                .ok()
+                .flatten();
+            if let Some(chat) = chat {
+                if chat.account_ref.is_empty() {
+                    return "contact_account_required";
+                }
+                match db.query_row("SELECT enabled,can_reply FROM main.provider_accounts WHERE user_id=?1 AND id=?2 COLLATE BINARY",params![owner.user_id(),chat.account_ref],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional(){
+                    Ok(None)=>"contact_account_not_found",
+                    Ok(Some((0,_)))=>"contact_account_disabled",
+                    Ok(Some((_,0)))=>"contact_account_not_reply_capable",
+                    _=>"contact_account_unavailable",
+                }
+            } else {
+                "contact_account_not_found"
+            }
+        }
+        PrepareTextError::RequestConflict => "Этот запрос уже относится к другому сообщению",
+        PrepareTextError::MediaConflict => "draft_media_conflict",
+        PrepareTextError::InFlight => {
+            "Результат отправки уточняется. Не отправляйте это сообщение повторно."
+        }
+        PrepareTextError::Unsupported => "prepare_unsupported",
+        _ => "draft_prepare_unavailable",
+    }
+}
+
 /// Actual retained stored bearer and writable transaction, using the
 /// already-owned writer connection only. No provider/notification/send.
 pub(crate) fn apply_primary_stored_prepare_request(
@@ -407,7 +493,7 @@ pub(crate) fn apply_primary_stored_prepare_request(
     args: &Value,
     clock: impl FnMut() -> f64,
 ) -> Result<Value, PrepareTextError> {
-    let request = parse_known_text_prepare(args)?;
+    let request = parse_text_prepare(args)?;
     execute_stored_write(
         connection,
         bearer,
@@ -415,7 +501,7 @@ pub(crate) fn apply_primary_stored_prepare_request(
         read_inner,
         PrimaryWriteOperation::MessagesPrepare,
         clock,
-        |tx, owner, now| apply_admitted_prepare(tx, owner, &request, now),
+        |tx, owner, now| apply_admitted_text_prepare(tx, owner, &request, now),
     )
 }
 
@@ -429,7 +515,7 @@ pub(crate) fn apply_primary_configured_prepare_request(
     args: &Value,
     clock: impl FnMut() -> f64,
 ) -> Result<Value, PrepareTextError> {
-    let request = parse_known_text_prepare(args)?;
+    let request = parse_text_prepare(args)?;
     execute_configured_write(
         connection,
         policy,
@@ -439,7 +525,7 @@ pub(crate) fn apply_primary_configured_prepare_request(
         read_inner,
         PrimaryWriteOperation::MessagesPrepare,
         clock,
-        |tx, owner, now| apply_admitted_prepare(tx, owner, &request, now),
+        |tx, owner, now| apply_admitted_text_prepare(tx, owner, &request, now),
     )
 }
 

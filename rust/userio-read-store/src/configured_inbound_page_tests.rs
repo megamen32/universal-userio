@@ -236,34 +236,6 @@ fn actual_first_contact_creates_exact_policy_and_replays_same_conversation() {
 }
 
 #[test]
-fn actual_modern_gmail_first_contact_empty_peer_and_refuses_foreign_alias() {
-    let mut db = fixture();
-    db.execute_batch("INSERT INTO provider_accounts VALUES('owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email',1,1,'connector:fixture');").unwrap();
-    let tx = db.transaction().unwrap();
-    let account = SelectedIngressAccount::Gmail {
-        account_ref: "email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        credential_ref: "connector:fixture",
-    };
-    let mut mail = row("email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa:1:2", true);
-    mail.message.peer_id = "Alice@example.test";
-    mail.message.sender = "Alice@example.test";
-    tx.execute(
-        "INSERT INTO contact_address_aliases VALUES('owner','alice@example.test','c')",
-        [],
-    )
-    .unwrap();
-    assert!(stage_complete_text_rows(&tx, "owner", account, &[mail], &mut || Ok(10.0)).is_err());
-    tx.execute("DELETE FROM contact_address_aliases", [])
-        .unwrap();
-    let mut mail = row("email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa:1:2", true);
-    mail.message.peer_id = "Alice@example.test";
-    mail.message.sender = "Alice@example.test";
-    stage_complete_text_rows(&tx, "owner", account, &[mail], &mut || Ok(10.0)).unwrap();
-    assert_eq!(tx.query_row("SELECT route_id,identity_id,peer_id FROM conversations WHERE source='email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?))).unwrap(),("email-read-only".to_owned(),None,String::new()));
-    tx.rollback().unwrap();
-}
-
-#[test]
 fn actual_page_evidence_after_commit_detects_workspace_and_cursor_tamper() {
     let mut db = fixture();
     let tx = db.transaction().unwrap();
@@ -295,93 +267,6 @@ fn actual_page_evidence_after_commit_detects_workspace_and_cursor_tamper() {
     )
     .unwrap();
     assert!(cursor::verify_cursor_readback(&db, "owner", &readback).is_err());
-}
-
-#[test]
-fn actual_max_attachment_metadata_replace_replay_and_stale_delete() {
-    let mut db = fixture();
-    let tx = db.transaction().unwrap();
-    let first = [
-        MaxIngressAttachment {
-            kind: "photo",
-            content_type: None,
-            filename: None,
-            size: Some(42),
-            src: None,
-            attachment_id: Some("7"),
-        },
-        MaxIngressAttachment {
-            kind: "file",
-            content_type: Some("text/plain"),
-            filename: Some("a.txt"),
-            size: None,
-            src: None,
-            attachment_id: Some("8"),
-        },
-    ];
-    let mut message = row("max:10|20:30", true);
-    message.message.attachments_present = true;
-    message.attachments = &first;
-    stage_complete_text_rows(&tx, "owner", account(), &[message], &mut || Ok(10.0)).unwrap();
-    let observed: (i64, String, String, String) = tx
-        .query_row(
-            "SELECT rowid,filename,content_type,provider_ref FROM message_attachments WHERE idx=0",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        (&observed.1, &observed.2, &observed.3),
-        (
-            &"attachment-0".to_owned(),
-            &"application/octet-stream".to_owned(),
-            &"{'chat_id': '20', 'message_id': '30'}".to_owned()
-        )
-    );
-    let mut replay = row("max:10|20:30", true);
-    replay.message.attachments_present = true;
-    replay.attachments = &first;
-    stage_complete_text_rows(&tx, "owner", account(), &[replay], &mut || Ok(20.0)).unwrap();
-    assert_eq!(
-        tx.query_row(
-            "SELECT rowid FROM message_attachments WHERE idx=0",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        observed.0
-    );
-    let next = [MaxIngressAttachment {
-        kind: "photo",
-        content_type: Some("image/jpeg"),
-        filename: Some("new.jpg"),
-        size: Some(42),
-        src: None,
-        attachment_id: Some("7"),
-    }];
-    let mut change = row("max:10|20:30", true);
-    change.message.attachments_present = true;
-    change.attachments = &next;
-    stage_complete_text_rows(&tx, "owner", account(), &[change], &mut || Ok(30.0)).unwrap();
-    assert_eq!(
-        tx.query_row("SELECT filename FROM message_attachments", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        "new.jpg"
-    );
-    assert_eq!(
-        tx.query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    tx.rollback().unwrap();
-    assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
 }
 
 #[test]
@@ -441,87 +326,75 @@ fn actual_existing_unknown_kind_promotes_then_workspace_and_replays() {
 }
 
 #[test]
-fn actual_gmail_empty_initial_epoch_then_next_uid_and_stale_refusal() {
+fn actual_ordinary_listener_queue_acceptance_and_rollback() {
     let mut db = fixture();
-    db.execute("INSERT INTO provider_accounts VALUES('owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email',1,1,'connector:fixture')",[]).unwrap();
+    // Legacy delivery claims are not touched by the ordinary page producer.
+    db.execute_batch("CREATE TABLE auto_reply_deliveries(user_id TEXT,state TEXT);INSERT INTO auto_reply_deliveries VALUES('owner','unknown')").unwrap();
     let tx = db.transaction().unwrap();
-    let account = SelectedIngressAccount::Gmail {
-        account_ref: "email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        credential_ref: "connector:fixture",
+    let mut outgoing = row("max:10|20:32", false);
+    outgoing.message.direction = "outgoing";
+    let rows = [
+        row("max:10|20:30", false),
+        row("max:10|20:31", true),
+        outgoing,
+    ];
+    let actual =
+        stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).unwrap();
+    assert_eq!(actual.counts().0, 3);
+    let read = |db: &Connection| -> Vec<String> {
+        let mut stmt = db
+            .prepare("SELECT message_id FROM post_ingress_listener_queue ORDER BY message_id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
     };
-    let empty = prepare_cursor(
+    assert_eq!(read(&tx), vec!["max:10|20:30".to_owned()]);
+    stage_complete_text_rows(
         &tx,
         "owner",
-        account,
-        SelectedPageCursor::GmailEmptyInitial {
-            prior: None,
-            candidate: "42:0",
-        },
-        &[],
+        account(),
+        &[row("max:10|20:30", false), row("max:10|20:31", false)],
+        &mut || Ok(101.0),
     )
     .unwrap();
-    let receipt = apply_cursor(&tx, "owner", empty, 10.0).unwrap();
-    assert_eq!(receipt.value.as_deref(), Some("42:0"));
-    assert!(prepare_cursor(
-        &tx,
-        "owner",
-        account,
-        SelectedPageCursor::GmailEmptyInitial {
-            prior: Some("42:0"),
-            candidate: "42:0"
-        },
-        &[]
-    )
-    .is_err());
-    assert!(prepare_cursor(
-        &tx,
-        "owner",
-        account,
-        SelectedPageCursor::Gmail {
-            prior: Some("42:0"),
-            candidate: Some("42:0")
-        },
-        &[]
-    )
-    .is_err());
-    let mut mail = row("email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa:42:1", false);
-    mail.message.peer_id = "alice@example.test";
-    mail.message.sender = "alice@example.test";
-    let next = prepare_cursor(
-        &tx,
-        "owner",
-        account,
-        SelectedPageCursor::Gmail {
-            prior: Some("42:0"),
-            candidate: Some("42:1"),
-        },
-        &[mail],
+    tx.execute(
+        "INSERT INTO user_preferences VALUES('owner','ai_disabled_account:max:10','1',102)",
+        [],
     )
     .unwrap();
+    stage_complete_text_rows(
+        &tx,
+        "owner",
+        account(),
+        &[row("max:10|20:33", false)],
+        &mut || Ok(103.0),
+    )
+    .unwrap();
+    assert_eq!(read(&tx), vec!["max:10|20:30".to_owned()]);
     assert_eq!(
-        apply_cursor(&tx, "owner", next, 20.0)
-            .unwrap()
-            .value
-            .as_deref(),
-        Some("42:1")
-    );
-    let reset = prepare_cursor(
-        &tx,
-        "owner",
-        account,
-        SelectedPageCursor::GmailEmptyInitial {
-            prior: Some("42:1"),
-            candidate: "43:0",
-        },
-        &[],
-    )
-    .unwrap();
-    assert_eq!(
-        apply_cursor(&tx, "owner", reset, 30.0)
-            .unwrap()
-            .value
-            .as_deref(),
-        Some("43:0")
+        tx.query_row("SELECT state FROM auto_reply_deliveries", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "unknown"
     );
     tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='post_ingress_listener_queue'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
+
+#[path = "configured_inbound_page_provider_tests.rs"]
+mod provider_pages;
+#[path = "configured_inbound_page_realtime_tests.rs"]
+mod realtime_pages;

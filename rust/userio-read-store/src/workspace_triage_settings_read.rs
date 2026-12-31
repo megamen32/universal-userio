@@ -40,7 +40,7 @@ impl ReadStore {
 }
 /// The actual stored row, distinguishing absence from the read default.
 /// Only called inside a caller-owned, already-admitted transaction.
-fn observe_triage_row(
+pub(crate) fn observe_triage_row(
     snapshot: &rusqlite::Transaction<'_>,
     owner: &AdmittedOwner<'_>,
 ) -> Result<Option<Value>, WorkspacePolicyReadError> {

@@ -178,6 +178,17 @@ fn strict_preference_rows(
     Ok(raw)
 }
 
+// Only selected connected worker identity consumes this same-connection
+// preference projection; it never creates an HTTP or sender principal.
+pub(crate) fn connected_read_preference(db:&Connection, owner_id:&str)
+    -> std::result::Result<bool,ConfiguredCapabilityError> {
+    Ok(observed_direct_capabilities(db,owner_id)?.read())
+}
+pub(crate) fn observed_direct_capabilities(db:&Connection,owner_id:&str)
+    ->std::result::Result<ObservedCapabilityValues,ConfiguredCapabilityError> {
+    Ok(project_values(&strict_preference_rows(db,owner_id)?))
+}
+
 fn observe_same_store_snapshot(
     store: &ReadStore,
     receipt: &VerifiedConfiguredOwner<'_>,

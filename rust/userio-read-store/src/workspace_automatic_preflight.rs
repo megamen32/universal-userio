@@ -48,6 +48,17 @@ impl ReadStore {
             return Err(());
         }
         validate_workspace(snapshot).map_err(|_| ())?;
+        Self::automatic_preflight_in_admitted_transaction(owner,event_seq,read,snapshot)
+    }
+
+    /// Same exact preflight for an already admitted selected write transaction.
+    /// No opening, permission grant, or mutation; write caller verifies current
+    /// capability and workspace schema before invoking this shared observation.
+    pub(crate) fn automatic_preflight_in_admitted_transaction(
+        owner:&AdmittedOwner<'_>,event_seq:i64,read:ReadCapabilityFact,
+        snapshot:&rusqlite::Transaction<'_>,
+    )->Result<Value,()> {
+        if read!=ReadCapabilityFact::Enabled||event_seq<=0||snapshot.is_autocommit(){return Err(());}
         // Exact workspace_event joins, but only the metadata that
         // automatic_event_check actually consumes. No sender/body selected.
         let event = snapshot.query_row(

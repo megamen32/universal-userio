@@ -1,0 +1,13 @@
+SELECT a.source,a.message_id,a.idx,m.rowid,c.account_ref
+FROM attachment_search_fts f CROSS JOIN attachment_search_text a ON a.rowid=f.rowid
+CROSS JOIN messages m ON m.user_id=a.user_id AND m.source=a.source AND m.message_id=a.message_id
+CROSS JOIN search_documents d ON d.message_rowid=m.rowid AND d.user_id=m.user_id
+CROSS JOIN conversations c ON c.user_id=d.user_id AND c.id=d.conversation_id
+WHERE a.user_id=?1 AND attachment_search_fts MATCH ?2
+AND NOT EXISTS(SELECT 1 FROM json_each(?3) WHERE instr(a.text,value)<=0)
+AND d.kind='message' AND m.deleted_at IS NULL AND m.conversation_id=c.id AND m.source=c.source
+AND NOT EXISTS(SELECT 1 FROM phone_conversation_aliases pa WHERE pa.user_id=c.user_id AND pa.old_id=c.id)
+AND (?4 IS NULL OR CASE WHEN ?4 IN ('mail','email','gmail') THEN
+(c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')
+WHEN ?4='matrix' THEN (c.source='matrix' OR c.source LIKE 'matrix:%') ELSE c.source=?4 END)
+AND (?5 IS NULL OR c.account_ref=?5)

@@ -124,6 +124,11 @@ fn lookup_session(
     if (!query_only && !connection.is_readonly("main")?) || !now.is_finite() {
         return Ok(ObservedWebSession::Unavailable);
     }
+    lookup_session_row(connection,digest,now)
+}
+
+/// Same exact cookie digest/user/expiry join; callers establish custody.
+fn lookup_session_row(connection:&Connection,digest:[u8;32],now:f64)->rusqlite::Result<ObservedWebSession>{
     let mut statement = connection.prepare(
         "SELECT u.id,u.username,u.role,s.expires_at FROM main.oauth_sessions s
          JOIN main.users u ON u.id=s.user_id
@@ -178,6 +183,21 @@ fn resolve_session_stage(
         ObservedWebSession::RefusedCookie => Err(WebSessionStageError::Refused),
         ObservedWebSession::Unavailable => Err(WebSessionStageError::Unavailable),
         matched @ ObservedWebSession::Projected { .. } => Ok(Some(matched)),
+    }
+}
+
+/// Reobserve the exact already presented web cookie on an actual retained
+/// writable transaction. This returns identity only, not a write grant.
+pub(crate) fn observe_web_session_in_write_transaction(
+    tx:&rusqlite::Transaction<'_>,headers:&[&str],now:f64,
+)->ObservedWebSession{
+    let writable=tx.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0)).ok()==Some(false)
+        &&tx.is_readonly("main").ok()==Some(false)&&!tx.is_autocommit()&&now.is_finite();
+    if !writable{return ObservedWebSession::Unavailable;}
+    match select_web_session_digest(headers){
+        CookieDigestSelection::Missing=>ObservedWebSession::MissingCookie,
+        CookieDigestSelection::Refused=>ObservedWebSession::RefusedCookie,
+        CookieDigestSelection::Parsed(digest)=>lookup_session_row(tx,digest,now).unwrap_or(ObservedWebSession::Unavailable),
     }
 }
 
@@ -254,6 +274,22 @@ mod tests {
             ));
         }
     }
+    #[test]
+    fn exact_existing_cookie_reobserved_on_actual_write_transaction() {
+        let mut db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT);CREATE TABLE oauth_sessions(user_id TEXT,session_hash BLOB,expires_at REAL);INSERT INTO users VALUES('owner','owner','owner')").unwrap();
+        let cookie=format!("userio_web_session=fictional_{}","x".repeat(33));
+        let wrong=format!("userio_web_session=fictional_{}","y".repeat(33));
+        let CookieDigestSelection::Parsed(digest)=select_web_session_digest(&[cookie.as_str()]) else{panic!("fixture cookie")};
+        db.execute("INSERT INTO oauth_sessions VALUES('owner',?1,50.)",[digest.as_slice()]).unwrap();
+        assert_eq!(observe_session(&db,&[cookie.as_str()],10.),ObservedWebSession::Unavailable);
+        let tx=db.transaction().unwrap();
+        assert!(matches!(observe_web_session_in_write_transaction(&tx,&[cookie.as_str()],10.),ObservedWebSession::Projected{user_id,..} if user_id=="owner"));
+        assert_eq!(observe_web_session_in_write_transaction(&tx,&[cookie.as_str()],50.),ObservedWebSession::NoMatch);
+        assert_eq!(observe_web_session_in_write_transaction(&tx,&[wrong.as_str()],10.),ObservedWebSession::NoMatch);
+        tx.rollback().unwrap();
+    }
+
 }
 
 // The child alone may construct a verified match after a fictional SQL join.

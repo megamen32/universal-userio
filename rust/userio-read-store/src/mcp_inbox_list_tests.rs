@@ -318,3 +318,63 @@ fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
         Err(InboxError::Unavailable)
     );
 }
+
+#[test]
+fn ordinary_conversation_task_association_preserves_actual_ambiguous_and_absent_cases() {
+    let path = std::env::temp_dir().join(format!(
+        "userio-ordinary-association-{}.sqlite",
+        std::process::id()
+    ));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let writable = Connection::open(&path).unwrap();
+    writable
+        .execute_batch(include_str!("../tests/fixtures/mcp_channels_list.sql"))
+        .unwrap();
+    writable
+        .execute_batch(include_str!("../tests/fixtures/mcp_inbox_list.sql"))
+        .unwrap();
+    drop(writable);
+    let read =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    read.execute_batch("PRAGMA query_only=ON").unwrap();
+    let store = ReadStore { connection: read };
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let snapshot = store.connection.unchecked_transaction().unwrap();
+    assert_eq!(
+        store
+            .primary_conversation_message_association_in_snapshot(
+                &owner,
+                "mail",
+                "duplicate",
+                "mail",
+                &snapshot
+            )
+            .unwrap(),
+        Some(json!({"status":"denied","reason":"canonical_message_ambiguous"}))
+    );
+    assert_eq!(
+        store
+            .primary_conversation_message_association_in_snapshot(
+                &owner, "telegram", "t5", "saved", &snapshot
+            )
+            .unwrap(),
+        None
+    );
+    let foreign = AdmittedOwner::from_admission("b").unwrap();
+    assert!(store
+        .primary_conversation_message_association_in_snapshot(
+            &foreign, "telegram", "t5", "saved", &snapshot
+        )
+        .is_err());
+}

@@ -5,6 +5,7 @@ use serde_json::Value;
 
 #[path = "sms_native_history_inbox.rs"]
 mod captured_inbox;
+pub(crate) use captured_inbox::sms_address;
 
 const LIMIT: usize = 100;
 const PATH: &str = "/v1/history";
@@ -150,6 +151,22 @@ struct HistoryMessageMetadata {
     captured: captured_inbox::CapturedSmsInbox,
 }
 
+/// Canonical ordinary item from an observed page, not an admission
+/// or durable receipt. The selected writer must consume every item together.
+pub struct SmsHistoryRow<'a> {
+    pub message_id:&'a str,
+    pub sender:&'a str,
+    pub body:&'a str,
+    pub received_at:f64,
+    pub provider_read:Option<bool>,
+    pub reconciliation:bool,
+    pub direction:&'static str,
+    pub outbox_receipt:&'a str,
+}
+pub struct SmsHistorySelection<'a> {
+    pub rows:Vec<SmsHistoryRow<'a>>,
+    pub cursor:String,
+}
 pub struct HistoryPage {
     previous: HistoryCursor,
     next: HistoryCursor,
@@ -275,6 +292,31 @@ struct CursorCandidate {
 }
 
 impl HistoryPage {
+    /// All-or-nothing selected ordinary history. The actual gateway receipt
+    /// candidate is retained, never treated as approval or a send outcome.
+    pub fn ordinary_selection(&self,prior:Option<&str>)->Result<SmsHistorySelection<'_>,HistoryError>{
+        if HistoryCursor::from_existing_json(prior)?!=self.previous{return Err(HistoryError::ChangedCursor);}
+        let mut rows=Vec::with_capacity(self.messages.len());
+        for item in &self.messages {
+            if !item.id.strip_prefix("sms-native:").is_some_and(|id|id.parse::<u64>().is_ok_and(|n|n>0 && n.to_string()==id)) {
+                return Err(HistoryError::MissingDeliveryObservation);
+            }
+            rows.push(item.captured.ordinary(item.direction)?);
+        }
+        let pending=self.next.pending_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        // Exact legacy json.dumps field ordering/ordinary formatting; no
+        // value is written or considered durable by this proposal.
+        let cursor=format!(r#"{{"after_id": {}, "snapshot_id": {}, "initialized": {}, "pending_ids": [{}]}}"#,self.next.after_id,self.next.snapshot_id,self.next.initialized,pending);
+        Ok(SmsHistorySelection{rows,cursor})
+    }
+
+    /// The earlier incoming-only boundary remains explicit for callers that
+    /// cannot yet consume actual outgoing observations.
+    pub fn incoming_selection(&self,prior:Option<&str>)->Result<SmsHistorySelection<'_>,HistoryError>{
+        let selected=self.ordinary_selection(prior)?;
+        if selected.rows.iter().any(|row|row.direction!="incoming"){return Err(HistoryError::MissingDeliveryObservation);}
+        Ok(selected)
+    }
     pub fn selected_count(&self) -> usize {
         self.messages.len()
     }

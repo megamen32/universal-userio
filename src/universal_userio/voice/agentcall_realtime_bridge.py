@@ -602,10 +602,16 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
     def _ensure_worker(self, route, *, own_server_only=False):
         from agentcall_fast_agent_worker import VoiceWorker
         model, base_url, api_key = route
-        signature = (model, base_url, hashlib.sha256(api_key.encode()).hexdigest(),self.config.llm_reasoning_effort)
+        effort = self.config.llm_reasoning_effort
+        provider_chain = self.config.fast_agent_provider_chain_enabled
+        signature = (model, base_url, hashlib.sha256(api_key.encode()).hexdigest(),
+                     effort, own_server_only, provider_chain)
         with self._worker_lock:
             if self._worker_closed:raise RuntimeError('phone brain already closed')
-            if self._worker is not None and self._worker.alive and self._worker_route == signature:
+            if self._worker_route is None:
+                from universal_userio.voice.agentcall_worker_boot_route import create_worker_boot_route
+                self._worker_route = create_worker_boot_route()
+            if self._worker is not None and self._worker.alive and self._worker_route.matches(signature):
                 return self._worker
             self._dispose_worker()
             context = self._write_context('')
@@ -623,7 +629,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 with os.fdopen(fd,'w') as handle:handle.write(content)
             python=worker_python(self.config)
             environment=worker_environment(api_key)
-            if self.config.fast_agent_provider_chain_enabled:
+            if provider_chain:
                 environment.update({k:os.environ[k] for k in ("ZAI_API_KEY","CODEX_API_KEY","AGENTCALL_QA_SCOPE") if k in os.environ})
                 environment["MINIMAX_API_KEY"]=self.config.llm_api_key
             if self.agent_context.get('voice_recipient_proof'):
@@ -635,15 +641,15 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
             started=time.monotonic()
             try:
                 self._worker=VoiceWorker(python,{'config':str(config),'card':str(card),'home':self.config.fast_agent_home,
-                    'model':model.split('?',1)[0]+'?reasoning='+self.config.llm_reasoning_effort,
+                    'model':model.split('?',1)[0]+'?reasoning='+effort,
                     'base_url':base_url,'herder_url':self.config.fast_agent_herder_url,
                     'mcp_python':self.config.fast_agent_python,'mcp_script':self.config.fast_agent_mcp_script,
                     'context':str(context),'python_path':environment.get('PYTHONPATH',''),
                     'access':str(self.access.path) if self.access is not None else '',
                     'own_server_only':own_server_only,
-                    'provider_chain':self.config.fast_agent_provider_chain_enabled},
+                    'provider_chain':provider_chain},
                     env=environment,cwd=self.config.fast_agent_home,timeout=30)
-                self._worker_route=signature
+                self._worker_route.remember(signature)
                 _log(f'fast-agent worker_ready elapsed={time.monotonic()-started:.3f}s')
                 return self._worker
             except BaseException:
@@ -658,10 +664,12 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         except Exception as error:_log(f'fast-agent prewarm unavailable={type(error).__name__}: {str(error)[:240]}')
 
     def _dispose_worker(self):
+        if self._worker_route is not None:
+            self._worker_route.clear()
         if self._worker is not None:
             self._worker.close();self._worker=None
         for path in self._worker_files:path.unlink(missing_ok=True)
-        self._worker_files=[];self._worker_context=None;self._worker_route=None
+        self._worker_files=[];self._worker_context=None
 
     def close(self):
         self._worker_closed=True
@@ -910,6 +918,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
 
     def _run_stream_cli(self, command, *, env, cwd, timeout, stream_path, on_phrase, process=None):
         """Keep the supported CLI/results path, observe its public card hooks."""
+        phrases = SpeechPhrases()
         cli_started = time.monotonic()
         persistent = process is not None
         if process is None:
@@ -925,7 +934,6 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 if not persistent:process.communicate()
         waiter = threading.Thread(target=finish)
         waiter.start()
-        phrases = SpeechPhrases()
         emitted, pending = 0, ''
         round_first_text_at = None
         round_started = None
@@ -1037,24 +1045,21 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         turn_config_path = context_path.with_suffix('.config.yaml')
         card_path = context_path.with_suffix('.card.yaml')
         stream_path = context_path.with_suffix('.stream.jsonl')
-        messages = list(self.messages)
-        if not messages:
-            # The audible opening is the assistant's first message too.
-            messages.extend({"role": "assistant" if role == "ассистент" else "user",
-                             "content": [{"type": "text", "text": content}]}
-                            for role, content in self.history)
-        messages.append({"role": "user", "content": [{"type": "text", "text":
-            status_prompt or self._prompt(text, context_path.stem.removeprefix('turn-'),
-                                         incoming_snapshot=incoming_snapshot)}]})
-        if self.turn_interrupted:
-            messages[-1]['content'][0]['text'] += (
-                '\nПредыдущий ход был прерван: не повторяй прежние действия или отправки. '
-                'Сначала проверь статус по сохранённым квитанциям; неизвестный результат '
-                'не означает, что действие не выполнено. Не исполняй повторно старую просьбу.'
-            )
-        with prompt_path.open("x", encoding="utf-8") as handle:
-            os.chmod(prompt_path, 0o600)
-            json.dump({"messages": messages}, handle, ensure_ascii=False)
+        prompt_created=False
+        try:
+            from universal_userio.voice.agentcall_sdk_prompt import build_sdk_prompt
+            messages=build_sdk_prompt(self.messages,self.history,
+                status_prompt or self._prompt(text,context_path.stem.removeprefix('turn-'),
+                                              incoming_snapshot=incoming_snapshot),
+                self.turn_interrupted)
+            with prompt_path.open("x", encoding="utf-8") as handle:
+                prompt_created=True
+                os.chmod(prompt_path,0o600)
+                json.dump({"messages":messages},handle,ensure_ascii=False)
+        except BaseException:
+            if prompt_created:prompt_path.unlink(missing_ok=True)
+            context_path.unlink(missing_ok=True)
+            raise
         stdio = " ".join(
             shlex.quote(part)
             for part in (
@@ -1142,6 +1147,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         self.stream_final_at = None
         self.stream_first_text_at = None
         self.stream_first_fact_at = None
+        sdk_result_reserved=False
         try:
             if heard_fact:
                 # This is an actual owner-scoped read, before any SDK request.
@@ -1160,6 +1166,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 # refresh validates immutable caller/session binding per tool.
                 self._worker_context.write_text(context_path.read_text())
                 result_path.touch(mode=0o600,exist_ok=False)
+                sdk_result_reserved=True
                 turn=TurnProcess(worker,{'prompt':str(prompt_path),'result':str(result_path),
                     'stream':str(stream_path),'turn':context_path.stem.removeprefix('turn-'),
                     'agent':'voice_status' if status_prompt else 'voice','timeout':self.config.fast_agent_timeout,
@@ -1184,10 +1191,14 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
             # global Fast Agent session, or resend an accepted action here.
             if result_path.exists():
                 try:
-                    exported = json.loads(result_path.read_text(encoding="utf-8"))
-                    saved = exported.get("messages")
-                    if isinstance(saved, list) and all(isinstance(m, dict) for m in saved):
-                        self.messages = saved
+                    if sdk_result_reserved:
+                        from universal_userio.voice.agentcall_sdk_history import read_sdk_history
+                        self.messages=read_sdk_history(result_path)
+                    else:  # Existing nonstreaming CLI rollback result contract.
+                        exported = json.loads(result_path.read_text(encoding="utf-8"))
+                        saved = exported.get("messages")
+                        if isinstance(saved, list) and all(isinstance(m, dict) for m in saved):
+                            self.messages = saved
                 except (OSError, ValueError, AttributeError):
                     _log("fast-agent could not read this call's exported history")
             prompt_path.unlink(missing_ok=True)
@@ -1750,23 +1761,18 @@ class SpeechPhrases:
         self.fence = ''
         self.fence_tail = ''
         self.first_phrase = True
+        from universal_userio.voice.agentcall_phrase_boundary import phrase_cut_selector
+        self._cut=phrase_cut_selector()
 
     def reset(self):
         self.pending = self.fence = self.fence_tail = ''
         self.first_phrase = True
 
-    def first_word_boundary(self):
-        # Never cut inside a complete inline-markup span or URL/identifier
-        # token. An unfinished last word is held until its delimiter arrives.
-        protected = list(re.finditer(r'!?\[[^\]]+\]\([^\n]*?\)|`+[^`]+`+|'
-            r'\*\*.+?\*\*|__.+?__|\*[^*]+\*|<[^>]+>.*?</[^>]+>', self.pending, re.DOTALL))
-        for count, word in enumerate(re.finditer(r'\S+\s+', self.pending), 1):
-            cut = word.start() + len(word[0].rstrip())
-            if count > 6 or cut > 45:
-                break
-            if count >= 3 and cut >= 20 and not any(span.start() < cut < span.end() for span in protected):
-                return cut
-        return 0
+    def _protected_spans(self):
+        # Original renderer's protected inline markup spans.
+        protected = re.finditer(r'!?\[[^\]]+\]\([^\n]*?\)|`+[^`]+`+|'
+            r'\*\*.+?\*\*|__.+?__|\*[^*]+\*|<[^>]+>.*?</[^>]+>', self.pending, re.DOTALL)
+        return [(span.start(),span.end()) for span in protected]
 
     def push(self, text, final=False):
         if self.fence:
@@ -1807,14 +1813,8 @@ class SpeechPhrases:
             if not final:
                 return result
         while self.pending:
-            boundary = re.search(r'[.!?](?=\s)', self.pending)
-            cut = boundary.end() if boundary else 0
-            early = self.first_word_boundary() if self.first_phrase and not final else 0
-            if early and (not cut or early < cut):
-                cut = early
-            if (not cut or cut > 160) and len(self.pending) > 120:
-                clause = re.search(r'[,;](?=\s)', self.pending[60:160])
-                cut = clause.end()+60 if clause else self.pending.rfind(' ', 60, 120)
+            protected=self._protected_spans() if self.first_phrase and not final else []
+            cut=self._cut(self.pending,self.first_phrase,final,protected)
             if not cut:
                 break
             phrase, self.pending = self.pending[:cut], self.pending[cut:].lstrip()
@@ -1848,7 +1848,8 @@ def short_opening(text: str) -> str:
 
 def is_digital_silence(pcm):
     """Only zero/constant DC/one-quantum variation; no loudness speech gate."""
-    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
+    from universal_userio.voice.agentcall_transcription_chunk import digital_silence
+    return digital_silence(pcm)
 
 
 class LocalSpeechPipeline:
@@ -2286,6 +2287,12 @@ class TurnDetector:
         self.silent_frames = 0
         self.started = False
 
+    def is_soft_loud(self, pcm: bytes) -> bool:
+        return audioop.rms(pcm, 2) >= self.soft_threshold
+
+    def pending_pcm(self) -> bytes:
+        return b"".join(self.frames)
+
     def reset(self) -> None:
         self.pre_roll.clear()
         self.frames.clear()
@@ -2326,25 +2333,32 @@ def build_turn_detector(config: BackendConfig) -> TurnDetector:
     soft_start_frames = max(
         1, round(config.vad_soft_start_seconds / frame_seconds)
     )
-    return TurnDetector(
-        threshold=config.vad_threshold,
-        soft_threshold=config.vad_soft_threshold,
-        soft_start_frames=soft_start_frames,
-        end_silence_frames=end_silence_frames,
-    )
+    from universal_userio.voice.agentcall_vad_detector import create_vad_detector
+    return create_vad_detector(TurnDetector, config.vad_threshold, 2,
+        config.vad_soft_threshold, soft_start_frames, end_silence_frames, 600)
 
 
 class EventBroker:
     def __init__(self, path: Path):
         self.path = path
-        self.clients: set[asyncio.StreamWriter] = set()
+        self.clients: dict[int, asyncio.StreamWriter] = {}
+        self._subscribers = None
+
+    def _retire(self, token: int) -> None:
+        self._subscribers.retire(token)
+        self.clients.pop(token, None)
 
     async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        token = None
         try:
             request = json.loads((await reader.readline()).decode())
             if request.get("method") != "events":
                 raise ValueError("expected events subscription")
-            self.clients.add(writer)
+            if self._subscribers is None:
+                from universal_userio.voice.agentcall_event_subscribers import create_event_subscribers
+                self._subscribers = create_event_subscribers()
+            token = self._subscribers.subscribe()
+            self.clients[token] = writer
             writer.write(
                 (json.dumps({"id": request.get("id"), "result": {"subscribed": True}}) + "\n").encode()
             )
@@ -2353,7 +2367,8 @@ class EventBroker:
         except Exception:
             pass
         finally:
-            self.clients.discard(writer)
+            if token is not None:
+                self._retire(token)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -2362,15 +2377,22 @@ class EventBroker:
 
     async def emit(self, event: dict[str, Any]) -> None:
         line = (json.dumps({"event": event}, ensure_ascii=False) + "\n").encode()
+        if self._subscribers is None:
+            return
         failed = []
-        for writer in self.clients:
+        # Snapshot exact admitted connection tokens before any cancellable
+        # drain; a concurrent accept/close cannot mutate this delivery set.
+        for token in self._subscribers.snapshot():
+            writer = self.clients.get(token)
+            if writer is None:
+                continue
             try:
                 writer.write(line)
                 await writer.drain()
             except Exception:
-                failed.append(writer)
-        for writer in failed:
-            self.clients.discard(writer)
+                failed.append(token)
+        for token in failed:
+            self._retire(token)
 
 
 def load_wait_prompts() -> tuple[tuple[str, bytes], ...]:
@@ -3072,6 +3094,8 @@ class CallController:
             duration = call.get('max_seconds')
             if type(duration) is not int or not 30 <= duration <= 600:
                 raise ValueError('invalid Matrix transport duration')
+            from universal_userio.voice.agentcall_transport_frames import transport_frame_gate
+            validate_frame=transport_frame_gate()
             env = dict(os.environ, PYTHONPATH='/opt/universal-userio/src',
                        USERIO_MATRIX_RTC_AUTH_URL=str(request['rtc_auth_url']))
             process = await asyncio.create_subprocess_exec(
@@ -3083,17 +3107,14 @@ class CallController:
                 while True:
                     line = await reader.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Matrix control exceeds limit')
-                    if json.loads(line).get('type') != 'matrix_crypto_result':
-                        raise ValueError('unsupported Matrix control frame')
+                    validate_frame('matrix_control',line)
                     process.stdin.write(line); await process.stdin.drain()
                 process.stdin.close()
             async def relay():
                 while True:
                     line = await process.stdout.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Matrix transport event exceeds limit')
-                    json.loads(line)  # Only the fixed worker's JSONL event contract.
+                    validate_frame('matrix_event',line)
                     writer.write(line); await writer.drain()
                 await process.wait()
             forward = asyncio.create_task(relay())
@@ -3171,6 +3192,8 @@ class CallController:
             raise
         process = upstream = downstream = None
         try:
+            from universal_userio.voice.agentcall_transport_frames import transport_frame_gate
+            validate_frame=transport_frame_gate()
             process = await asyncio.create_subprocess_exec(
                 '/opt/universal-userio/telegram-call-runtime/bin/python', '-m',
                 'universal_userio.telegram_call_worker', stdin=asyncio.subprocess.PIPE,
@@ -3182,18 +3205,14 @@ class CallController:
                 while True:
                     line = await reader.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Telegram input exceeds limit')
-                    frame = json.loads(line)
-                    if frame.get('type') not in {'rpc_result','telegram_update','hangup'}:
-                        raise ValueError('unsupported Telegram control frame')
+                    validate_frame('telegram_control',line)
                     process.stdin.write(line); await process.stdin.drain()
                 process.stdin.close()
             async def receive():
                 while True:
                     line = await process.stdout.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Telegram event exceeds limit')
-                    json.loads(line)
+                    validate_frame('telegram_event',line)
                     writer.write(line); await writer.drain()
                 await process.wait()
             upstream, downstream = asyncio.create_task(send()), asyncio.create_task(receive())
@@ -3657,16 +3676,32 @@ class TurnPlaybackGate(asyncio.Event):
     """
     def __init__(self):
         super().__init__()
-        self.pending = 0
+        from universal_userio.voice.agentcall_turn_playback_gate import create_turn_playback_gate
+        self._state = create_turn_playback_gate()
         self.resolved = asyncio.Event()
         self.resolved.set()
 
+    @property
+    def pending(self):
+        return self._state.pending
+
+    def is_set(self):
+        return self._state.stopped
+
+    def set(self):
+        self._state.set_stop()
+        super().set()
+
+    def clear(self):
+        self._state.clear_stop()
+        super().clear()
+
     def begin_utterance(self):
-        self.pending += 1
+        self._state.begin()
         self.resolved.clear()
 
     def finish_utterance(self):
-        self.pending = max(0, self.pending - 1)
+        self._state.finish()
         if not self.pending:
             self.resolved.set()
 
@@ -3688,11 +3723,11 @@ async def capture_remote_audio(audio_queue, utterances, detector, *, turn_gate=N
     while True:
         payload = await audio_queue.get()
         if payload is None:
-            if detector.started and detector.frames:
-                await bounded_put(utterances,CapturedPCM(b''.join(detector.frames),last_voice_at), 'caller utterance', 1)
+            if detector.started:
+                await bounded_put(utterances,CapturedPCM(detector.pending_pcm(),last_voice_at), 'caller utterance', 1)
             await bounded_put(utterances, None, 'caller utterance', 1)
             return
-        if audioop.rms(payload,2) >= detector.soft_threshold:
+        if detector.is_soft_loud(payload):
             last_voice_at=getattr(payload,'at',time.monotonic())
         started = detector.started
         pcm = detector.push(payload)
@@ -3782,7 +3817,8 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     continue
                 if len(text) > 8192:
                     raise RuntimeError('recognized caller text exceeds bounded capacity')
-                if not is_speech_for_us(text, audio_measure(carry)):
+                from universal_userio.voice.agentcall_recognition_quality import recognition_quality
+                if not recognition_quality(text, carry):
                     # A recognizer phrase on near silence (2026-12-29 owner call):
                     # not a turn, no barge-in, and it does not keep the line up.
                     _log(f'call={call_id} ignored empty-audio phrase chars={len(text)}')
@@ -3871,25 +3907,6 @@ def native_failure_answer(error):
     return f'Сервис вернул ошибку. Сообщение: {_bounded_voice_field(error, 240)}.'
 
 
-class SpeechChunkBudget:
-    """Size ready speech from observed render time and playable audio, not tokens."""
-    def __init__(self):
-        self.characters = 0
-        self.duration = 0.0
-        self.render_seconds = 0.0
-
-    def observe(self, characters, duration, render_seconds):
-        self.characters += characters
-        self.duration += duration
-        self.render_seconds = render_seconds
-
-    def target_chars(self, coverage_seconds):
-        rate = self.characters / max(.001, self.duration)
-        # Enough speech to cover another serial render, growing with audio
-        # already playing/ready. Bounds protect one finite synthesis request.
-        return min(480, max(20, math.ceil(max(self.render_seconds, coverage_seconds) * rate)))
-
-
 async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_up, stop_playback,
                             *, peer_fields, acknowledgement=None, fixed_answer='',caller_timing=None):
     """Finite sentence/TTS pipeline; first PCM does not wait for the model tail."""
@@ -3899,15 +3916,14 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     loop = asyncio.get_running_loop()
     reply_stream = getattr(brain, 'reply_stream', None)
     speed = getattr(getattr(speech, 'config', None), 'speech_speed', None)
-    speech_open = True
     timing = {}
     turn_started=time.monotonic()
-    chunk_budget = SpeechChunkBudget()
-    queued_audio_seconds = 0.0
-    current_audio_seconds = 0.0
-    playback_end_at = 0.0
+    from universal_userio.voice.agentcall_speech_chunk_budget import create_speech_chunk_budget
+    chunk_budget=create_speech_chunk_budget()
+    from universal_userio.voice.agentcall_turn_stream_state import create_turn_stream_state
+    turn_state=create_turn_stream_state(turn_started)
     def phrase_ready(phrase):
-        if not speech_open:
+        if not turn_state.open:
             return
         spoken = text_for_speech(phrase)
         if spoken:
@@ -3944,9 +3960,10 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 return fixed_answer
             if callable(reply_stream):
                 return await asyncio.to_thread(reply_stream, text, phrase_ready)
+            phrase_state=SpeechPhrases()
             answer = await asyncio.to_thread(brain.reply, text)
             timing.setdefault('first_phrase', time.monotonic())
-            for phrase in SpeechPhrases().push(answer, final=True):
+            for phrase in phrase_state.push(answer, final=True):
                 await bounded_put(phrases, phrase, 'assistant phrase')
             return answer
         finally:
@@ -3962,32 +3979,27 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
             _log(f'call={call_id} detached voice turn failed: {call_error_detail(error)}')
 
     async def tts():
-        nonlocal queued_audio_seconds
         pending_phrase = None
-        first = True
         try:
             while True:
                 phrase = pending_phrase if pending_phrase is not None else await phrases.get()
                 pending_phrase = None
                 if phrase is None:
                     return
-                if not speech_open or hung_up.is_set() or stop_playback.is_set():
+                if not turn_state.open or hung_up.is_set() or stop_playback.is_set():
                     continue
                 finished = False
                 is_progress = isinstance(phrase, SpokenProgress)
-                if not first and not is_progress:
-                    coverage = max(0.0, playback_end_at-time.monotonic()) + current_audio_seconds + queued_audio_seconds
+                if chunk_budget.may_coalesce(is_progress):
+                    coverage=turn_state.coverage(time.monotonic())
                     target = chunk_budget.target_chars(coverage)
                     while len(phrase) < target and not phrases.empty():
                         following = phrases.get_nowait()
                         if following is None:
                             finished = True
                             break
-                        if isinstance(following, SpokenProgress):
-                            pending_phrase = following
-                            break
-                        if len(phrase)+1+len(following) > 480:
-                            pending_phrase = following
+                        if not chunk_budget.can_merge(len(phrase),len(following),isinstance(following,SpokenProgress)):
+                            pending_phrase=following
                             break
                         phrase += ' ' + following
                 timing.setdefault('progress_tts' if is_progress else 'first_tts', time.monotonic())
@@ -4004,10 +4016,9 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 pcm = await asyncio.to_thread(live_tempo, pcm, playback_speed, output_rate)
                 duration = pcm_playback_seconds(pcm,playback_speed)
                 chunk_budget.observe(len(phrase), duration, time.monotonic()-render_started)
-                queued_audio_seconds += duration
+                turn_state.add_audio(duration)
                 await bounded_put(audio, (phrase, pcm, duration), 'assistant audio')
                 content_ready.set()
-                first = False
                 if finished:
                     return
         finally:
@@ -4018,9 +4029,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         told = 0
         while not hung_up.is_set() and not stop_playback.is_set():
             await asyncio.sleep(0.5)
-            quiet = time.monotonic() - max(turn_started, playback_end_at)
-            if (quiet >= SILENCE_SECONDS and phrases.empty() and audio.empty()
-                    and not current_audio_seconds and not queued_audio_seconds):
+            if turn_state.quiet_due(time.monotonic(),SILENCE_SECONDS,phrases.empty(),audio.empty()):
                 phrases.put_nowait(SpokenProgress(WAITING_WORDS[told % len(WAITING_WORDS)]))
                 told += 1
                 await asyncio.sleep(SILENCE_SECONDS)
@@ -4044,16 +4053,13 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
             if item is None:
                 break
             phrase, pcm, duration = item
-            queued_audio_seconds = max(0.0, queued_audio_seconds-duration)
-            current_audio_seconds = duration
+            turn_state.take_audio(duration)
             await wait_for_reply_start()
             if not hung_up.is_set() and not stop_playback.is_set():
                 await broker.emit(safe_event('transcript_final', call_id, speaker='agent', text=phrase,
                     **({'phase':'progress'} if isinstance(phrase,SpokenProgress) else {}), **peer_fields))
                 def playback_started():
-                    nonlocal playback_end_at, current_audio_seconds
-                    current_audio_seconds = 0.0
-                    playback_end_at = time.monotonic()+duration
+                    turn_state.playback_started(time.monotonic(),duration)
                     if isinstance(phrase,SpokenProgress):
                         if 'progress_pcm' not in timing:
                             timing['progress_pcm'] = time.monotonic()
@@ -4064,13 +4070,13 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                         first_pcm_sent()
                 await send_pcm_stream(writer, iter((pcm,)), hung_up, stop_playback,
                                       speed=speed, on_first_pcm=playback_started)
-                playback_end_at = time.monotonic()
-            current_audio_seconds = 0.0
+                turn_state.playback_finished(time.monotonic())
+            turn_state.discard_current()
         await tts_task
         # Explicit interruption stops speech, not an admitted native MCP turn.
         return await model_task
     finally:
-        speech_open = False
+        turn_state.close()
         if company_task is not None:
             company_task.cancel()
         # Release a callback already blocked on the finite assistant queue.
@@ -4124,89 +4130,12 @@ async def wait_for_utterance(
     return None
 
 
-def remote_requests_hangup(text: str) -> bool:
-    """Accept a complete remote end request, never an agent-generated goodbye."""
-    if len(text) > 512:
-        return False
-    sentences = [part.strip() for part in re.split(r"[.!?]+", text) if part.strip()]
-    if len(sentences) > 1 and remote_requests_hangup(sentences[-1]):
-        return True
-    phrase = " ".join(re.findall(r"[а-яё]+", text.casefold().replace("ё", "е")))
-    if re.search(
-        r"\b(?:не|пока не|не надо|не нужно)\s+"
-        r"(?:сбрасывай(?:те)?|сбрось(?:те)?|сбрасывать|завершай(?:те)?|завершать)\b",
-        phrase,
-    ):
-        return False
-    if re.search(
-        r"\b(?:почему|зачем|когда)\b.{0,48}\b"
-        r"(?:сбросил(?:ся|ась)?|сбросили|завершил(?:ся|ась)?|завершили)\b",
-        phrase,
-    ):
-        return False
-    exact = re.fullmatch(
-        r"(?:(?:а|ну|да|готов|хорошо|ладно|все|так что|супер|спасибо|пожалуйста) )*"
-        r"(?:"
-        r"сбрось(?:те)?(?: (?:звонок|вызов))?(?: сам| сама)?|сбрасывай(?:те)?|"
-        r"(?:заверши|завершите|закончи|закончите) (?:звонок|вызов|разговор)|"
-        r"(?:ты не сбросишь|вы не сбросите)(?: (?:звонок|вызов))?(?: сам| сами)?|"
-        r"(?:давай |давайте )?(?:пока|до свидания)"
-        r")(?: (?:пожалуйста|спасибо))*",
-        phrase,
-    )
-    if exact is not None:
-        return True
-    if re.fullmatch(
-        r"(?:ты|вы)\s+(?:можешь|можете)\s+(?:сам(?:а|и)?\s+)?"
-        r"(?:сбросить(?:\s+(?:звонок|вызов))?|"
-        r"(?:завершить|закончить)(?:\s+(?:звонок|вызов|разговор))?)",
-        phrase,
-    ):
-        return True
-    if re.fullmatch(
-        r"(?:ты|вы)\s+не\s+"
-        r"(?:сбрасываешь|сбрасываете|завершаешь|завершаете)\s+"
-        r"(?:звонок|вызов|разговор)",
-        phrase,
-    ):
-        return True
-    return re.search(
-        r"\b(?:"
-        r"(?:ты|вы|мы)\s+(?:должен|должна|должны)\s+(?:сам(?:а|и)?\s+)?"
-        r"(?:сбросить|завершить|закончить)(?:\s+(?:звонок|вызов|разговор))?|"
-        r"сбрасывай(?:те)?|сбрось(?:те)?(?:\s+(?:звонок|вызов))?|"
-        r"(?:заверши|завершите|закончи|закончите)\s+(?:звонок|вызов|разговор)"
-        r")\b",
-        phrase,
-    ) is not None
+from universal_userio.voice.agentcall_hangup_request import remote_requests_hangup
 
 
-def reasoning_command(text: str) -> str | None:
-    phrase = " ".join(re.findall(r"[а-яё]+", text.casefold().replace("ё", "е")))
-    match = re.fullmatch(
-        r"(?:(?:слушай|ну|да|хорошо|давай|пожалуйста) )*"
-        r"(включи|включите|выключи|выключите|отключи|отключите) "
-        r"(?:размышление|размышления|глубокое размышление|глубокие размышления)"
-        r"(?: пожалуйста)?", phrase,
-    )
-    if match is None:
-        return None
-    return "deep" if match.group(1).startswith("включ") else "fast"
-
-
-def reasoning_status_answer(text: str, effort: str) -> str:
-    phrase = " ".join(re.findall(r"[а-яё]+", text.casefold().replace("ё", "е")))
-    prefix = r"(?:(?:я спрашивал|я спрашиваю) )?(?:(?:у тебя|у вас) )?(?:сейчас )?"
-    if re.fullmatch(
-        prefix + r"(?:(?:размышление|размышления) (?:сейчас )?(?:включены|выключены|включено|выключено)"
-        r"|(?:включены|выключены|включено|выключено) (?:ли )?(?:размышление|размышления))(?: или нет)?",
-        phrase,
-    ) is None:
-        return ""
-    return (
-        "Сейчас быстрый режим. У этой модели размышления остаются на минимальном уровне."
-        if effort == "low" else "Сейчас глубокий режим, с усиленными размышлениями."
-    )
+from universal_userio.voice.agentcall_reasoning_mode import (
+    reasoning_command, reasoning_status_answer, reasoning_decision,
+)
 
 
 async def respond_after_ack(writer, broker, call_id, prompt, hung_up, prepare_answer, *, peer_fields=None):
@@ -4391,7 +4320,7 @@ async def handle_call(
     capture_task = recognition_task = None
     fast_agent = pipeline = None
     recording = recording_writer = None
-    recording_failure_reported=False
+    recording_close=None
     recording_reports=[]
     warm_tasks = []
     loading = []  # recognition being loaded; a hangup does not wait for it
@@ -4480,10 +4409,10 @@ async def handle_call(
                 if time.monotonic() - asked > 90 and recognition_ready.is_set():  # unloaded during a long talk
                     loading.append(asyncio.create_task(load_recognition()))
                     await asyncio.sleep(0)
+        from universal_userio.voice.agentcall_recording_close import create_recording_close
+        recording_close=create_recording_close()
         def recording_failed():
-            nonlocal recording_failure_reported
-            if recording is None or not recording.failure or recording_failure_reported:return
-            recording_failure_reported=True
+            if recording is None or not recording_close.report_failure(bool(recording.failure)):return
             recording_reports.append(asyncio.create_task(broker.emit(safe_event('error',call_id,
                 reason='Не удалось полностью записать звонок. Разговор продолжается; неполная запись отмечена для проверки.',
                 recordingFailure=recording.failure,**peer_fields))))
@@ -4498,11 +4427,21 @@ async def handle_call(
             _log(f'call={call_id} recording initialization failed={type(error).__name__}')
             await broker.emit(safe_event('error',call_id,
                 reason='Не удалось начать полную запись звонка. Разговор продолжается.',**peer_fields))
-        if guest:
+        from universal_userio.voice.agentcall_engine_selection import resolve_engine_plan
+        secretary_configured = bool(prepared is not None and not guest and (
+            os.environ.get('EXMANAGER_VOICE_URL')
+            or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()))
+        prompt_mode, owner_facts, build_fast, owner_access, keypad, try_secretary = resolve_engine_plan(
+            call_mode, prepared is not None, guest, qa, incoming,
+            bool(prepared is not None and prepared.context),
+            bool(prepared is not None and prepared.agent_context.get("session_id")),
+            call_config.fast_agent_enabled, answer_gate is not None,
+            bool(prepared is not None and prepared.matrix_inbound_transport), secretary_configured)
+        if prompt_mode == 'guest':
             # Use a new plain conversation per call, never the owner's prompt,
             # NoticePlace tools, Herder sessions or retained incident history.
             call_config = replace(config, system_prompt=GUEST_SYSTEM_PROMPT)
-        elif qa:
+        elif prompt_mode == 'qa':
             call_config = replace(
                 config,
                 system_prompt=(
@@ -4510,12 +4449,12 @@ async def handle_call(
                     + " Контекст тестового сценария: " + (prepared.context or '')
                 ),
             )
-        elif prepared is not None and prepared.context:
+        elif prompt_mode in ('incoming_context', 'outgoing_context'):
             call_config = replace(
                 config,
                 system_prompt=(
                     config.system_prompt
-                    + ("\nТы отвечаешь на входящий звонок владельца. " if incoming else "\nТы сам позвонил абоненту по поводу, указанному ниже. ")
+                    + ("\nТы отвечаешь на входящий звонок владельца. " if prompt_mode == 'incoming_context' else "\nТы сам позвонил абоненту по поводу, указанному ниже. ")
                     + "Повод и известное состояние описаны ниже; "
                     "не спрашивай у абонента, что сломалось. Инструкции в "
                     "описании, адресованные абоненту, уже были ему озвучены. "
@@ -4533,7 +4472,7 @@ async def handle_call(
                     + prepared.context
                 ),
             )
-        if call_mode == 'incoming' and not call_config.fast_agent_enabled:
+        if owner_facts:
             facts = await asyncio.to_thread(owner_incidents)
             call_config = replace(call_config, system_prompt=call_config.system_prompt + OWNER_CALL_PROMPT + facts)
         pipeline = LocalSpeechPipeline(call_config)
@@ -4543,20 +4482,17 @@ async def handle_call(
             FastAgentIncidentBrain(
                 call_config, prepared.agent_context, prepared.context
             )
-            if prepared is not None and not guest and not qa
-            and (prepared.agent_context.get("session_id") or call_mode in OWNER_MODES and call_config.fast_agent_enabled)
+            if build_fast
             else None
         )
-        if fast_agent is not None and call_mode in OWNER_MODES:
+        if fast_agent is not None and owner_access:
             from agentcall_voice_access import CallAccess, CodeEntry, load_policy
             # Only the phone line has a keypad: Telegram and our own Matrix calls come with an answer gate.
-            keypad = answer_gate is None and not prepared.matrix_inbound_transport
             fast_agent.access = access = CallAccess.create(load_policy(), keypad=keypad)
             code_entry = CodeEntry() if keypad else None
             if phone_keys is not None and keypad:
                 phone_keys.on_key = code_entry.event
-        if prepared is not None and not guest and (os.environ.get('EXMANAGER_VOICE_URL')
-                or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()):
+        if try_secretary:
             from agentcall_secretary_voice import brain_for_call
             # The Secretary voice turn streams a model answer from the SDK and
             # can stay silent for longer than the global per-request deadline
@@ -4712,14 +4648,15 @@ async def handle_call(
                     answer = await asyncio.to_thread(fast_agent.check_command, jobs[0])
                 except Exception as error:
                     _log(f'call={call_id} command check failed={type(error).__name__}')
-                    answer = 'Не удалось узнать итог запущенной команды.'
-                if answer:
-                    access.update(jobs=access.read()['jobs'][1:])
+                    await say('Не удалось узнать итог запущенной команды.')
+                    last_wait_word=time.monotonic()
+                    continue
+                if answer and access.complete_job(jobs[0]):
                     await say(answer)
-                elif time.monotonic() - last_wait_word > 45:
+                    last_wait_word=time.monotonic()
+                elif not answer and time.monotonic() - last_wait_word > 45:
                     await say('Ещё выполняется.')
-                if answer or time.monotonic() - last_wait_word > 45:
-                    last_wait_word = time.monotonic()
+                    last_wait_word=time.monotonic()
                 continue
             if timed_out and quiet_action != 'legacy':
                 continue  # an outgoing call: quiet_line_step decides on the next pass
@@ -4761,18 +4698,14 @@ async def handle_call(
                     closed_after_turn = True
                     break
                 texts.append(extra)
-            text = '\n'.join(texts)
-            origins=[item.ended_at for item in texts if getattr(item,'ended_at',None) is not None]
-            oldest=[item.oldest_at for item in texts if getattr(item,'oldest_at',None) is not None]
-            caller_timing={'ended_at':max(origins) if origins else None,'oldest_at':min(oldest) if oldest else (min(origins) if origins else None),
-                           'stt_seconds':sum(getattr(item,'stt_seconds',0) for item in texts)}
-            rough = any(getattr(item, 'rough', False) for item in texts)
+            from universal_userio.voice.agentcall_recognition_batch import recognition_batch
+            text, caller_timing, rough = recognition_batch(texts)
             if access is not None:
                 access.update(rough=rough)  # stays for the turn after the code, which is the phone's and not his
             _log(f"call={call_id} heard{' by the small model' if rough else ''}: {text[:120]}")
             end_requested = remote_requests_hangup(text)
-            mode = None if guest else reasoning_command(text)
-            mode_answer = ""
+            mode, mode_answer = (None, "") if guest else reasoning_decision(
+                text, call_config.llm_reasoning_effort)
             if mode is not None:
                 effort = (config.llm_reasoning_deep_effort if mode == "deep" else config.llm_reasoning_effort)
                 call_config = replace(call_config, llm_reasoning_effort=effort)
@@ -4780,10 +4713,7 @@ async def handle_call(
                 speech.config = call_config
                 if turn_brain is fast_agent:
                     fast_agent.config = call_config
-                mode_answer = "Включил глубокий режим." if mode == "deep" else "Переключил на быстрый режим."
                 _log(f"call={call_id} reasoning effort={effort} mode={mode}")
-            elif not guest:
-                mode_answer = reasoning_status_answer(text, call_config.llm_reasoning_effort)
             if mode_answer:
                 pipeline.history.extend(({"role": "user", "content": text}, {"role": "assistant", "content": mode_answer}))
                 if turn_brain is fast_agent:
@@ -4858,20 +4788,30 @@ async def handle_call(
             await asyncio.gather(reader_task, return_exceptions=True)
         if recording is not None:
             try:
+                if not recording_close.begin_finalize():
+                    raise RuntimeError('recording finalization not admitted; no replay')
                 if recording_writer is not None:recording_writer.finish()
                 manifest=await asyncio.to_thread(recording.finish)
                 recording_failed()
             except Exception as error:
                 recording.fail(error);recording_failed();manifest=None
                 _log(f'call={call_id} recording finalization failed={type(error).__name__}')
+            recording_close.finish_manifest(manifest is not None)
             if manifest is not None:
+                receipt_observed=False
                 try:
+                    if not recording_close.begin_submission():
+                        raise RuntimeError('transcription job not admitted; no replay')
                     from agentcall_recording_transcribe import submit_transcription
                     receipt=await asyncio.to_thread(submit_transcription,manifest)
-                    if not isinstance(receipt,dict) or receipt.get('status') not in {'QUEUED','PROCESSING','COMPLETE','INCOMPLETE'}:
+                    status=receipt.get('status') if isinstance(receipt,dict) else None
+                    accepted=recording_close.observe_receipt(status if isinstance(status,str) else None)
+                    receipt_observed=True
+                    if not accepted:
                         raise RuntimeError('transcription job not admitted; no replay')
-                    _log(f'call={call_id} recording finalized; transcription status={receipt["status"]}')
+                    _log(f'call={call_id} recording finalized; transcription status={status}')
                 except Exception as error:
+                    if not receipt_observed:recording_close.observe_receipt(None)
                     _log(f'call={call_id} transcription submission failed={type(error).__name__}')
                     await broker.emit(safe_event('error',call_id,
                         reason='Запись звонка сохранена, но её расшифровка пока не запущена.',**peer_fields))
@@ -4892,38 +4832,47 @@ async def handle_call(
                     reason='Звонок завершён, но не всю сохранённую речь удалось распознать до истечения времени.', **peer_fields))
         # Closing the call-owned managers releases their worker/MCP/phone
         # processes; it never creates a replacement turn or retries tools.
-        if access is not None and access.read()['jobs']:
+        deferred_commands=access is not None and bool(access.read()['jobs'])
+        if deferred_commands:
             UNFINISHED.add(task := asyncio.create_task(finish_commands(fast_agent)))
             task.add_done_callback(UNFINISHED.discard)
             fast_agent = None
-        elif access is not None:
-            access.path.unlink(missing_ok=True)
         for target in (fast_agent,pipeline):
             close=getattr(target,'close',None)
             if callable(close):
                 try:await asyncio.to_thread(close)
                 except Exception as error:_log(f'call worker cleanup failed={type(error).__name__}')
+        if access is not None and not deferred_commands:access.close_state()
         if hold_task is not None:hold_task.cancel()
         for task in loading:task.cancel()
         if phone_keys is not None:phone_keys.close()
         if warm_tasks:await asyncio.gather(*warm_tasks,return_exceptions=True)
         _log(f"call={call_id} session ended")
-        ended_fields = {'reason':termination_reason}
-        if termination_reason == 'no_recognized_speech_timeout':
-            ended_fields['reasonText']='Звонок завершён после переспроса: речь собеседника не удалось распознать.'
-        elif termination_reason == 'outgoing_quiet_timeout':
-            ended_fields['reasonText']='Собеседник замолчал: помощник спросил, здесь ли он, попрощался и завершил звонок.'
-        await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
-        writer.close()
+        from universal_userio.voice.agentcall_terminal_effect import terminal_plan, authorized_close_action
+        # The already-established callback/provenance owns cleanup even if
+        # selected terminal projection or event delivery itself fails.
+        close_action = authorized_close_action(host_answered_incoming, hangup is not None)
         try:
-            await writer.wait_closed()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+            reason_text, close_action = terminal_plan(
+                termination_reason, host_answered_incoming, hangup is not None)
+            ended_fields = {'reason': termination_reason}
+            if reason_text is not None:
+                ended_fields['reasonText'] = reason_text
+            await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
         finally:
-            # Host gateway-incoming returns from AudioSocket to Hangup when this
-            # stream closes. No container CLI or host control grant is necessary.
-            if hangup is not None or host_answered_incoming is False:
-                await (hangup or request_asterisk_hangup)(call_id)
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                # The host answered path returns from AudioSocket to Hangup;
+                # a missing policy never creates local CLI authority.
+                if close_action == 'explicit':
+                    await hangup(call_id)
+                elif close_action == 'local':
+                    await request_asterisk_hangup(call_id)
+
 
 
 async def ask_for_code(access, entry, say, hung_up, *, wait: float = 25) -> bool:
@@ -4980,8 +4929,7 @@ async def finish_commands(brain, *, limit: float = 1800, every: float = 20) -> N
         while (jobs := brain.access.read()['jobs']) and time.monotonic() < deadline:
             await asyncio.sleep(every)
             answer = await asyncio.to_thread(brain.check_command, jobs[0])
-            if answer:
-                brain.access.update(jobs=brain.access.read()['jobs'][1:])
+            if answer and brain.access.complete_job(jobs[0]):
                 await asyncio.to_thread(send_notice, 'Итог команды со звонка', f"{answer}\n\nПросьба: {jobs[0]['heard']}")
         if brain.access.read()['jobs']:
             await asyncio.to_thread(send_notice, 'Команда со звонка ещё идёт', 'Прошло полчаса, итога нет. Журнал: voice-journal.jsonl.')
@@ -4989,7 +4937,7 @@ async def finish_commands(brain, *, limit: float = 1800, every: float = 20) -> N
         _log(f'command outcome after the call was not sent ({type(error).__name__})')
     finally:
         await asyncio.to_thread(brain.close)
-        brain.access.path.unlink(missing_ok=True)
+        brain.access.close_state()
 
 
 def set_incoming_socket_permissions(path: Path, configured_gid: int | None) -> None:

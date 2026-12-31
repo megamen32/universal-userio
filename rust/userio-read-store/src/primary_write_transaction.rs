@@ -18,21 +18,67 @@ use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 pub(crate) enum PrimaryWriteOperation {
     TriageSet,
     PolicyDefaultSet,
+    TelegramBotsSet,
+    PolicyChatSet,
+    ExclusionAdd,
+    ExclusionRemove,
+    TriageFeedback,
     MessagesPrepare,
     DraftStatus,
+    DraftReconcile,
     DraftUpdate,
     DraftDelete,
+    MarkSeen,
+    WorkspaceClaim,
+    WorkspaceRenew,
+    WorkspaceComplete,
+    WorkspaceFail,
+    DeleteLocalConversation,
+    ConversationGet,
+    ChannelsReadChat,
+    MessengerStoredHistory,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
+    // Legacy mark_seen and local conversation deletion are read-capability mutations; the stored
+    // restriction tail still excludes all read-only/delegated tokens.
+    pub(crate) fn requires_send(self) -> bool {
+        !matches!(
+            self,
+            Self::MarkSeen
+                | Self::WorkspaceClaim
+                | Self::WorkspaceRenew
+                | Self::WorkspaceComplete
+                | Self::WorkspaceFail
+                | Self::DeleteLocalConversation
+                | Self::ConversationGet
+                | Self::ChannelsReadChat
+                | Self::MessengerStoredHistory
+        )
+    }
     pub(crate) fn tool(self) -> &'static str {
         match self {
             Self::TriageSet => "userio.workspace.triage.set",
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
+            Self::TelegramBotsSet => "userio.workspace.policy.telegram_bots.set",
+            Self::PolicyChatSet => "userio.workspace.policy.chats.set",
+            Self::ExclusionAdd => "userio.workspace.exclusions.add",
+            Self::ExclusionRemove => "userio.workspace.exclusions.remove",
+            Self::TriageFeedback => "userio.workspace.triage.feedback",
             Self::MessagesPrepare => "userio.messages.prepare",
             Self::DraftStatus => "userio.draft.status",
+            Self::DraftReconcile => "userio.draft.reconcile_delivery",
             Self::DraftUpdate => "userio.draft.update",
             Self::DraftDelete => "userio.draft.delete",
+            Self::MarkSeen => "userio.message.mark_seen",
+            Self::WorkspaceClaim => "userio.workspace.claim",
+            Self::WorkspaceRenew => "userio.workspace.renew",
+            Self::WorkspaceComplete => "userio.workspace.complete",
+            Self::WorkspaceFail => "userio.workspace.fail",
+            Self::DeleteLocalConversation => "userio.conversation.delete_local",
+            Self::ConversationGet => "userio.conversation.get",
+            Self::ChannelsReadChat => "userio.channels.read",
+            Self::MessengerStoredHistory => "userio.messenger.history",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -43,6 +89,7 @@ pub(crate) enum PrimaryWriteError {
     StoredAdmission,
     ConfiguredAdmission,
     SendDisabled,
+    ReadDisabled,
     PreferenceUnavailable,
     DraftExpiry(DraftExpiryError),
     Storage(rusqlite::Error),
@@ -87,6 +134,10 @@ fn stage_primary_draft_lifecycle(
         operation,
         PrimaryWriteOperation::MessagesPrepare
             | PrimaryWriteOperation::DraftStatus
+            | PrimaryWriteOperation::DraftReconcile
+            | PrimaryWriteOperation::ConversationGet
+            | PrimaryWriteOperation::ChannelsReadChat
+            | PrimaryWriteOperation::MessengerStoredHistory
             | PrimaryWriteOperation::MessagesApprovedReplay
             | PrimaryWriteOperation::DraftUpdate
     ) {
@@ -111,7 +162,7 @@ fn admitted_stored_token<'a>(
     Ok(token)
 }
 
-fn check_stored_token(
+pub(crate) fn check_stored_token(
     db: &Connection,
     token: &VerifiedStoredToken<'_>,
     now: f64,
@@ -138,17 +189,36 @@ fn check_stored_token(
     Ok(())
 }
 
-fn checked_send(db: &Connection, owner: &str) -> Result<(), PrimaryWriteError> {
+pub(crate) fn operation_capability_enabled(
+    db: &Connection,
+    owner: &str,
+    operation: PrimaryWriteOperation,
+) -> Result<bool, PrimaryWriteError> {
     validate_preference_schema(db).map_err(|_| PrimaryWriteError::PreferenceUnavailable)?;
-    let send: Option<String> = db
+    let value: Option<String> = db
         .query_row(
-            include_str!("owner_send_preference_value.sql"),
+            if operation.requires_send() {
+                include_str!("owner_send_preference_value.sql")
+            } else {
+                "SELECT value FROM user_preferences WHERE user_id=?1 AND key='capability:read'"
+            },
             [owner],
             |r| r.get(0),
         )
         .optional()?;
-    if !project_capability_status(send.as_deref()) {
-        return Err(PrimaryWriteError::SendDisabled);
+    Ok(project_capability_status(value.as_deref()))
+}
+fn checked_capability(
+    db: &Connection,
+    owner: &str,
+    operation: PrimaryWriteOperation,
+) -> Result<(), PrimaryWriteError> {
+    if !operation_capability_enabled(db, owner, operation)? {
+        return Err(if operation.requires_send() {
+            PrimaryWriteError::SendDisabled
+        } else {
+            PrimaryWriteError::ReadDisabled
+        });
     }
     Ok(())
 }
@@ -182,7 +252,7 @@ where
         }
         let owner =
             AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or(StoredAdmission)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
@@ -191,7 +261,7 @@ where
         }
         check_stored_token(&tx, &outer, finished, operation)?;
         check_stored_token(&tx, &inner, finished, operation)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         result
     };
     tx.commit()?;
@@ -238,7 +308,7 @@ where
             return Err(ConfiguredAdmission.into());
         }
         let owner = AdmittedOwner::from_admission(inner.user_id()).ok_or(ConfiguredAdmission)?;
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         stage_primary_draft_lifecycle(&tx, &owner, operation, started)?;
         let result = effect(&tx, &owner, started)?;
         let finished = clock();
@@ -250,9 +320,120 @@ where
         if rechecked != outer || rechecked != inner {
             return Err(ConfiguredAdmission.into());
         }
-        checked_send(&tx, owner.user_id())?;
+        checked_capability(&tx, owner.user_id(), operation)?;
         result
     };
     tx.commit()?;
     Ok(result)
 }
+
+// Feedback is the one primary mutation whose legacy expiry occurs after
+// the feedback row is staged. Only this fixed operation can construct the
+// exact owner-bound expiry receipt for the complete effect.
+use crate::workspace_triage_base_schema::settings_read::feedback::store::complete::{
+    apply_primary_feedback_in_transaction, parse_feedback, CompleteFeedbackError,
+};
+pub(crate) fn apply_primary_stored_feedback(
+    connection: &mut Connection,
+    bearer: &str,
+    outer: &VerifiedStoredToken<'_>,
+    inner: &VerifiedStoredToken<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, CompleteFeedbackError> {
+    parse_feedback(args)?;
+    let actor = format!("mcp:{}", outer.metadata().username());
+    execute_stored_write(
+        connection,
+        bearer,
+        outer,
+        inner,
+        PrimaryWriteOperation::TriageFeedback,
+        clock,
+        |tx, owner, now| {
+            apply_primary_feedback_in_transaction(
+                tx,
+                owner,
+                &AdmittedDraftExpiry { owner },
+                &actor,
+                args,
+                now,
+            )
+        },
+    )
+}
+pub(crate) fn apply_primary_configured_feedback(
+    connection: &mut Connection,
+    policy: &SelectedAuthStartup,
+    authorization: &str,
+    store: &ReadStore,
+    outer: &VerifiedConfiguredOwner<'_>,
+    inner: &VerifiedConfiguredOwner<'_>,
+    args: &serde_json::Value,
+    clock: impl FnMut() -> f64,
+) -> Result<serde_json::Value, CompleteFeedbackError> {
+    parse_feedback(args)?;
+    let actor = format!(
+        "mcp:{}",
+        outer
+            .current_identity(store)
+            .map_err(|_| PrimaryWriteError::ConfiguredAdmission)?
+            .username()
+    );
+    execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        store,
+        outer,
+        inner,
+        PrimaryWriteOperation::TriageFeedback,
+        clock,
+        |tx, owner, now| {
+            apply_primary_feedback_in_transaction(
+                tx,
+                owner,
+                &AdmittedDraftExpiry { owner },
+                &actor,
+                args,
+                now,
+            )
+        },
+    )
+}
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_local_create.rs"]
+mod direct_http_local_create;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_local_create::serve_direct_http_local_create;
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_conversation.rs"]
+mod direct_http_conversation;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_conversation::{direct_phone_audio_target,serve_direct_phone_audio,expiring_owner_get_target,serve_direct_http_expiring_owner_get,direct_delete_draft_id,serve_direct_http_delete_draft};
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_draft_patch.rs"]
+mod direct_http_draft_patch;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_draft_patch::serve_direct_http_patch_draft;
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_prepare.rs"]
+mod direct_http_prepare;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_prepare::serve_direct_http_messages_prepare;
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_immediate_send.rs"]
+mod direct_http_immediate_send;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_immediate_send::{personal_send_chat_id,direct_approve_draft_id,direct_reconcile_draft_id,direct_immediate_send_with_clock};
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_read_through.rs"]
+mod direct_http_read_through;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_read_through::{local_read_chat_id,serve_direct_http_read_through};

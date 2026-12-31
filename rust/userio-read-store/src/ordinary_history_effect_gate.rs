@@ -72,7 +72,7 @@ fn belongs_to<'s, 'f, 'a, 'r>(
             if same_binding(binding, other))
 }
 
-fn edit_allowed(message: &Value, observed: bool) -> bool {
+pub(super) fn edit_allowed(message: &Value, observed: bool) -> bool {
     observed
         && message["direction"].as_str() == Some("outgoing")
         && message.get("attachments").is_none_or(|value| {

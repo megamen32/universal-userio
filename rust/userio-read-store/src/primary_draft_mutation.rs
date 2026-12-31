@@ -93,7 +93,7 @@ pub(crate) fn parse_delete(args: &Value) -> Result<&str, DraftMutationError> {
     draft_id(fields)
 }
 
-fn update_effect(
+pub(crate) fn update_effect(
     tx: &Transaction<'_>,
     owner: &AdmittedOwner<'_>,
     id: &str,

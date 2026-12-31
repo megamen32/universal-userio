@@ -87,3 +87,39 @@ fn status_and_malformed_response_cannot_become_success_or_retry() {
         serde_json::json!({"error":{"error_code":15}})
     );
 }
+
+#[test]
+fn actual_fixed_vk_dialog_catalog_uses_legacy_form() {
+    let result = conversations_with(TOKEN, 40, 40, |request| {
+        assert_eq!(
+            request.url,
+            "https://api.vk.ru/method/messages.getConversations"
+        );
+        assert_eq!(request.timeout, Duration::from_secs(12));
+        let fields: Vec<_> = url::form_urlencoded::parse(request.body.as_bytes()).collect();
+        let actual: Vec<_> = fields
+            .iter()
+            .map(|(k, v)| (k.as_ref(), v.as_ref()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("access_token", TOKEN),
+                ("v", "5.199"),
+                ("offset", "40"),
+                ("count", "40"),
+                ("extended", "1")
+            ]
+        );
+        Ok(Response {
+            status: 200,
+            body: br#"{"response":{"count":1,"items":[]}}"#.to_vec(),
+        })
+    })
+    .unwrap();
+    assert_eq!(result["response"]["count"], 1);
+    assert_eq!(
+        conversations_with(TOKEN, 0, 0, |_| panic!("invalid request")),
+        Err(HistoryHttpError::Configuration)
+    );
+}

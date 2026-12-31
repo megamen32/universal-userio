@@ -314,6 +314,32 @@ fn run_claimed(
     }
 }
 
+/// Actual direct personal HTTP caller shares the exact selected claim and
+/// original attempt engine. No new provider route or caller-selected endpoint.
+pub(crate) struct DirectWhatsappPlan(SendPlan);
+pub(crate) fn stage_direct_whatsapp_claim(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    request: &ApprovedReplayRequest<'_>,
+    policy: &SelectedAuthStartup,
+    now: f64,
+) -> Result<DirectWhatsappPlan, PrepareTextError> {
+    let bridge = policy
+        .selected_whatsapp_bridge()
+        .ok_or(PrepareTextError::Unsupported)?;
+    claim_draft(tx, owner, request, &bridge, now).map(DirectWhatsappPlan)
+}
+pub(crate) fn run_direct_whatsapp_claim(
+    connection: &mut Connection,
+    policy: &SelectedAuthStartup,
+    plan: DirectWhatsappPlan,
+    clock: &mut impl FnMut() -> f64,
+) -> Result<Value, PrepareTextError> {
+    let bridge = policy
+        .selected_whatsapp_bridge()
+        .ok_or(PrepareTextError::Unsupported)?;
+    run_claimed(connection, &bridge, plan.0, clock)
+}
 pub(crate) fn apply_primary_stored_whatsapp_send(
     connection: &mut Connection,
     policy: &SelectedAuthStartup,
@@ -366,6 +392,13 @@ pub(crate) fn apply_primary_configured_whatsapp_send(
     )?;
     run_claimed(connection, &bridge, plan, &mut clock)
 }
+
+#[path = "primary_whatsapp_send_reconcile.rs"]
+mod reconcile;
+pub(crate) use reconcile::{
+    apply_primary_configured_whatsapp_reconcile, apply_primary_stored_whatsapp_reconcile,
+    DirectWhatsappReconcile,
+};
 
 #[cfg(test)]
 #[path = "primary_whatsapp_send_tests.rs"]

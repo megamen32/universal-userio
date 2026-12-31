@@ -1,4 +1,4 @@
-CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
 CREATE TABLE workspace_triage(user_id TEXT,event_seq INTEGER,request_id TEXT,status TEXT,result_json TEXT,draft_ids_json TEXT,attempts INTEGER,last_error TEXT,send_state TEXT,selected_draft_id TEXT,send_receipt TEXT,feedback_label TEXT,feedback_actor TEXT,feedback_at REAL,updated_at REAL,PRIMARY KEY(user_id,event_seq));
 CREATE TABLE drafts(user_id TEXT,id TEXT,conversation_id TEXT,body TEXT,status TEXT,created_at REAL,outbox_receipt TEXT,PRIMARY KEY(user_id,id));
 CREATE TABLE draft_context_snapshots(user_id TEXT,draft_id TEXT);

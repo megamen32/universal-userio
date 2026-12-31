@@ -151,7 +151,7 @@ impl ReadStore {
         result
     }
 }
-fn read_descriptor_snapshot(
+pub(crate) fn read_descriptor_snapshot(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     selection: BoundedContextSelection<'_>,

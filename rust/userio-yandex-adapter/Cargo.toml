@@ -1,0 +1,12 @@
+[package]
+name = "userio-yandex-adapter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "=1.0.157"
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"] }

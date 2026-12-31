@@ -221,6 +221,10 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
         e::Update::NewChannelMessage(v) => &v.message,
         _ => return None,
     };
+    map_incoming_message(account,expected_peer,raw)
+}
+
+fn map_incoming_message(account:&str, expected_peer:Option<&str>, raw:&e::Message)->Option<Value>{
     let (id, out, peer_id, body, date) = match raw {
         e::Message::Message(message) => (message.id, message.out, &message.peer_id, message.message.clone(), message.date),
         e::Message::Service(message) => {
@@ -252,13 +256,58 @@ pub fn map_update(account: &str, expected_peer: Option<&str>, update: &e::Update
     Some(payload)
 }
 
+/// Only the standard account-wide gap-free receiver consumes edits. The
+/// ordered/scoped new-message and recovery checkpoint contract is unchanged.
+fn map_account_edit(account:&str,update:&e::Update)->Result<Option<Value>,&'static str>{
+    let raw=match update {
+        e::Update::EditMessage(v)=>&v.message,
+        e::Update::EditChannelMessage(v)=>&v.message,
+        _=>return Ok(None),
+    };
+    let message=match raw {
+        e::Message::Message(message)=>message,
+        e::Message::Service(message) if message.out=>return Ok(None),
+        _=>return Err("unsupported incoming edit"),
+    };
+    if message.out{return Ok(None);}
+    // Preserve the actual original and provider edit times. No arrival-time
+    // surrogate can prove an edit's version against the retained receiver.
+    let edited=message.edit_date.filter(|v|message.date>0 && *v>=message.date).ok_or("edit version unavailable")?;
+    let mut payload=map_incoming_message(account,None,raw).ok_or("unsupported incoming edit")?;
+    payload["message"]["edited_at"]=json!(edited);
+    Ok(Some(payload))
+}
+
+/// The global provider update carries its own actual PTS. Channel outbox
+/// updates have no PTS and cannot manufacture this control cursor.
+fn map_account_outbox_read(account:&str,update:&e::Update)->Result<Option<Value>,&'static str>{
+    let e::Update::ReadHistoryOutbox(value)=update else{return Ok(None);};
+    if account.is_empty() || value.pts<=0 || value.max_id<0{return Err("outbox read scope unavailable");}
+    let peer=match &value.peer {
+        e::Peer::User(v)=>PeerId::user(v.user_id),
+        e::Peer::Chat(v)=>PeerId::chat(v.chat_id),
+        e::Peer::Channel(v)=>PeerId::channel(v.channel_id),
+    }.and_then(|peer|peer.bot_api_dialog_id()).ok_or("outbox read scope unavailable")?.to_string();
+    Ok(Some(json!({"route_id":"telegram","account_id":account,"event":{"event_type":"message_read","cursor":value.pts.to_string(),"inbox":false,"peer_id":peer,"max_id":value.max_id}})))
+}
+
 #[derive(Debug,PartialEq,Eq)]
-pub(crate) enum Posted { Delivered(ValidatedDelivery), Unscoped }
+pub(crate) enum Posted { Delivered(ValidatedDelivery), ObservedOutboxRead{account:String,cursor:String}, Unscoped }
 
 /// `scoped` is the bound conversation; account scope lets the core name it.
 fn interpret(status:u16, body:&[u8], payload:&Value, scoped:Option<&str>) -> Result<Posted, &'static str> {
     if status!=202 { return Err("refused"); }
     let receipt:Value=serde_json::from_slice(body).map_err(|_| "unconfirmed")?;
+    if let Some(event)=payload.get("event") {
+        let account=payload["account_id"].as_str().ok_or("unconfirmed")?;
+        let cursor=event["cursor"].as_str().ok_or("unconfirmed")?;
+        if scoped.is_some() || event["event_type"]!="message_read" || event["inbox"]!=false
+            || receipt.as_object().map_or(true,|value|value.len()!=2)
+            || receipt["account_id"]!=account || receipt["cursor"]!=cursor {
+            return Err("unconfirmed");
+        }
+        return Ok(Posted::ObservedOutboxRead{account:account.into(),cursor:cursor.into()});
+    }
     if receipt["account_id"]!=payload["account_id"] || receipt["message_id"]!=payload["message"]["message_id"]
         || !receipt["accepted"].is_boolean() || receipt.get("draft")!=Some(&Value::Null) { return Err("unconfirmed"); }
     if scoped.is_some_and(|expected| receipt["conversation_id"].as_str()!=Some(expected)) { return Err("unconfirmed"); }
@@ -284,9 +333,10 @@ pub(crate) fn post(binding:&Binding<'_>, payload: &Value, scoped:Option<&str>) -
     if token.is_empty() || token.chars().any(char::is_whitespace) { return Err("invalid token"); }
     let body = serde_json::to_vec(payload).map_err(|_| "invalid payload")?;
     if body.len() > 1_048_576 { return Err("payload too large"); }
-    let mut stream = TcpStream::connect_timeout(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3)).map_err(|_| "unavailable")?;
+    let target=SocketAddrV4::new(Ipv4Addr::LOCALHOST,port);
+    let mut stream = TcpStream::connect_timeout(&target.into(), Duration::from_secs(3)).map_err(|_| "unavailable")?;
     stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|_| "unavailable")?;
-    write!(stream, "POST /v1/messages HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| "unknown")?;
+    write!(stream, "POST /v1/messages HTTP/1.1\r\nHost: {target}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| "unknown")?;
     stream.write_all(&body).map_err(|_| "unknown")?;
     let mut response = Vec::new();
     stream.take(8192).read_to_end(&mut response).map_err(|_| "unknown")?;
@@ -297,8 +347,46 @@ pub(crate) fn post(binding:&Binding<'_>, payload: &Value, scoped:Option<&str>) -
 fn post_loopback(binding:&Binding<'_>, payload: &Value) -> Result<ValidatedDelivery, &'static str> {
     match post(binding, payload, Some(&binding.conversation))? {
         Posted::Delivered(delivery) => Ok(delivery),
-        Posted::Unscoped => Err("refused"),
+        Posted::Unscoped | Posted::ObservedOutboxRead{..} => Err("refused"),
     }
+}
+
+/// Only whitelisted fields from a full provider User in this actual batch.
+/// Never an access hash, cached partial user, or independent contact event.
+pub(crate) struct ObservedPeerProfile {
+    peer:String,
+    username:String,
+    first_name:String,
+    last_name:String,
+    phone:String,
+    sender_name:String,
+}
+impl ObservedPeerProfile {
+    fn envelope(&self)->Value{
+        json!({"username":self.username,"first_name":self.first_name,"last_name":self.last_name,"phone":self.phone})
+    }
+}
+fn observe_batch_profiles(users:&[e::User])->std::collections::HashMap<String,ObservedPeerProfile>{
+    let mut result=std::collections::HashMap::new();
+    let mut seen=std::collections::HashSet::new();
+    let bounded=|value:Option<&str>|value.unwrap_or("").chars().take(256).collect::<String>();
+    for value in users {
+        let id=match value {e::User::User(user)=>user.id,e::User::Empty(user)=>user.id};
+        if id<=0 {continue;}
+        let peer=id.to_string();
+        if !seen.insert(peer.clone()) {result.remove(&peer);continue;}
+        let e::User::User(user)=value else{continue;};
+        if user.min || user.deleted {continue;}
+        let username=bounded(user.username.as_deref());
+        let first_name=bounded(user.first_name.as_deref());
+        let last_name=bounded(user.last_name.as_deref());
+        let phone=bounded(user.phone.as_deref());
+        if [&username,&first_name,&last_name,&phone].iter().all(|v|v.is_empty()){continue;}
+        let name=format!("{first_name} {last_name}").trim().to_owned();
+        let sender_name=if name.is_empty(){username.clone()}else{name};
+        result.insert(peer.clone(),ObservedPeerProfile{peer,username,first_name,last_name,phone,sender_name});
+    }
+    result
 }
 
 /// One gap-free batch from the standard grammers receiver.
@@ -306,10 +394,12 @@ pub(crate) trait Batches {
     async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>>;
     async fn persist(&self) -> Result<(), &'static str>;
     fn label(&self, _peer: &str) -> Option<&str> { None }
+    fn profile(&self, _peer:&str)->Option<&ObservedPeerProfile>{None}
 }
 pub(crate) struct AccountUpdates {
     pub receiver: grammers_mtsender::UpdatesReceiver,
     pub labels: std::collections::HashMap<String, String>,
+    pub profiles:std::collections::HashMap<String,ObservedPeerProfile>,
     pub session: std::sync::Arc<grammers_session::storages::ErasedSession>,
     pub client: grammers_client::Client,
 }
@@ -317,6 +407,8 @@ impl Batches for AccountUpdates {
     async fn next(&mut self) -> Option<Result<Vec<e::Update>, &'static str>> {
         match self.receiver.next().await {
             Ok((updates, users, chats)) => {
+                // Start from this batch only, not the existing label or peer cache.
+                self.profiles=observe_batch_profiles(&users);
                 use grammers_session::{Session, types::PeerInfo};
                 let peers = users.iter().map(PeerInfo::from).chain(chats.iter().filter_map(|chat| match chat {
                     e::Chat::Chat(_) | e::Chat::Channel(_) | e::Chat::Forbidden(_) | e::Chat::ChannelForbidden(_) => Some(PeerInfo::from(chat)),
@@ -365,6 +457,7 @@ impl Batches for AccountUpdates {
         self.receiver.sync_update_state().await.map_err(|_| "state unavailable")
     }
     fn label(&self, peer: &str) -> Option<&str> { self.labels.get(peer).map(String::as_str) }
+    fn profile(&self,peer:&str)->Option<&ObservedPeerProfile>{self.profiles.get(peer)}
 }
 
 /// Production retry: one second per attempt for ten minutes (a core or Telegram hiccup must not
@@ -390,9 +483,20 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
         };
         crate::scheduled_receipts::record_batch(binding.owner,&binding.account,&batch)?;
         for update in batch {
-            let Some(mut payload) = map_update(&binding.account, None, &update) else { continue };
-            if let Some(label) = payload["message"]["peer_id"].as_str().and_then(|peer| stream.label(peer)) {
-                payload["message"]["sender"] = json!(label);
+            let (mut payload,is_edit,is_outbox_read)=if let Some(payload)=map_update(&binding.account,None,&update) {
+                (payload,false,false)
+            } else if let Some(payload)=map_account_edit(&binding.account,&update)? {
+                (payload,true,false)
+            } else if let Some(payload)=map_account_outbox_read(&binding.account,&update)? {
+                (payload,false,true)
+            } else {continue;};
+            if let Some(peer)=payload["message"]["peer_id"].as_str().map(str::to_owned) {
+                if let Some(label)=stream.label(&peer){payload["message"]["sender"]=json!(label);}
+                if let Some(profile)=stream.profile(&peer) {
+                    if profile.peer!=peer{return Err("profile scope unavailable");}
+                    payload["message"]["peer_profile"]=profile.envelope();
+                    if !profile.sender_name.is_empty(){payload["message"]["sender_name"]=json!(profile.sender_name);}
+                }
             }
             let mut attempts = 0u32;
             let posted = loop {
@@ -406,8 +510,17 @@ pub(crate) async fn receive_account<S:Batches>(binding:&Binding<'_>, stream:&mut
                     }
                 }
             };
-            if let Posted::Delivered(delivery) = posted {
-                write_checkpoint(binding, &delivery).map_err(|_| "checkpoint unavailable")?;
+            match posted {
+                Posted::ObservedOutboxRead{account,cursor} if is_outbox_read && account==binding.account && payload["event"]["cursor"]==cursor=>{},
+                Posted::Delivered(delivery) if !is_outbox_read=>{
+                    // A receipt for an edit of an older native ID is not a new
+                    // message delivery checkpoint. A read observation also
+                    // never writes this message-only checkpoint.
+                    if !is_edit {write_checkpoint(binding,&delivery).map_err(|_|"checkpoint unavailable")?;}
+                }
+                Posted::Unscoped if !is_edit && !is_outbox_read=>{},
+                _ if is_edit=>return Err("unconfirmed edit"),
+                _=>return Err("unconfirmed outbox read"),
             }
         }
         stream.persist().await?;
@@ -499,6 +612,169 @@ mod account_tests {
         (dir, guard)
     }
 
+    #[test]
+    fn actual_producer_post_matches_strict_loopback_receiver_wire_and_receipt() {
+        use std::{io::{BufRead,BufReader},net::TcpListener};
+        let (dir,guard)=owner();
+        let token=dir.path().join("fictional-token");
+        std::fs::write(&token,"synthetic-inbound-token").unwrap();
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let target=listener.local_addr().unwrap();
+        let binding=Binding::account(&guard,"telegram:123",&target.port().to_string(),token.to_str().unwrap()).unwrap();
+        let mut update=text_update(5,user(1),11);
+        let e::Update::NewMessage(ref mut item)=update else {panic!()};
+        let e::Message::Message(ref mut message)=item.message else {panic!()};
+        message.media=Some(e::MessageMedia::Photo(t::MessageMediaPhoto{spoiler:false,live_photo:false,photo:None,ttl_seconds:None,video:None}));
+        message.message.clear();
+        let payload=map_update("telegram:123",None,&update).unwrap();
+        let expected=payload.clone();
+        let receiver=std::thread::spawn(move || {
+            let (mut socket,_)=listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader=BufReader::new(&mut socket);
+            let mut line=String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line,"POST /v1/messages HTTP/1.1\r\n");
+            let mut headers=std::collections::BTreeMap::new();
+            loop {
+                line.clear();reader.read_line(&mut line).unwrap();
+                if line=="\r\n"{break;}
+                let (name,value)=line.trim_end().split_once(": ").unwrap();
+                assert!(headers.insert(name.to_owned(),value.to_owned()).is_none());
+            }
+            assert_eq!(headers["Host"],target.to_string());
+            assert_eq!(headers["Authorization"],"Bearer synthetic-inbound-token");
+            let mut body=vec![0u8;headers["Content-Length"].parse::<usize>().unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(),expected);
+            drop(reader);
+            let reply=json!({"account_id":"telegram:123","message_id":"telegram:123|1:5","conversation_id":"fictional-room","accepted":true,"draft":null}).to_string();
+            write!(socket,"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
+        });
+        assert!(matches!(post(&binding,&payload,None).unwrap(),Posted::Delivered(_)));
+        receiver.join().unwrap();
+    }
+    fn edit_update(id:i32,peer:e::Peer,pts:i32,date:i32,edited:i32)->e::Update {
+        let e::Update::NewMessage(mut new)=text_update(id,peer,pts) else {panic!()};
+        let e::Message::Message(ref mut message)=new.message else {panic!()};
+        message.date=date;message.edit_date=Some(edited);message.message="Edited synthetic".into();
+        e::Update::EditMessage(t::UpdateEditMessage{message:new.message,pts,pts_count:1})
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn account_edit_receipt_precedes_persist_without_regressing_delivery_checkpoint() {
+        let (_dir,guard)=owner();
+        let binding=Binding::account(&guard,"telegram:123","18093","unused").unwrap();
+        let log=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:log.clone(),batches:VecDeque::from(vec![
+            Ok(vec![text_update(9,user(1),11)]),
+            Ok(vec![edit_update(5,user(1),12,100,150)]),
+            Ok(vec![edit_update(5,user(1),13,100,150)]),
+        ])};
+        let delivery=|payload:&Value| {
+            let id=payload["message"]["message_id"].as_str().unwrap();
+            if id.ends_with(":5"){
+                assert_eq!(payload["message"]["received_at"],100);
+                assert_eq!(payload["message"]["edited_at"],150);
+                assert_eq!(payload["message"]["body"],"Edited synthetic");
+            }
+            log.borrow_mut().push(id.into());
+            Ok(Posted::Delivered(ValidatedDelivery{message_id:id.into(),conversation:"room".into()}))
+        };
+        assert_eq!(receive_account(&binding,&mut stream,delivery,|_|Duration::ZERO).await,Ok(()));
+        assert_eq!(*log.borrow(),["telegram:123|1:9","persist","telegram:123|1:5","persist","telegram:123|1:5","persist"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        let failed=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),14,100,151)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|{failed.borrow_mut().push("edit attempted".into());Err("refused")},|_|Duration::ZERO).await,Err("refused"));
+        assert_eq!(*failed.borrow(),["edit attempted"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        assert!(map_update("telegram:123",Some("1"),&edit_update(5,user(1),15,100,152)).is_none());
+        let e::Update::EditMessage(channel_edit)=edit_update(6,channel(42),16,100,153) else {panic!()};
+        let channel_edit=e::Update::EditChannelMessage(t::UpdateEditChannelMessage{message:channel_edit.message,pts:channel_edit.pts,pts_count:channel_edit.pts_count});
+        let mapped=map_account_edit("telegram:123",&channel_edit).unwrap().unwrap();
+        assert_eq!(mapped["message"]["message_id"],"telegram:123|-1000000000042:6");
+        assert_eq!(mapped["message"]["edited_at"],153);
+        let invalid=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:invalid.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),17,100,99)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|panic!("invalid edit must not post"),|_|Duration::ZERO).await,Err("edit version unavailable"));
+        assert!(invalid.borrow().is_empty());
+        let mut stream=Scripted{log:invalid.clone(),batches:VecDeque::from(vec![Ok(vec![edit_update(5,user(1),18,100,154)])])};
+        assert_eq!(receive_account(&binding,&mut stream,|_|Ok(Posted::Unscoped),|_|Duration::ZERO).await,Err("unconfirmed edit"));
+        assert!(invalid.borrow().is_empty());
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn account_outbox_read_uses_global_pts_and_exact_control_receipt_before_persist(){
+        let (_dir,guard)=owner();
+        let binding=Binding::account(&guard,"telegram:123","18093","unused").unwrap();
+        let read=||e::Update::ReadHistoryOutbox(t::UpdateReadHistoryOutbox{peer:user(1),max_id:8,pts:12,pts_count:1});
+        let log=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:log.clone(),batches:VecDeque::from(vec![Ok(vec![text_update(9,user(1),11)]),Ok(vec![read()]),Ok(vec![read()])])};
+        let delivery=|payload:&Value|{
+            if payload["event"]["event_type"]=="message_read"{
+                assert_eq!(payload["event"],json!({"event_type":"message_read","cursor":"12","inbox":false,"peer_id":"1","max_id":8}));
+                log.borrow_mut().push("read".into());
+                interpret(202,br#"{"account_id":"telegram:123","cursor":"12"}"#,payload,None)
+            }else{
+                log.borrow_mut().push("message".into());
+                Ok(Posted::Delivered(ValidatedDelivery{message_id:"telegram:123|1:9".into(),conversation:"room".into()}))
+            }
+        };
+        assert_eq!(receive_account(&binding,&mut stream,delivery,|_|Duration::ZERO).await,Ok(()));
+        assert_eq!(*log.borrow(),["message","persist","read","persist","read","persist"]);
+        assert_eq!(delivery_checkpoint(binding.owner,"telegram:123","room").unwrap().as_deref(),Some("telegram:123|1:9"));
+        let failed=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![read()])])};
+        assert_eq!(receive_account(&binding,&mut stream,|payload|interpret(202,br#"{"account_id":"telegram:foreign","cursor":"12"}"#,payload,None),|_|Duration::ZERO).await,Err("unconfirmed"));
+        assert!(failed.borrow().is_empty());
+        let mut stream=Scripted{log:failed.clone(),batches:VecDeque::from(vec![Ok(vec![read()])])};
+        assert_eq!(receive_account(&binding,&mut stream,|payload|interpret(202,br#"{"account_id":"telegram:123","cursor":"11"}"#,payload,None),|_|Duration::ZERO).await,Err("unconfirmed"));
+        assert!(failed.borrow().is_empty());
+        assert!(map_update("telegram:123",Some("1"),&read()).is_none());
+        let channel=e::Update::ReadChannelOutbox(t::UpdateReadChannelOutbox{channel_id:42,max_id:8});
+        assert!(map_account_outbox_read("telegram:123",&channel).unwrap().is_none());
+    }
+    fn provider_user(id:i64,extra_flags:i32)->e::User {
+        let mut bytes=Vec::new();
+        0xb1b8cc83u32.serialize(&mut bytes);
+        ((1i32<<1)|(1i32<<2)|(1i32<<3)|(1i32<<4)|extra_flags).serialize(&mut bytes);
+        0i32.serialize(&mut bytes);
+        id.serialize(&mut bytes);
+        for value in ["Fictional","Writer","fixture_handle",""]{value.to_string().serialize(&mut bytes);}
+        e::User::from_bytes(&bytes).unwrap()
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn actual_batch_full_user_profile_attaches_only_to_matching_direct_peer(){
+        let profiles=observe_batch_profiles(&[provider_user(1,0),provider_user(2,1<<20),provider_user(3,1<<13),provider_user(4,0),provider_user(4,0)]);
+        assert_eq!(profiles.len(),1);
+        assert!(observe_batch_profiles(&[]).is_empty());
+        struct ProfileScript{base:Scripted,profiles:std::collections::HashMap<String,ObservedPeerProfile>}
+        impl Batches for ProfileScript {
+            async fn next(&mut self)->Option<Result<Vec<e::Update>,&'static str>>{self.base.next().await}
+            async fn persist(&self)->Result<(),&'static str>{self.base.persist().await}
+            fn label(&self,peer:&str)->Option<&str>{self.profiles.get(peer).map(|p|p.sender_name.as_str())}
+            fn profile(&self,peer:&str)->Option<&ObservedPeerProfile>{self.profiles.get(peer)}
+        }
+        let (_dir,guard)=owner();
+        let binding=Binding::account(&guard,"telegram:123","18093","unused").unwrap();
+        let log=Rc::new(RefCell::new(Vec::new()));
+        let mut stream=ProfileScript{base:Scripted{log:log.clone(),batches:VecDeque::from(vec![Ok(vec![text_update(5,user(1),11),text_update(6,user(2),12)])])},profiles};
+        let delivery=|payload:&Value|{
+            let peer=payload["message"]["peer_id"].as_str().unwrap();
+            if peer=="1"{
+                assert_eq!(payload["message"]["sender_name"],"Fictional Writer");
+                assert_eq!(payload["message"]["peer_profile"],json!({"username":"fixture_handle","first_name":"Fictional","last_name":"Writer","phone":""}));
+            }else{
+                assert!(payload["message"].get("peer_profile").is_none());
+                assert!(payload["message"].get("sender_name").is_none());
+            }
+            log.borrow_mut().push(peer.into());
+            let receipt=json!({"account_id":"telegram:123","message_id":payload["message"]["message_id"],"conversation_id":format!("room-{peer}"),"accepted":true,"draft":null}).to_string();
+            interpret(202,receipt.as_bytes(),payload,None)
+        };
+        assert_eq!(receive_account(&binding,&mut stream,delivery,|_|Duration::ZERO).await,Ok(()));
+        assert_eq!(*log.borrow(),["1","2","persist"]);
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn whole_batch_is_delivered_before_state_is_persisted() {
         let (dir, binding) = owner();

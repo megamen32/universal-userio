@@ -293,7 +293,7 @@ async fn guarded_account(id:i64,guard:Arc<OwnershipGuard>,pool:grammers_mtsender
         let mut dialogs=library.iter_dialogs();
         while let Ok(Some(_))=dialogs.next().await {}
     }
-    let mut receiver=crate::incoming::AccountUpdates { receiver, labels:Default::default(), session:pool.session, client:library };
+    let mut receiver=crate::incoming::AccountUpdates { receiver, labels:Default::default(), profiles:Default::default(), session:pool.session, client:library };
     crate::incoming::receive_account(&binding,&mut receiver,|payload| crate::incoming::post(&binding,payload,None),crate::incoming::retry_policy).await
 }
 

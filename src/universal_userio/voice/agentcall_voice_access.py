@@ -11,6 +11,9 @@ The bridge owns the call and the keypad; the SDK worker only sees the state file
 from __future__ import annotations
 
 import hashlib
+import fcntl
+import stat
+from contextlib import contextmanager
 import hmac
 import json
 import math
@@ -257,20 +260,57 @@ class CallAccess:
     def read(self) -> dict:
         return json.loads(self.path.read_text())
 
+    @property
+    def lock_path(self):
+        return self.path.with_name(self.path.name+".lock")
+
+    @contextmanager
+    def _locked(self):
+        # The state is replaced atomically, so lock a stable private sibling
+        # shared by the existing SDK hook and the call-owning gateway.
+        descriptor=os.open(self.lock_path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        try:
+            observed=os.fstat(descriptor)
+            if (not stat.S_ISREG(observed.st_mode) or observed.st_nlink!=1
+                    or observed.st_uid!=os.geteuid() or stat.S_IMODE(observed.st_mode)!=0o600):
+                raise PermissionError("voice access lock identity mismatch")
+            deadline=time.monotonic()+.25
+            while True:
+                try:fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:
+                    if time.monotonic()>=deadline:raise RuntimeError("voice access lock busy")
+                    time.sleep(.005)
+            yield
+        finally:os.close(descriptor)
+
+    def _write_locked(self,state):
+        descriptor,temporary=tempfile.mkstemp(prefix=self.path.name+".",suffix=".new",dir=self.path.parent)
+        try:
+            with os.fdopen(descriptor,"w") as handle:
+                json.dump(state,handle,ensure_ascii=False)
+                handle.flush();os.fsync(handle.fileno())
+            os.replace(temporary,self.path)
+        finally:Path(temporary).unlink(missing_ok=True)
+
     def write(self, state: dict) -> None:
-        temporary = self.path.with_name(self.path.name + ".new")
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w") as handle:
-            json.dump(state, handle, ensure_ascii=False)
-        os.replace(temporary, self.path)
+        with self._locked():self._write_locked(state)
 
     def update(self, **changes) -> dict:
-        state = dict(self.read(), **changes)
-        self.write(state)
-        return state
+        with self._locked():
+            state=dict(self.read(),**changes)
+            self._write_locked(state)
+            return state
 
     def next_turn(self) -> None:
-        self.update(turn=self.read()["turn"] + 1, wanted=False)
+        with self._locked():
+            state=self.read()
+            state.update(turn=state["turn"]+1,wanted=False)
+            self._write_locked(state)
+
+    def close_state(self):
+        # Called after the existing call-owned SDK worker has closed.
+        with self._locked():self.path.unlink(missing_ok=True)
+        self.lock_path.unlink(missing_ok=True)
 
     def check(self, tool: str, arguments: dict | None, utterance: str) -> tuple[str, str]:
         """(kind, refusal). An empty refusal lets the call through."""
@@ -308,7 +348,25 @@ class CallAccess:
         return kind, ""
 
     def add_job(self, job: dict) -> None:
-        self.update(jobs=(self.read()["jobs"] + [job])[-5:])
+        from universal_userio.voice.agentcall_command_queue import command_queue_operations
+        append,_=command_queue_operations()
+        with self._locked():
+            state=self.read()
+            state["jobs"]=append(state["jobs"],job)
+            self._write_locked(state)
+            if self.read()["jobs"]!=state["jobs"]:raise ValueError("voice command queue readback mismatch")
+
+    def complete_job(self,job):
+        from universal_userio.voice.agentcall_command_queue import command_queue_operations
+        _,complete=command_queue_operations()
+        with self._locked():
+            state=self.read()
+            jobs=complete(state["jobs"],job)
+            if jobs is None:return False
+            state["jobs"]=jobs
+            self._write_locked(state)
+            if self.read()["jobs"]!=jobs:raise ValueError("voice command queue readback mismatch")
+            return True
 
 
 class CodeEntry:

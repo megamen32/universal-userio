@@ -12,7 +12,7 @@ use crate::{
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_read_target::{parse_read_target, ParsedReadTarget},
     verified_read_admission::VerifiedOwnerTarget,
-    ReadStore,
+    AdmittedOwner, ReadStore,
 };
 use serde_json::json;
 
@@ -28,9 +28,14 @@ enum ConfiguredMetadataTarget {
     ConnectionPrincipal,
     IncomingWebhookStatus,
     Conversations,
+    ConversationSearch,
+    SearchSettings,
+    SearchIndex,
     AnalysisPolicy,
+    ConversationSecretary,
     WorkspaceEvents,
     WorkspaceClaimLog,
+    AutoReplyRules,
     WorkspacePreflight,
     Inbox,
     SourceCursor,
@@ -51,18 +56,24 @@ impl ConfiguredMetadataTarget {
             "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
+            "/v1/search" => Some(Self::ConversationSearch),
+            "/v1/search/settings" => Some(Self::SearchSettings),
+            "/v1/search/index" => Some(Self::SearchIndex),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/inbox" => Some(Self::Inbox),
+            "/v1/auto-replies" => Some(Self::AutoReplyRules),
             "/v1/accounts" => Some(Self::Accounts),
             "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
+            _ if raw_target.starts_with("/v1/search?") => Some(Self::ConversationSearch),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
             _ if raw_target.starts_with("/v1/workspace/preflight/") => {
                 Some(Self::WorkspacePreflight)
             }
             _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
+            _ if raw_target.starts_with("/v1/auto-replies?") => Some(Self::AutoReplyRules),
             _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
@@ -71,6 +82,12 @@ impl ConfiguredMetadataTarget {
             }
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs/") => {
                 Some(Self::SecretaryJob)
+            }
+            _ if is_conversation_secretary_path(
+                raw_target.split('?').next().unwrap_or(raw_target),
+            ) =>
+            {
+                Some(Self::ConversationSecretary)
             }
             _ if is_analysis_policy_path(raw_target.split('?').next().unwrap_or(raw_target)) => {
                 Some(Self::AnalysisPolicy)
@@ -89,10 +106,14 @@ impl ConfiguredMetadataTarget {
             Self::ConnectionPrincipal => "/v1/connection-principal",
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
+            Self::ConversationSearch => "/v1/search",
+            Self::SearchSettings => "/v1/search/settings",
+            Self::SearchIndex => "/v1/search/index",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::WorkspacePreflight => "/v1/workspace/preflight/",
             Self::Inbox => "/v1/inbox",
+            Self::AutoReplyRules => "/v1/auto-replies",
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
@@ -100,6 +121,7 @@ impl ConfiguredMetadataTarget {
             Self::SecretaryJobs => "/v1/workspace/secretary/deep-jobs",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
+            Self::ConversationSecretary => "/secretary",
         }
     }
 
@@ -113,6 +135,9 @@ impl ConfiguredMetadataTarget {
         ) {
             return parsed.path.starts_with(self.raw_target());
         }
+        if self == Self::ConversationSecretary {
+            return is_conversation_secretary_path(parsed.path);
+        }
         if self == Self::AnalysisPolicy {
             return is_analysis_policy_path(parsed.path);
         }
@@ -124,8 +149,10 @@ impl ConfiguredMetadataTarget {
         matches!(
             self,
             Self::Conversations
+                | Self::ConversationSearch
                 | Self::WorkspaceEvents
                 | Self::Inbox
+                | Self::AutoReplyRules
                 | Self::Accounts
                 | Self::SecretaryJobs
                 | Self::Runtime
@@ -151,12 +178,17 @@ impl ConfiguredMetadataTarget {
             // request; no query field can select or modify release identity.
             Self::Runtime => Some(VerifiedOwnerTarget::Runtime),
             Self::ConnectionPrincipal
+            | Self::ConversationSearch
+            | Self::SearchSettings
+            | Self::SearchIndex
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
+            | Self::ConversationSecretary
             | Self::WorkspaceEvents
             | Self::WorkspaceClaimLog
             | Self::WorkspacePreflight
             | Self::Inbox
+            | Self::AutoReplyRules
             | Self::SourceCursor
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
@@ -179,11 +211,16 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::ConnectionPrincipal
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
+            | ConfiguredMetadataTarget::ConversationSearch
+            | ConfiguredMetadataTarget::SearchSettings
+            | ConfiguredMetadataTarget::SearchIndex
             | ConfiguredMetadataTarget::AnalysisPolicy
+            | ConfiguredMetadataTarget::ConversationSecretary
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::WorkspacePreflight
             | ConfiguredMetadataTarget::Inbox
+            | ConfiguredMetadataTarget::AutoReplyRules
             | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
@@ -453,8 +490,95 @@ impl NativeReadRuntimeHandle {
 
 #[path = "read_configured_metadata_completion.rs"]
 mod completion;
+#[path = "read_configured_metadata_owner_dispatch.rs"]
+mod owner_dispatch;
+
+/// Exact legacy claim/log-only REST detail shared by configured and actual
+/// direct stored/web principal paths after their independent read admission.
+fn claim_log_rest_reply(
+    owner: &AdmittedOwner<'_>,
+    event_seq: i64,
+    snapshot: &rusqlite::Transaction<'_>,
+) -> Result<NativeReadReply, NativeReadReply> {
+    use crate::{
+        workspace_chat_policy::ReadCapabilityFact,
+        workspace_chat_policy_reader::claim_log::ClaimLogReadError,
+        workspace_claims_base_schema::validate_workspace_claims_read_snapshot, ReadStore,
+    };
+    validate_workspace_claims_read_snapshot(snapshot).map_err(|_| unavailable())?;
+    match ReadStore::workspace_claim_log_read_in_snapshot(
+        owner,
+        event_seq,
+        ReadCapabilityFact::Enabled,
+        snapshot,
+    ) {
+        Ok(body) => Ok(NativeReadReply {
+            status: 200,
+            body: json!({"claim":body["claim"],"log":body["log"]}),
+        }),
+        Err(ClaimLogReadError::ClaimNotFound) => Ok(NativeReadReply {
+            status: 404,
+            body: json!({"error":"'workspace claim not found'"}),
+        }),
+        Err(_) => Err(unavailable()),
+    }
+}
 
 // Unactivated single-call composition; existing verification stays unchanged.
 #[allow(dead_code)]
 #[path = "read_combined_configured_dispatch.rs"]
 mod combined_dispatch;
+
+#[path = "read_staged_direct_metadata.rs"]
+mod staged_direct_metadata;
+
+#[cfg(test)]
+mod claim_log_rest_tests {
+    use super::*;
+    #[test]
+    fn exact_rest_claim_log_detail_owner_and_order_no_token() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        let mut tx = db.transaction().unwrap();
+        crate::workspace_claims_base_schema::stage_workspace_claims_base(&mut tx).unwrap();
+        tx.execute_batch("INSERT INTO workspace_claims VALUES('owner',7,'worker','secret-hash','done',20,1,1,20,20,NULL),('foreign',8,'foreign','hidden','done',20,1,1,20,20,NULL);INSERT INTO workspace_claim_log VALUES(2,'owner',7,'worker','completed',20,NULL),(1,'owner',7,'worker','claimed',1,NULL),(3,'foreign',7,'foreign','claimed',2,NULL);").unwrap();
+        let owner = AdmittedOwner::from_admission("owner").unwrap();
+        let reply =
+            claim_log_rest_reply(&owner, 7, &tx).unwrap_or_else(|_| panic!("exact REST detail"));
+        assert_eq!(reply.status, 200);
+        assert!(reply.body.get("ok").is_none());
+        assert_eq!(reply.body["log"].as_array().unwrap().len(), 2);
+        assert_eq!(reply.body["log"][0]["id"], 1);
+        assert_eq!(reply.body["log"][1]["id"], 2);
+        assert!(!reply.body.to_string().contains("secret-hash"));
+        assert_eq!(
+            claim_log_rest_reply(&owner, 8, &tx)
+                .unwrap_or_else(|_| panic!("not found reply"))
+                .status,
+            404
+        );
+        tx.rollback().unwrap();
+    }
+}
+
+fn is_conversation_secretary_path(path: &str) -> bool {
+    path.starts_with("/v1/conversations/") && path.ends_with("/secretary")
+}
+fn secretary_overview_reply(
+    owner: &AdmittedOwner<'_>,
+    id: &str,
+    snapshot: &rusqlite::Transaction<'_>,
+) -> Result<NativeReadReply, NativeReadReply> {
+    use crate::secretary_store_read::overview::{secretary_overview, OverviewError};
+    match secretary_overview(snapshot, owner, id) {
+        Ok(body) => Ok(NativeReadReply { status: 200, body }),
+        Err(OverviewError::NotFound) => Ok(NativeReadReply {
+            status: 404,
+            body: json!({"error":"'conversation not found'"}),
+        }),
+        Err(OverviewError::DraftNotFound) => Ok(NativeReadReply {
+            status: 404,
+            body: json!({"error":"'draft not found'"}),
+        }),
+        Err(_) => Err(unavailable()),
+    }
+}

@@ -18,11 +18,11 @@ def test_existing_analysis_policy_classifier_shared_with_concrete_dependency_sel
 
 def test_configured_raw_analysis_policy_uses_actual_verified_target():
     source = (ROOT / "read_configured_metadata.rs").read_text()
-    completion = (ROOT / "read_configured_metadata_completion.rs").read_text()
-    assert "VerifiedOwnerTarget::AnalysisPolicy" in completion
+    dispatch = (ROOT / "read_configured_metadata_owner_dispatch.rs").read_text()
+    assert "VerifiedOwnerTarget::AnalysisPolicy" in dispatch
     assert "ConfiguredMetadataTarget::AnalysisPolicy" in source
     assert "is_analysis_policy_path" in source
-    assert "decoded_conversation_id" in completion
+    assert "decoded_conversation_id" in dispatch
     gate = source.split("fn configured_metadata_target_supported", 1)[1].split("#[derive", 1)[0]
     assert "ConfiguredMetadataTarget::AnalysisPolicy" in gate
-    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in completion
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch

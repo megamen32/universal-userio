@@ -111,6 +111,19 @@ fn actual_selected_matrix_scope_loads_only_selected_row_and_drops_stale_result()
             Some("since-b".into())
         )]
     );
+    // Only the exact selected committed cursor may differ; another
+    // account advancing or an arbitrary expected value never passes.
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE user_preferences SET value='opaque-next' WHERE user_id='fictional-owner' AND key='source_cursor:matrix:0000000000000000000000000002'; PRAGMA query_only=ON;").unwrap();
+    assert!(selected.recheck().is_err());
+    assert!(selected
+        .recheck_expected_cursor(Some("opaque-next"))
+        .is_ok());
+    assert!(selected.recheck_expected_cursor(Some("wrong")).is_err());
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE user_preferences SET value='foreign-change' WHERE user_id='fictional-owner' AND key='source_cursor:matrix:0000000000000000000000000001'; PRAGMA query_only=ON;").unwrap();
+    assert!(selected
+        .recheck_expected_cursor(Some("opaque-next"))
+        .is_err());
+    store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE user_preferences SET value='since-a' WHERE key='source_cursor:matrix:0000000000000000000000000001'; UPDATE user_preferences SET value='since-b' WHERE key='source_cursor:matrix:0000000000000000000000000002'; PRAGMA query_only=ON;").unwrap();
     let changed=selected.with_verified_selected_row(|_|{
         store.connection.execute_batch("PRAGMA query_only=OFF; UPDATE provider_accounts SET credential_ref='connector:dddddddddddddddddddddddd' WHERE user_id='fictional-owner' AND display_name='@b:fixture.invalid'; PRAGMA query_only=ON;").unwrap();
         Ok(99)

@@ -1,4 +1,4 @@
-//! Actual ordinary selected MAX attachment metadata only. The caller retains
+//! Actual ordinary selected MAX/VK attachment metadata only. The caller retains
 //! the complete ordered canonical provider attachment set, never raw tokens
 //! or binary bytes. Exact owner/message/peer scope and full row readback.
 use super::{message, CompleteTextIngressRow, InboundWriteError, SelectedIngressAccount};
@@ -7,8 +7,8 @@ use crate::attachment_upsert_source::{
 };
 use rusqlite::{params, Connection};
 
-/// Only fields produced by the selected legacy MAX descriptor projection.
-/// Ordinal and provider_ref are derived from the exact selected message.
+/// Fields produced by selected MAX/VK descriptor projections. Ordinal derives
+/// from the exact selected message; VK reference is the native attachment id.
 pub(in crate::configured_owner_principal) struct MaxIngressAttachment<'a> {
     pub(in crate::configured_owner_principal) kind: &'a str,
     pub(in crate::configured_owner_principal) content_type: Option<&'a str>,
@@ -93,6 +93,72 @@ fn public_sticker_src(value: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~'))
         })
 }
+/// Native VK attachment identifiers are not arbitrary media locators.
+fn vk_attachment_reference(kind: &str, value: &str) -> bool {
+    let prefix = match kind {
+        "image" => "photo",
+        "doc" => "doc",
+        _ => return false,
+    };
+    let Some(rest) = value.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts = rest.splitn(3, '_');
+    let Some(owner) = parts.next() else {
+        return false;
+    };
+    let Some(id) = parts.next() else { return false };
+    owner.parse::<i64>().is_ok_and(|v| v.to_string() == owner)
+        && id.parse::<u64>().is_ok_and(|v| v.to_string() == id)
+        && parts.next().map_or(true, |v| {
+            !v.is_empty()
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        && value.len() <= 256
+}
+/// Only the exact legacy unauthenticated native file CDN authority; no URL
+/// is followed by the ingress writer. Reject ambiguous URL syntax.
+pub(in crate::configured_owner_principal) fn vk_native_media_url(value: &str) -> bool {
+    if value.len() > 4096
+        || value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if host.is_empty()
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    [
+        "vk.com",
+        "vk.ru",
+        "userapi.com",
+        "vkuser.net",
+        "vkuserphoto.ru",
+        "vkuseraudio.net",
+    ]
+    .iter()
+    .any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(*domain)
+                .is_some_and(|head| head.ends_with('.'))
+    })
+}
 pub(super) struct AttachmentPlan {
     prior: Vec<AttachmentState>,
     expected: Vec<AttachmentState>,
@@ -114,7 +180,13 @@ pub(super) fn prepare_attachment_page(
     {
         return Err(Conflict);
     }
-    if matches!(account, SelectedIngressAccount::Gmail { .. }) {
+    if matches!(
+        account,
+        SelectedIngressAccount::Gmail { .. }
+            | SelectedIngressAccount::Matrix { .. }
+            | SelectedIngressAccount::Sms
+            | SelectedIngressAccount::Yandex{..}
+    ) {
         if msg.attachments_present || !row.attachments.is_empty() {
             return Err(Unsupported);
         }
@@ -128,6 +200,7 @@ pub(super) fn prepare_attachment_page(
     {
         return Err(Scope);
     }
+    let vk = matches!(account, SelectedIngressAccount::Vk { .. });
     let prefix = format!("{}|{}:", account.account_ref(), msg.peer_id);
     let native_id = msg.message_id.strip_prefix(&prefix).ok_or(Scope)?;
     // Both lexemes already have exact canonical numeric MAX scope; Python
@@ -146,9 +219,14 @@ pub(super) fn prepare_attachment_page(
             || att
                 .attachment_id
                 .is_some_and(|v| v.is_empty() || v.len() > 256 || v.chars().any(char::is_control))
-            || att
-                .src
-                .is_some_and(|v| att.kind != "sticker" || !public_sticker_src(v))
+            || if vk {
+                !att.attachment_id
+                    .is_some_and(|v| vk_attachment_reference(att.kind, v))
+                    || att.src.is_some_and(|v| !vk_native_media_url(v))
+            } else {
+                att.src
+                    .is_some_and(|v| att.kind != "sticker" || !public_sticker_src(v))
+            }
         {
             return Err(Unsupported);
         }
@@ -177,12 +255,27 @@ pub(super) fn prepare_attachment_page(
             size: prepared.size,
             src: att.src.map(str::to_owned),
             attachment_id: att.attachment_id.map(str::to_owned),
-            provider_ref: Some(provider_ref.clone()),
+            provider_ref: if vk {
+                att.attachment_id.map(str::to_owned)
+            } else {
+                Some(provider_ref.clone())
+            },
             transcript: None,
             transcription_status: None,
             transcription_model: None,
             provider_media_id: None,
         });
+    }
+    if vk {
+        // Unlike MAX, legacy VK upserts only supplied ordinals; stale media
+        // remain as historical metadata.
+        let untouched = prior
+            .iter()
+            .filter(|old| !expected.iter().any(|next| next.idx == old.idx))
+            .cloned()
+            .collect::<Vec<_>>();
+        expected.extend(untouched);
+        expected.sort_by_key(|row| row.idx);
     }
     // Ordinary MAX metadata does not carry the separate enriched transcript
     // contract. Refuse replacing/removing any such row rather than erase
@@ -221,7 +314,10 @@ pub(super) fn apply_attachment_page(
     if parent.conversation != cid || read_attachments(db, owner, source, id)? != plan.prior {
         return Err(Conflict);
     }
-    if matches!(account, SelectedIngressAccount::Max { .. }) {
+    if matches!(
+        account,
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Vk { .. }
+    ) {
         for next in &plan.expected {
             if plan.prior.iter().find(|v| v.idx == next.idx) == Some(next) {
                 continue;

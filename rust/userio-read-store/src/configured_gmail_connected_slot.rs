@@ -33,13 +33,15 @@ pub(crate) fn run_selected_gmail_slot<'a, 'owner, 'store>(
             _ => Failure::ObservationFailed,
         })
     })?;
-    if observation.parsed.messages.is_empty() {
-        if !observation.parsed.initial && observation.parsed.candidate_cursor.is_none() {
-            verified.empty_pages += 1;
-            return Ok(verified);
-        }
-        return Err(verified.failure(Failure::UnsupportedObservation));
+    if observation.parsed.messages.is_empty()
+        && !observation.parsed.initial
+        && observation.parsed.candidate_cursor.is_none()
+    {
+        verified.empty_pages += 1;
+        return Ok(verified);
     }
+    // A sealed initial empty UIDVALIDITY:0 is a real preference effect,
+    // not a no-op; it follows the exact same writer commit/readback path.
     let mut tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;

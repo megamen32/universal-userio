@@ -210,6 +210,24 @@ impl NativeReadReply {
 }
 
 impl NativeReadRuntimeHandle {
+    /// Transfer the exact already-held activated-stage read descriptor into
+    /// the existing read runtime. Every request still needs the ordinary
+    /// independent credential and capability admission. No readiness grant.
+    pub(crate) fn from_retained_stage_reader(store:crate::ReadStore)->Result<Self,StartupCompositionError> {
+        let dependencies=OpenedReadDependencies::from_retained_stage(store)
+            .map_err(|_|StartupCompositionError::QueryOnlyUnavailable)?;
+        let schema=observe_selected_core_schema(&dependencies);
+        let diagnostic=CoreReadDependencyPlan::from_reports(ReportedCoreReadFacts {
+            store_and_schema:matches!(&schema,Ok(facts) if facts.issues().is_empty()),
+            admission_boundary:false,same_store_read_effects:false,
+        });
+        PrivateOpenedStartup{dependencies,diagnostic,schema}.into_read_runtime()
+    }
+    pub(crate) fn retained_stage_store(&self)->&crate::ReadStore {self.service.store()}
+    pub(crate) fn retained_stage_context_models(&self)->Option<&crate::context_model_labels::PublicContextModelLabels>{
+        self.service.context_model_labels().ok()
+    }
+
     /// Bind an existing verified admission decision (including refusals) to
     /// the already custody-checked opened runtime. The real producer of that
     /// decision remains absent; this private seam creates no authority.

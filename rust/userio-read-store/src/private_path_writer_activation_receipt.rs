@@ -31,6 +31,8 @@ struct Intent {
     prior_stage_backup_sha256: String,
     rehearsal_sha256: String,
     original_schema_marker: i64,
+    #[serde(default)]
+    sms_acceptance_endpoint: Option<String>,
 }
 pub(in super::super) struct SelectedActivationIntent {
     directory: Directory,
@@ -104,7 +106,10 @@ pub(in super::super) fn read_activation_intent(
         return Err(Readback);
     }
     let intent: Intent = serde_json::from_slice(&bytes).map_err(|_| Readback)?;
-    if intent.status != "staged_activation_intent"
+    if intent.sms_acceptance_endpoint.as_ref().is_some_and(|endpoint| {
+        !cfg!(feature="sms-native-provider-config") ||
+        endpoint.strip_prefix("http://127.0.0.1:").and_then(|port|port.parse::<u16>().ok().filter(|n|*n>0&&n.to_string()==port)).is_none()
+    }) || intent.status != "staged_activation_intent"
         || intent.runtime_activation != "stage_only"
         || !hex(&intent.revision, 40)
         || !hex(&intent.backend_id, 64)
@@ -126,6 +131,9 @@ pub(in super::super) fn read_activation_intent(
     })
 }
 impl SelectedActivationIntent {
+    pub(in super::super) fn sms_acceptance_endpoint(&self)->Option<&str>{
+        self.intent.sms_acceptance_endpoint.as_deref()
+    }
     pub(in super::super) fn publish(
         self,
         marker: i64,
@@ -138,13 +146,16 @@ impl SelectedActivationIntent {
         if format!("{:x}", Sha256::digest(&bytes)) != self.digest {
             return Err(Readback);
         }
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "status":"staged_writer_activated","runtime_activation":"stage_only","production_ready":false,
             "revision":self.intent.revision,"backend_id":self.intent.backend_id,"voice_id":self.intent.voice_id,
             "binary_sha256":self.intent.binary_sha256,"source_backup_sha256":self.intent.source_backup_sha256,
             "activation_intent_sha256":self.digest,"rehearsal_sha256":self.intent.rehearsal_sha256,
             "staged_backup_sha256":staged_backup_sha256,"schema_marker":marker,
         });
+        if let Some(endpoint)=self.intent.sms_acceptance_endpoint.as_ref(){
+            value["sms_acceptance_endpoint"]=serde_json::json!(endpoint);
+        }
         let mut bytes = serde_json::to_vec(&value).map_err(|_| Readback)?;
         bytes.push(b'\n');
         let mut output = self

@@ -18,7 +18,7 @@ mod archive_manifest_writer;
 #[cfg(unix)]
 mod archive_manifest_writer_binding;
 #[cfg(unix)]
-use archive_manifest_writer_binding::archive_manifest_write;
+use archive_manifest_writer_binding::{archive_artifact_write,archive_manifest_write,voice_sdk_history_write,voice_sdk_history_read};
 #[path = "archive_recording_packets.rs"]
 mod archive_recording_packet_core;
 mod archive_recording_packets_binding;
@@ -26,6 +26,54 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_secretary_call_readback_binding;
+use voice_secretary_call_readback_binding::voice_secretary_call_readback;
+mod voice_engine_plan_binding;
+use voice_engine_plan_binding::voice_engine_plan;
+mod voice_worker_boot_route_binding;
+use voice_worker_boot_route_binding::{voice_worker_boot_route,NativeVoiceWorkerBootRoute};
+mod voice_question_utterance_binding;
+use voice_question_utterance_binding::{voice_question_utterance,NativeVoiceQuestionUtterance};
+mod voice_question_admission_binding;
+use voice_question_admission_binding::voice_question_admission;
+mod voice_question_readback_binding;
+use voice_question_readback_binding::voice_question_readback;
+mod voice_question_receipt_binding;
+use voice_question_receipt_binding::voice_question_receipt;
+mod voice_question_custody_binding;
+use voice_question_custody_binding::{voice_question_custody,NativeVoiceQuestionCustody};
+mod voice_terminal_plan_binding;
+use voice_terminal_plan_binding::voice_terminal_plan;
+mod voice_event_subscribers_binding;
+use voice_event_subscribers_binding::{voice_event_subscribers,NativeVoiceEventSubscribers};
+mod voice_vad_detector_binding;
+use voice_vad_detector_binding::{voice_vad_detector,NativeVoiceVadDetector};
+mod voice_recognition_quality_binding;
+use voice_recognition_quality_binding::voice_recognition_quality;
+mod voice_hangup_request_binding;
+use voice_hangup_request_binding::voice_hangup_request;
+mod voice_reasoning_mode_binding;
+use voice_reasoning_mode_binding::voice_reasoning_mode;
+mod voice_recognition_batch_binding;
+use voice_recognition_batch_binding::voice_recognition_batch;
+mod voice_turn_stream_state_binding;
+use voice_turn_stream_state_binding::{voice_turn_stream_state,NativeVoiceTurnStreamState};
+mod voice_speech_chunk_budget_binding;
+use voice_speech_chunk_budget_binding::{voice_speech_chunk_budget,NativeVoiceSpeechChunkBudget};
+mod voice_sdk_prompt_binding;
+use voice_sdk_prompt_binding::voice_sdk_prompt;
+mod voice_sdk_turn_lifecycle_binding;
+use voice_sdk_turn_lifecycle_binding::{voice_sdk_turn_lifecycle,NativeVoiceSdkTurnLifecycle};
+mod telegram_connector_rpc_binding;
+use telegram_connector_rpc_binding::{telegram_connector_rpc,NativeTelegramConnectorRpc};
+mod voice_transcription_segments_binding;
+use voice_transcription_segments_binding::voice_recognized_segments;
+mod voice_transcription_chunk_binding;
+use voice_transcription_chunk_binding::{voice_transcription_cursor, voice_digital_silence, NativeVoiceTranscriptionCursor};
+mod voice_recording_close_binding;
+use voice_recording_close_binding::{voice_recording_close, NativeVoiceRecordingClose};
+mod voice_turn_playback_gate_binding;
+use voice_turn_playback_gate_binding::{voice_turn_playback_gate,NativeVoiceTurnPlaybackGate};
 mod voice_gateway_lifecycle_binding;
 mod voice_prepared_registry_binding;
 mod voice_speech_pcm_binding;
@@ -1052,12 +1100,67 @@ fn voice_llm_warm_http<'py>(
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
+#[pyfunction]
+#[pyo3(signature=(call,previous))]
+fn voice_transcription_reserve<'py>(py:Python<'py>,call:&str,previous:Option<&Bound<'_,PyAny>>)
+    ->PyResult<(bool,Bound<'py,PyAny>)> {
+    let previous=previous.map(|value|from_python(value,0)).transpose()?;
+    let (dispatch,job)=userio_core::reserve_voice_transcription(call,previous)
+        .map_err(PyValueError::new_err)?;
+    Ok((dispatch,to_python(py,job)?))
+}
+
+#[pyfunction]
+fn voice_transcription_fail<'py>(py:Python<'py>,call:&str,current:&Bound<'_,PyAny>,attempt:u64,reason:&str)
+    ->PyResult<Option<Bound<'py,PyAny>>> {
+    userio_core::fail_voice_transcription(call,from_python(current,0)?,attempt,reason)
+        .map(|job|to_python(py,job)).transpose()
+}
+
+#[pyfunction]
+fn voice_transcription_complete<'py>(py:Python<'py>,call:&str,current:&Bound<'_,PyAny>,result:&Bound<'_,PyAny>)
+    ->PyResult<Bound<'py,PyAny>> {
+    let job=userio_core::complete_voice_transcription(call,from_python(current,0)?,&from_python(result,0)?)
+        .map_err(PyValueError::new_err)?;
+    to_python(py,job)
+}
+
 /// Existing consumed prepared-session policy; no independent authority.
 #[pyfunction]
 #[pyo3(signature=(mode,prepared,qa,host,matrix,provider,dot))]
 fn voice_session_policy(mode:Option<&str>,prepared:bool,qa:bool,host:bool,matrix:bool,
     provider:bool,dot:bool)->userio_core::VoiceSessionPolicy {
     userio_core::voice_session_policy(mode,prepared,qa,host,matrix,provider,dot)
+}
+
+#[pyfunction]
+fn voice_transport_frame(mode:&str,raw:&Bound<'_,PyBytes>)->PyResult<bool>{
+    userio_core::validate_voice_transport_frame(mode,raw.as_bytes()).map_err(PyValueError::new_err)?;
+    Ok(true)
+}
+
+#[pyfunction]
+fn voice_matrix_crypto_response<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>,expected:&str)->PyResult<Bound<'py,PyAny>>{
+    let response=userio_core::decode_matrix_crypto_response(raw.as_bytes(),expected)
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    to_python(py,response)
+}
+
+#[pyfunction]
+fn voice_command_queue_append<'py>(py:Python<'py>,jobs:&Bound<'_,PyAny>,job:&Bound<'_,PyAny>)->PyResult<Bound<'py,PyAny>>{
+    let result=userio_core::append_voice_command(from_python(jobs,0)?,from_python(job,0)?)
+        .map_err(PyValueError::new_err)?;
+    to_python(py,result)
+}
+#[pyfunction]
+fn voice_command_queue_complete<'py>(py:Python<'py>,jobs:&Bound<'_,PyAny>,job:&Bound<'_,PyAny>)->PyResult<Option<Bound<'py,PyAny>>>{
+    userio_core::complete_voice_command(from_python(jobs,0)?,&from_python(job,0)?)
+        .map_err(PyValueError::new_err)?.map(|value|to_python(py,value)).transpose()
+}
+
+#[pyfunction]
+fn voice_phrase_cut(text:&str,first:bool,final_chunk:bool,protected:Vec<(usize,usize)>)->PyResult<i64>{
+    userio_core::voice_phrase_cut(text,first,final_chunk,&protected).map_err(PyValueError::new_err)
 }
 
 /// Actual admitted private control line, no socket or caller authority.
@@ -1079,11 +1182,59 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(archive_track_writer, module)?)?;
         module.add_function(wrap_pyfunction!(archive_track_reserve, module)?)?;
         module.add_function(wrap_pyfunction!(archive_manifest_write, module)?)?;
+        module.add_function(wrap_pyfunction!(archive_artifact_write, module)?)?;
+        module.add_function(wrap_pyfunction!(voice_sdk_history_write, module)?)?;
+        module.add_function(wrap_pyfunction!(voice_sdk_history_read, module)?)?;
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_secretary_call_readback, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_engine_plan, module)?)?;
+    module.add_class::<NativeVoiceWorkerBootRoute>()?;
+    module.add_function(wrap_pyfunction!(voice_worker_boot_route, module)?)?;
+    module.add_class::<NativeVoiceQuestionUtterance>()?;
+    module.add_function(wrap_pyfunction!(voice_question_utterance, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_question_admission, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_question_readback, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_question_receipt, module)?)?;
+    module.add_class::<NativeVoiceQuestionCustody>()?;
+    module.add_function(wrap_pyfunction!(voice_question_custody, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_terminal_plan, module)?)?;
+    module.add_class::<NativeVoiceEventSubscribers>()?;
+    module.add_function(wrap_pyfunction!(voice_event_subscribers, module)?)?;
+    module.add_class::<NativeVoiceVadDetector>()?;
+    module.add_function(wrap_pyfunction!(voice_vad_detector, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_recognition_quality, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_hangup_request, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_reasoning_mode, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_recognition_batch, module)?)?;
+    module.add_class::<NativeVoiceTurnStreamState>()?;
+    module.add_function(wrap_pyfunction!(voice_turn_stream_state, module)?)?;
+    module.add_class::<NativeVoiceSpeechChunkBudget>()?;
+    module.add_function(wrap_pyfunction!(voice_speech_chunk_budget, module)?)?;
+    module.add_class::<NativeVoiceSdkTurnLifecycle>()?;
+    module.add_function(wrap_pyfunction!(voice_sdk_turn_lifecycle, module)?)?;
+    module.add_class::<NativeTelegramConnectorRpc>()?;
+    module.add_function(wrap_pyfunction!(telegram_connector_rpc, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_matrix_crypto_response, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_command_queue_append, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_command_queue_complete, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_recognized_segments, module)?)?;
+    module.add_class::<NativeVoiceTranscriptionCursor>()?;
+    module.add_function(wrap_pyfunction!(voice_transcription_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_digital_silence, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transcription_reserve, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transcription_fail, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transcription_complete, module)?)?;
+    module.add_class::<NativeVoiceRecordingClose>()?;
+    module.add_function(wrap_pyfunction!(voice_recording_close, module)?)?;
+    module.add_class::<NativeVoiceTurnPlaybackGate>()?;
+    module.add_function(wrap_pyfunction!(voice_turn_playback_gate, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;

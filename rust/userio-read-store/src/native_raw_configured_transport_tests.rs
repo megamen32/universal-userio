@@ -132,3 +132,9 @@ mod inbox;
 mod channels;
 #[path = "native_raw_configured_transport_tests/secretary.rs"]
 mod secretary;
+#[path = "native_raw_configured_transport_tests/primary_actions.rs"]
+mod primary_actions;
+#[path = "native_raw_configured_transport_tests/direct_rest.rs"]
+mod direct_rest;
+#[path = "native_raw_configured_transport_tests/search.rs"]
+mod search;

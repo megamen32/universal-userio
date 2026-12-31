@@ -99,3 +99,24 @@ pub(crate) fn update_draft_in_transaction(
     }
     Ok(projection)
 }
+
+pub(crate) fn direct_draft_patch_body_text(
+    payload: &serde_json::Value,
+) -> Result<String, &'static str> {
+    use serde_json::Value;
+    let obj = payload.as_object().ok_or_else(|| "JSON object required")?;
+    // Legacy str(payload.get("body") or ""). Exact supported text, falsey
+    // values, boolean true and bounded integral JSON scalars; do not silently
+    // substitute JSON stringification for Python repr of truthy containers or
+    // float formatting. Those remain explicit unsupported inputs.
+    match obj.get("body") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(String::new()),
+        Some(Value::String(body)) => Ok(body.clone()),
+        Some(Value::Bool(true)) => Ok("True".to_owned()),
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Ok(String::new()),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Ok(n.to_string()),
+        Some(Value::Array(v)) if v.is_empty() => Ok(String::new()),
+        Some(Value::Object(v)) if v.is_empty() => Ok(String::new()),
+        _ => Err("unsupported draft body type"),
+    }
+}

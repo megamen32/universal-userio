@@ -29,7 +29,7 @@ use crate::{
 };
 use rusqlite::Transaction;
 #[path="summary_maintenance_effect.rs"]
-mod summary_maintenance_effect;
+pub(crate) mod summary_maintenance_effect;
 use summary_maintenance_effect::{stage_isolated_summary_maintenance,SummaryEffectError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +52,7 @@ pub(crate) enum PostBaseStage {
     SemanticV1,
     SemanticV2,
     SemanticTriggers,
+    AutoReplyRules,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +139,8 @@ fn stage_fixed_subset(
     fixed!(SemanticV1, stage_semantic_v1_base(tx));
     fixed!(SemanticV2, stage_semantic_v2_base(tx));
     fixed!(SemanticTriggers, stage_semantic_triggers(tx));
+    // Legacy AutoReplyRules service initialization follows the store constructor.
+    fixed!(AutoReplyRules, crate::auto_reply_schema::stage_auto_reply_schema(tx));
     let after: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
     if after != expected_marker {
         return Err(OrdinaryBaseObservationError::MarkerChanged);

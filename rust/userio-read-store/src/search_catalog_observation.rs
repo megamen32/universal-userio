@@ -52,6 +52,11 @@ pub(super) fn validate_existing_lexical_base(
 ) -> Result<(), SearchCatalogueError> {
     use SearchCatalogueError::*;
     require_isolated(tx).map_err(Relational)?;
+    verify_lexical_metadata(tx)
+}
+
+fn verify_lexical_metadata(tx: &Transaction<'_>) -> Result<(), SearchCatalogueError> {
+    use SearchCatalogueError::*;
     for &(name, ddl, columns) in &TABLES[..2] {
         validate(tx, name, ddl, columns).map_err(Relational)?;
     }
@@ -69,6 +74,46 @@ fn verify_metadata(tx: &Transaction<'_>) -> Result<(), SearchCatalogueError> {
     }
     validate_fts(tx).map_err(AttachmentFts)?;
     validate_existing_cleanup_catalogue(tx).map_err(AttachmentTriggers)?;
+    Ok(())
+}
+
+/// Validate only the existing exact lexical relations/FTS/contact and message
+/// invalidation triggers on the actual retained read-only snapshot.
+pub(crate) fn validate_current_lexical_catalogue(
+    tx: &Transaction<'_>,
+) -> Result<(), SearchCatalogueError> {
+    use SearchCatalogueError::*;
+    if tx.is_autocommit() || !tx.is_readonly("main")? {
+        return Err(DifferentTransaction);
+    }
+    let before = schema_version(tx)?;
+    verify_lexical_metadata(tx)?;
+    if before != schema_version(tx)? {
+        return Err(SchemaChanged);
+    }
+    Ok(())
+}
+
+/// Existing authorized file extraction writes the retained text and its
+/// revision key. On actual read-only snapshots, validate the fixed relations,
+/// FTS and invalidation triggers before treating that cache as live evidence.
+/// This neither invokes a migration nor certifies all indexed media.
+pub(crate) fn validate_current_attachment_extraction_catalogue(
+    tx: &Transaction<'_>,
+) -> Result<(), SearchCatalogueError> {
+    use SearchCatalogueError::*;
+    if tx.is_autocommit() || !tx.is_readonly("main")? {
+        return Err(DifferentTransaction);
+    }
+    let before = schema_version(tx)?;
+    for &(name, ddl, columns) in &TABLES[2..] {
+        validate(tx, name, ddl, columns).map_err(Relational)?;
+    }
+    validate_fts(tx).map_err(AttachmentFts)?;
+    validate_existing_cleanup_catalogue(tx).map_err(AttachmentTriggers)?;
+    if before != schema_version(tx)? {
+        return Err(SchemaChanged);
+    }
     Ok(())
 }
 

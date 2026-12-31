@@ -82,7 +82,7 @@ def selected_factory(monkeypatch, states):
                action if action in {"matrix_transport","matrix_answer_transport","telegram_transport","prepare_incoming"} else "prepare")
         return route,request
     monkeypatch.setitem(sys.modules, "_userio_core", SimpleNamespace(
-        evaluate=lambda _: None, voice_gateway_lifecycle=factory,voice_control_request=control))
+        evaluate=lambda _: None, voice_gateway_lifecycle=factory,voice_control_request=control,voice_transport_frame=lambda *_: True))
 
 
 def test_selected_lifecycle_controls_real_drain_and_maintenance_socket(monkeypatch, tmp_path):
