@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_vad_detector_binding;
+use voice_vad_detector_binding::{voice_vad_detector,NativeVoiceVadDetector};
 mod voice_recognition_quality_binding;
 use voice_recognition_quality_binding::voice_recognition_quality;
 mod voice_hangup_request_binding;
@@ -1169,6 +1171,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_class::<NativeVoiceVadDetector>()?;
+    module.add_function(wrap_pyfunction!(voice_vad_detector, module)?)?;
     module.add_function(wrap_pyfunction!(voice_recognition_quality, module)?)?;
     module.add_function(wrap_pyfunction!(voice_hangup_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_reasoning_mode, module)?)?;

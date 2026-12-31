@@ -2279,6 +2279,12 @@ class TurnDetector:
         self.silent_frames = 0
         self.started = False
 
+    def is_soft_loud(self, pcm: bytes) -> bool:
+        return audioop.rms(pcm, 2) >= self.soft_threshold
+
+    def pending_pcm(self) -> bytes:
+        return b"".join(self.frames)
+
     def reset(self) -> None:
         self.pre_roll.clear()
         self.frames.clear()
@@ -2319,12 +2325,9 @@ def build_turn_detector(config: BackendConfig) -> TurnDetector:
     soft_start_frames = max(
         1, round(config.vad_soft_start_seconds / frame_seconds)
     )
-    return TurnDetector(
-        threshold=config.vad_threshold,
-        soft_threshold=config.vad_soft_threshold,
-        soft_start_frames=soft_start_frames,
-        end_silence_frames=end_silence_frames,
-    )
+    from universal_userio.voice.agentcall_vad_detector import create_vad_detector
+    return create_vad_detector(TurnDetector, config.vad_threshold, 2,
+        config.vad_soft_threshold, soft_start_frames, end_silence_frames, 600)
 
 
 class EventBroker:
@@ -3694,11 +3697,11 @@ async def capture_remote_audio(audio_queue, utterances, detector, *, turn_gate=N
     while True:
         payload = await audio_queue.get()
         if payload is None:
-            if detector.started and detector.frames:
-                await bounded_put(utterances,CapturedPCM(b''.join(detector.frames),last_voice_at), 'caller utterance', 1)
+            if detector.started:
+                await bounded_put(utterances,CapturedPCM(detector.pending_pcm(),last_voice_at), 'caller utterance', 1)
             await bounded_put(utterances, None, 'caller utterance', 1)
             return
-        if audioop.rms(payload,2) >= detector.soft_threshold:
+        if detector.is_soft_loud(payload):
             last_voice_at=getattr(payload,'at',time.monotonic())
         started = detector.started
         pcm = detector.push(payload)
