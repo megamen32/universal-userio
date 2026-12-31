@@ -9,7 +9,8 @@ use serde_json::{Map, Number, Value};
 #[cfg(unix)]
 mod archive_track_fd;
 #[cfg(unix)]
-mod archive_track_writer;
+#[path = "archive_track_writer.rs"]
+mod archive_track_writer_impl;
 #[cfg(unix)]
 mod archive_track_reservation;
 #[cfg(unix)]
@@ -530,7 +531,7 @@ fn archive_track_header<'py>(
 #[cfg(unix)]
 #[pyclass]
 struct NativeArchiveTrackWriter {
-    writer: archive_track_writer::TrackWriter,
+    writer: archive_track_writer_impl::TrackWriter,
 }
 
 #[cfg(unix)]
@@ -575,7 +576,7 @@ fn archive_track_writer(
         .map_err(|_| invalid_request())?;
     let unavailable = || pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_writer_unavailable");
     let file = duplicate_writable_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
-    let writer = archive_track_writer::TrackWriter::new(file, rate)
+    let writer = archive_track_writer_impl::TrackWriter::new(file, rate)
         .map_err(|_| unavailable())?;
     Ok(NativeArchiveTrackWriter { writer })
 }
