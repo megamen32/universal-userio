@@ -105,3 +105,144 @@ fn fictional_private_path_metadata_never_falls_back_to_untrusted_shape() {
 // Positive native RW constructor acceptance requires a standalone
 // single-thread process with a dedicated supported private temp filesystem;
 // normal libtest is multi-threaded. Never bypass that production guard here.
+
+// Each filesystem-backed descriptor test runs alone in a child test process.
+// The production descriptor scan deliberately refuses disappearing unrelated
+// proc entries, so ordinary parallel libtest threads are not an acceptance host.
+fn retained_fd_test_isolated(name: &str) -> bool {
+    const CHILD: &str = "USERIO_PRIVATE_FD_SYNTHETIC_TEST_CHILD";
+    if std::env::var(CHILD).ok().as_deref() == Some(name) {
+        return true;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(name)
+        .arg("--test-threads=1")
+        .arg("--nocapture")
+        .env(CHILD, name)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    false
+}
+
+fn retained_fd_fixture_facts(path: &Path) -> Option<PrivatePathFacts> {
+    let metadata = fs::metadata(path).unwrap();
+    let stat = match statx_metadata(path) {
+        Ok(value) => value,
+        Err(PrivatePathWriterError::MountUnavailable) => {
+            eprintln!("synthetic unique statx mount unsupported; no production readiness claimed");
+            return None;
+        }
+        Err(error) => panic!("unexpected synthetic statx issue: {error:?}"),
+    };
+    Some(PrivatePathFacts {
+        chain: vec![MountPathIdentity {
+            path: PathIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                mode: metadata.mode(),
+                uid: metadata.uid(),
+                gid: metadata.gid(),
+            },
+            mount_id: stat.stx_mnt_id,
+            filesystem: filesystem_type(path).unwrap(),
+        }],
+        file_size: metadata.len(),
+        file_links: metadata.nlink() as u32,
+    })
+}
+
+#[test]
+fn retained_database_descriptor_native_fixture_mount_refusal() {
+    if !retained_fd_test_isolated("retained_database_descriptor_native_fixture_mount_refusal") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let path = fixture.0.join("fictional.sqlite");
+    let db = Connection::open_with_flags_and_vfs(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        "unix",
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE fictional(value INTEGER); INSERT INTO fictional VALUES(1);")
+        .unwrap();
+    let Some(mut facts) = retained_fd_fixture_facts(&path) else {
+        return;
+    };
+    let original =
+        observe_main_database_descriptor(&facts).expect("one live writable SQLite descriptor");
+    assert_eq!(observe_main_database_descriptor(&facts).unwrap(), original);
+    // One inode match is insufficient: the actual unique mount must be the
+    // selected one. This changes only fictional expected metadata.
+    facts.chain[0].mount_id ^= 1;
+    assert!(
+        observe_main_database_descriptor(&facts).is_err(),
+        "one descriptor on a different selected mount must not be accepted"
+    );
+}
+
+#[test]
+fn retained_database_descriptor_native_fixture_access_refusal() {
+    if !retained_fd_test_isolated("retained_database_descriptor_native_fixture_access_refusal") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let path = fixture.0.join("fictional.sqlite");
+    let db = Connection::open_with_flags_and_vfs(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        "unix",
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE fictional(value INTEGER);")
+        .unwrap();
+    let Some(facts) = retained_fd_fixture_facts(&path) else {
+        return;
+    };
+    assert!(observe_main_database_descriptor(&facts).is_ok());
+    drop(db);
+    let read_only = fs::File::open(&path).unwrap();
+    assert!(
+        observe_main_database_descriptor(&facts).is_err(),
+        "one matching read-only descriptor must not attest writable custody"
+    );
+    drop(read_only);
+}
+
+#[test]
+fn retained_database_descriptor_native_fixture_reopened_number() {
+    if !retained_fd_test_isolated("retained_database_descriptor_native_fixture_reopened_number") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let path = fixture.0.join("fictional.sqlite");
+    let db = Connection::open_with_flags_and_vfs(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        "unix",
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE fictional(value INTEGER);")
+        .unwrap();
+    let Some(facts) = retained_fd_fixture_facts(&path) else {
+        return;
+    };
+    let old = observe_main_database_descriptor(&facts).unwrap();
+    drop(db);
+    // Occupy the vacated slot using an unrelated disposable file. A fresh
+    // SQLite open on the same inode should not masquerade as the old
+    // matching descriptor number merely because the count is still one.
+    let other = fixture.0.join("fictional-other");
+    fs::write(&other, b"fictional").unwrap();
+    let _filler = fs::File::open(&other).unwrap();
+    let reopened =
+        Connection::open_with_flags_and_vfs(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, "unix")
+            .unwrap();
+    let new = observe_main_database_descriptor(&facts).unwrap();
+    assert_ne!(
+        old, new,
+        "reopened file at another descriptor number is not unchanged observation"
+    );
+    drop(reopened);
+}

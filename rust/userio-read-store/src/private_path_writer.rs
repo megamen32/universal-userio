@@ -18,7 +18,7 @@ use super::{
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
-    ffi::{CString, OsString},
+    ffi::{CStr, CString, OsString},
     fs,
     io::ErrorKind,
     marker::PhantomData,
@@ -37,6 +37,8 @@ pub(super) enum PrivatePathWriterError {
     ProcIdentityUnproved,
     PriorDatabaseDescriptor,
     UnexpectedDatabaseDescriptorCount,
+    UnexpectedDatabaseDescriptorFlags,
+    DatabaseDescriptorChanged,
     PathUnavailable,
     UnsafePath,
     MountUnavailable,
@@ -77,6 +79,7 @@ pub(super) struct PrivateDeploymentPathWriter {
     selected: SelectedWriterStartup,
     facts: PrivatePathFacts,
     proc_mount: u64,
+    retained_main: RetainedDatabaseDescriptor,
     // Never hand the private single-thread path-open candidate to another thread.
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
@@ -89,8 +92,20 @@ fn c_path(path: &Path) -> Result<CString, PrivatePathWriterError> {
 /// mount ID mask and all fields actually used; never fall back to a
 /// reusable mount ID or an unsupported kernel/libc/filesystem assumption.
 fn statx_metadata(path: &Path) -> Result<libc::statx, PrivatePathWriterError> {
-    use PrivatePathWriterError::*;
     let path = c_path(path)?;
+    statx_metadata_at(
+        libc::AT_FDCWD,
+        &path,
+        libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT,
+    )
+}
+
+fn statx_metadata_at(
+    fd: i32,
+    path: &CStr,
+    flags: i32,
+) -> Result<libc::statx, PrivatePathWriterError> {
+    use PrivatePathWriterError::*;
     let required = libc::STATX_TYPE
         | libc::STATX_MODE
         | libc::STATX_NLINK
@@ -100,17 +115,10 @@ fn statx_metadata(path: &Path) -> Result<libc::statx, PrivatePathWriterError> {
         | libc::STATX_SIZE
         | libc::STATX_MNT_ID_UNIQUE;
     let mut result = MaybeUninit::<libc::statx>::zeroed();
-    // SAFETY: path is a NUL-terminated CString, result points to writable
+    // SAFETY: path is a NUL-terminated CStr, result points to writable
     // storage of the documented libc statx type. No file is opened here.
-    let rc = unsafe {
-        libc::statx(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT,
-            required,
-            result.as_mut_ptr(),
-        )
-    };
+    // The fd form uses AT_EMPTY_PATH on an existing observed descriptor.
+    let rc = unsafe { libc::statx(fd, path.as_ptr(), flags, required, result.as_mut_ptr()) };
     if rc != 0 {
         return Err(MountUnavailable);
     }
@@ -318,21 +326,87 @@ fn validate_process(owner: EffectiveProcess) -> Result<u64, PrivatePathWriterErr
     Ok(mount)
 }
 
-fn same_inode_descriptor_count(file: &PathIdentity) -> Result<usize, PrivatePathWriterError> {
-    let mut count = 0;
-    for entry in
-        fs::read_dir("/proc/self/fd").map_err(|_| PrivatePathWriterError::ProcIdentityUnproved)?
-    {
-        let entry = entry.map_err(|_| PrivatePathWriterError::ProcIdentityUnproved)?;
+fn matching_inode_descriptors(file: &PathIdentity) -> Result<Vec<i32>, PrivatePathWriterError> {
+    use PrivatePathWriterError::*;
+    let mut matching = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd").map_err(|_| ProcIdentityUnproved)? {
+        let entry = entry.map_err(|_| ProcIdentityUnproved)?;
         // metadata follows the proc fd link to stat its existing target;
         // it does not acquire or close another DB descriptor.
-        let metadata =
-            fs::metadata(entry.path()).map_err(|_| PrivatePathWriterError::ProcIdentityUnproved)?;
+        let metadata = fs::metadata(entry.path()).map_err(|_| ProcIdentityUnproved)?;
         if metadata.dev() == file.device && metadata.ino() == file.inode {
-            count += 1;
+            let number = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<i32>().ok())
+                .filter(|n| *n >= 0)
+                .ok_or(ProcIdentityUnproved)?;
+            matching.push(number);
         }
     }
-    Ok(count)
+    Ok(matching)
+}
+
+/// Opaque refusal evidence retained by the private path writer. This names
+/// the actual unique matching current OS descriptor, not a handle exposed to
+/// callers. A descriptor number can be recycled, even for the same inode:
+/// this is not proof of an enduring open-file description or of the linkage
+/// from SQLite's internal sqlite3_file to a specific numeric fd.
+#[derive(Debug, Eq, PartialEq)]
+struct RetainedDatabaseDescriptor {
+    number: i32,
+    status_flags: i32,
+    descriptor_flags: i32,
+}
+
+fn observe_main_database_descriptor(
+    facts: &PrivatePathFacts,
+) -> Result<RetainedDatabaseDescriptor, PrivatePathWriterError> {
+    use PrivatePathWriterError::*;
+    let selected = facts.chain.last().ok_or(UnsafePath)?;
+    let matching = matching_inode_descriptors(&selected.path)?;
+    let [number] = matching.as_slice() else {
+        return Err(UnexpectedDatabaseDescriptorCount);
+    };
+    let number = *number;
+    let check_stat = || -> Result<(), PrivatePathWriterError> {
+        // AT_EMPTY_PATH observes the exact existing numeric descriptor.
+        // Unlike the reusable mount ID exposed by proc fdinfo, demand the
+        // same unique statx mount ID as the deployment-selected path.
+        let empty = CStr::from_bytes_with_nul(b"\0").expect("fixed empty C string");
+        let actual = statx_metadata_at(number, empty, libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT)?;
+        if !same_metadata(&selected.path, &actual)
+            || actual.stx_mnt_id != selected.mount_id
+            || actual.stx_size != facts.file_size
+            || actual.stx_nlink != facts.file_links
+        {
+            return Err(DatabaseDescriptorChanged);
+        }
+        Ok(())
+    };
+    check_stat()?;
+    // SAFETY: F_GETFL and F_GETFD are metadata-only fcntl requests on the
+    // validated live descriptor. No duplication, mutation, adoption or
+    // close; avoid interfering with SQLite's Unix POSIX file locks.
+    let (status_flags, descriptor_flags) = unsafe {
+        (
+            libc::fcntl(number, libc::F_GETFL),
+            libc::fcntl(number, libc::F_GETFD),
+        )
+    };
+    if status_flags < 0
+        || status_flags & libc::O_ACCMODE != libc::O_RDWR
+        || status_flags & (libc::O_APPEND | libc::O_PATH) != 0
+        || descriptor_flags != libc::FD_CLOEXEC
+    {
+        return Err(UnexpectedDatabaseDescriptorFlags);
+    }
+    check_stat()?;
+    Ok(RetainedDatabaseDescriptor {
+        number,
+        status_flags,
+        descriptor_flags,
+    })
 }
 
 fn reselect_same(selected: &SelectedWriterStartup) -> Result<(), PrivatePathWriterError> {
@@ -358,7 +432,7 @@ pub(super) fn open_current_private_deployment_writer(
     }
     let facts = inspect_private_path(&selected)?;
     let file = &facts.chain.last().ok_or(UnsafePath)?.path;
-    if same_inode_descriptor_count(file)? != 0 {
+    if !matching_inode_descriptors(file)?.is_empty() {
         return Err(PriorDatabaseDescriptor);
     }
     reselect_same(&selected)?;
@@ -376,11 +450,13 @@ pub(super) fn open_current_private_deployment_writer(
         "unix",
     )
     .map_err(|_| SQLiteUnavailable)?;
+    let retained_main = observe_main_database_descriptor(&facts)?;
     let scoped = PrivateDeploymentPathWriter {
         connection,
         selected,
         facts,
         proc_mount,
+        retained_main,
         _not_send_or_sync: PhantomData,
     };
     scoped.recheck_path_scope()?;
@@ -389,8 +465,10 @@ pub(super) fn open_current_private_deployment_writer(
 
 impl PrivateDeploymentPathWriter {
     /// Preserve the same path trust conditions before/after the normal open.
-    /// Counting one matching inode FD is a refusal guard, not a verified
-    /// SQLite descriptor accessor or same-FD custody proof.
+    /// Reobserve the exact same current matching descriptor metadata and
+    /// number. This is a refusal guard, not an enduring open-description
+    /// identity or a verified SQLite descriptor accessor. The original
+    /// private path/process constraints remain necessary.
     pub(super) fn recheck_path_scope(&self) -> Result<(), PrivatePathWriterError> {
         use PrivatePathWriterError::*;
         if validate_process(self.selected.owner)? != self.proc_mount {
@@ -408,8 +486,8 @@ impl PrivateDeploymentPathWriter {
         {
             return Err(OpenedPathMismatch);
         }
-        if same_inode_descriptor_count(&self.facts.chain.last().ok_or(UnsafePath)?.path)? != 1 {
-            return Err(UnexpectedDatabaseDescriptorCount);
+        if observe_main_database_descriptor(&self.facts)? != self.retained_main {
+            return Err(DatabaseDescriptorChanged);
         }
         Ok(())
     }
