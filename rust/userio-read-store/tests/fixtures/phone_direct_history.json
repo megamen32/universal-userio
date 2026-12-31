@@ -1,0 +1,101 @@
+{
+  "empty": {
+    "id": "phone",
+    "route_id": "route-phone",
+    "response_mode": "approve",
+    "identity_id": null,
+    "source": "phone",
+    "sender": "caller",
+    "account_ref": "phone:fixture",
+    "peer_id": "phone-peer",
+    "conversation_kind": "direct",
+    "display_name": "",
+    "messages": [],
+    "drafts": [],
+    "phone_history": {
+      "oldest_id": "",
+      "has_more": false
+    }
+  },
+  "populated": {
+    "id": "phone-chat",
+    "route_id": "route",
+    "response_mode": "approve",
+    "identity_id": null,
+    "source": "phone",
+    "sender": "fixture phone",
+    "account_ref": "phone:fixture",
+    "peer_id": "44",
+    "conversation_kind": "direct",
+    "display_name": "",
+    "messages": [
+      {
+        "source": "phone",
+        "message_id": "phone-a",
+        "sender": "fixture phone",
+        "body": "ordinary older",
+        "direction": "incoming",
+        "received_at": 1.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      },
+      {
+        "source": "phone",
+        "message_id": "phone-b",
+        "sender": "fixture phone",
+        "body": "ordinary newer",
+        "direction": "incoming",
+        "received_at": 2.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      },
+      {
+        "source": "phone",
+        "message_id": "phone-c",
+        "sender": "fixture phone",
+        "body": "Звонок завершён",
+        "direction": "system",
+        "received_at": 3.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      },
+      {
+        "source": "phone",
+        "message_id": "phone-d",
+        "sender": "fixture phone",
+        "body": "anchor",
+        "direction": "incoming",
+        "received_at": 4.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      }
+    ],
+    "drafts": [],
+    "phone_history": {
+      "oldest_id": "phone-a",
+      "has_more": false
+    }
+  },
+  "terminal_page": {
+    "conversation_id": "phone-chat",
+    "messages": [
+      {
+        "source": "phone",
+        "message_id": "phone-c",
+        "sender": "fixture phone",
+        "body": "Звонок завершён",
+        "direction": "system",
+        "received_at": 3.0,
+        "seen_at": null,
+        "edited_at": null,
+        "provider_read": null
+      }
+    ],
+    "oldest_id": "phone-c",
+    "has_more": true
+  }
+}

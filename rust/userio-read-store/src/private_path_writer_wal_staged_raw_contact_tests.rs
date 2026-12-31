@@ -117,21 +117,13 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
           INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
           ('fictional-owner','sms','owned-message','owned-chat','sender','fixture body','incoming',1),
           ('fictional-other','sms','foreign-message','foreign-chat','other','foreign body','incoming',2);
-          INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
-          ('fictional-owner','phone-chat','phone-key','route','phone','fixture phone',NULL,'approve',4,'direct','44','phone:fixture'),
-          ('fictional-owner','phone-ordinary','phone-ordinary-key','route','phone','fixture ordinary',NULL,'approve',2,'direct','45','phone:fixture');
-          INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
-          ('fictional-owner','phone','phone-a','phone-chat','fixture phone','ordinary older','incoming',1),
-          ('fictional-owner','phone','phone-b','phone-chat','fixture phone','ordinary newer','incoming',2),
-          ('fictional-owner','phone','phone-c','phone-chat','fixture phone','Звонок завершён','system',3),
-          ('fictional-owner','phone','phone-d','phone-chat','fixture phone','anchor','incoming',4),
-          ('fictional-owner','phone','phone-ordinary-a','phone-ordinary','fixture ordinary','ordinary text','incoming',2);
           INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript,transcription_status) VALUES
           ('fictional-owner','sms','owned-message',0,'voice','audio/ogg','fixture.ogg','fixture transcript','completed'),
           ('fictional-owner','sms','owned-message',1,'photo','image/png','fixture.png',NULL,NULL);
           INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,outbox_receipt) VALUES
           ('fictional-owner','owned-expiry','owned-chat','fixture expired','proposed',1,NULL),
           ('fictional-other','foreign-expiry','foreign-chat','fixture foreign','proposed',1,NULL);").unwrap();
+        writer.execute_batch(include_str!("../tests/fixtures/phone_direct_history.sql")).unwrap();
         for (id,bearer,owner,scope) in [
             ("fixture-chat-full","fictional-chat-full","fictional-owner","full_access"),
             ("fixture-chat-ro","fictional-chat-ro","fictional-owner","read_only"),
@@ -184,11 +176,22 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
     };
     let detail=phone_get("/v1/conversations/phone-ordinary","fictional-chat-full");
     assert_eq!(detail.status,200);assert_eq!(detail.body["id"],"phone-ordinary");assert_eq!(detail.body["messages"][0]["message_id"],"phone-ordinary-a");assert_eq!(detail.body["phone_history"]["oldest_id"],"phone-ordinary-a");assert_eq!(detail.body["phone_history"]["has_more"],false);
-    assert_eq!(phone_get("/v1/conversations/phone-chat","fictional-chat-full").status,503);
+    let phone_reference: Value = serde_json::from_str(include_str!("../tests/fixtures/phone_direct_history.json")).unwrap();
+    // Legacy terminal text with a non-UUID sender cannot resolve archive audio.
+    let ordinary_terminal = phone_get("/v1/conversations/phone-chat", "fictional-chat-full");
+    assert_eq!(ordinary_terminal.status, 200);
+    assert_eq!(ordinary_terminal.body, phone_reference["populated"]);
+    assert_ne!(phone_get("/v1/conversations/phone-chat", "fictional-chat-foreign").status, 200);
+    // A plausible canonical archive event with invalid/unproved custody is
+    // not known absent. Preserve the refusal without opening real audio.
+    assert_eq!(phone_get("/v1/conversations/phone-unverified-archive", "fictional-chat-full").status, 503);
+    assert_eq!(phone_get("/v1/conversations/phone-unverified-archive/phone-history?before=phone-archive-anchor&limit=1", "fictional-chat-full").status, 503);
     let page=phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c&limit=1","fictional-chat-full");
     assert_eq!(page.status,200);assert_eq!(page.body["conversation_id"],"phone-chat");assert_eq!(page.body["messages"][0]["message_id"],"phone-b");assert_eq!(page.body["oldest_id"],"phone-b");assert_eq!(page.body["has_more"],true);
     assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-b&limit=1","fictional-chat-full").body["messages"][0]["message_id"],"phone-a");
-    assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-d&limit=1","fictional-chat-full").status,503);
+    let terminal_page = phone_get("/v1/conversations/phone-chat/phone-history?before=phone-d&limit=1", "fictional-chat-full");
+    assert_eq!(terminal_page.status, 200);
+    assert_eq!(terminal_page.body, phone_reference["terminal_page"]);
     assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=unknown","fictional-chat-full").status,400);
     assert_ne!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c","fictional-chat-foreign").status,200);
     let audio_get=|target:&str,auth:&str|{
