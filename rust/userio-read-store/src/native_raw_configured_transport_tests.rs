@@ -140,3 +140,6 @@ mod direct_rest;
 mod search;
 #[path = "native_raw_configured_transport_tests/profile_shares.rs"]
 mod profile_shares;
+
+#[path = "native_raw_configured_transport_tests/diagnostic.rs"]
+mod diagnostic;
