@@ -13,6 +13,7 @@ fn fixture() -> Connection {
          CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));
          CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));
          CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,conversation_id TEXT NOT NULL,eligible INTEGER NOT NULL DEFAULT 0,reconciled INTEGER NOT NULL DEFAULT 0,UNIQUE(user_id,source,message_id));
+         CREATE INDEX workspace_events_user_seq_idx ON workspace_events(user_id,seq);
          INSERT INTO conversations VALUES('a','direct','direct'),('a','group','group'),('a','allow','group'),('a','exclude','direct'),('b','direct','direct');
          INSERT INTO workspace_chat_rules VALUES('a','allow','allow'),('a','exclude','allow'),('b','direct','ignore');
          INSERT INTO workspace_exclusions VALUES('a','exclude');

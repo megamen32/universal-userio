@@ -260,7 +260,7 @@ fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
     let (transport,path)=fixture(&f);
     add_primary_fixture(&path);
     let db=rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TABLE IF NOT EXISTS contact_names(user_id TEXT COLLATE NOCASE NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,is_explicit INTEGER NOT NULL,PRIMARY KEY(user_id,source,sender));
+    db.execute_batch("CREATE TABLE IF NOT EXISTS contact_names(user_id TEXT COLLATE NOCASE NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,updated_at REAL NOT NULL,is_explicit INTEGER NOT NULL,PRIMARY KEY(user_id,source,sender));
       CREATE TABLE IF NOT EXISTS search_profiles(user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',first_name TEXT NOT NULL DEFAULT '',last_name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,conversation_id));
       CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,kind TEXT NOT NULL,message_rowid INTEGER UNIQUE,text TEXT NOT NULL);
       CREATE VIRTUAL TABLE search_fts USING fts5(text,content='search_documents',content_rowid='id',tokenize='trigram');
@@ -274,7 +274,7 @@ fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
         (11,'fictional-other-owner','telegram','contact-latest','contact-chat','latest body','sender alpha',5,5),
         (12,'fictional-other-owner','telegram','message-hit','message-chat','alpha test','sender beta',100,NULL),
         (13,'fictional-configured-owner','telegram','foreign-hit','foreign-search','alpha test','foreign sender',999,NULL);
-      INSERT INTO contact_names VALUES('fictional-other-owner','telegram','sender alpha','Explicit Alpha',1);
+      INSERT INTO contact_names(user_id,source,sender,name,is_explicit,updated_at) VALUES('fictional-other-owner','telegram','sender alpha','Explicit Alpha',1,5);
       INSERT INTO search_documents VALUES(100,'fictional-other-owner','contact-chat','contact',NULL,'alpha test'),(101,'fictional-other-owner','contact-chat','message',10,'alpha test'),(102,'fictional-other-owner','contact-chat','message',11,'latest body'),(103,'fictional-other-owner','message-chat','message',12,'alpha test'),(104,'fictional-configured-owner','foreign-search','message',13,'alpha test');
       INSERT INTO search_fts(rowid,text) SELECT id,text FROM search_documents;").unwrap();
     drop(db);

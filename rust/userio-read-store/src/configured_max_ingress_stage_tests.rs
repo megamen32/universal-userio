@@ -47,7 +47,7 @@ fn fixture() -> (Fixture, Connection, ReadStore) {
        INSERT INTO users VALUES('fixture-owner','fixture-display','owner');INSERT INTO settings VALUES('service_owner_user_id','fixture-owner');
        CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));
        INSERT INTO provider_accounts VALUES('fixture-owner','max:77','max','fictional',1,1,'connector:aaaaaaaabbbbbbbbcccccccc');
-       CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+       CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
        INSERT INTO user_preferences VALUES('fixture-owner','max-personal:max:77:0','2000',0);
        CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,route_id TEXT,identity_id TEXT,response_mode TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
        INSERT INTO conversations VALUES('fixture-owner','fictional-conv','max','max:77','0','direct','max:max:77:0','88','max','','approve',0);
