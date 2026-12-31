@@ -189,7 +189,8 @@ LOADING_WORDS = ('Распознавание речи ещё загружает�
 WAITING_WORDS = ('Ещё смотрю.', 'Пока работаю над этим.', 'Нужно ещё немного времени.')
 SILENCE_SECONDS = 9.0
 CODE_WORDS = ('Наберите код на клавиатуре телефона и нажмите решётку.', 'Код не подошёл. Наберите ещё раз.')
-READY_SPEECH: dict = {}  # text -> speech in its final tempo, filled at start by prepare_fixed_speech
+from universal_userio.voice.agentcall_fixed_assets import ReadySpeechCache
+READY_SPEECH = ReadySpeechCache()  # text -> final speech, populated by the host producer
 
 GUEST_GREETING = (
     "Здравствуйте, я помощник Никиты. Никита сейчас не может ответить. "
@@ -5015,6 +5016,7 @@ OWNER_CALL_PROMPT = (
 
 async def prepare_fixed_speech(config: BackendConfig) -> None:
     """Speak the known phrases once, so that a call needs neither synthesis nor ffmpeg nor the disk for them."""
+    READY_SPEECH.select(SpeechPCM)
     controller = CallController(config)
     greeting_wav = Path(config.incoming_greeting_wav)
     from agentcall_dot import dots
@@ -5051,6 +5053,7 @@ async def keep_tempo_warm(speed: float, *, every: float = 60) -> None:
 async def run(host: str, port: int, socket_path: Path, control_socket_path: Path,
               *, cleanup_stale_calls: bool = True) -> None:
     config = BackendConfig.from_environment()
+    READY_SPEECH.select(SpeechPCM)
     if cleanup_stale_calls:
         await asyncio.to_thread(_cleanup_stale_call_channels)
     await asyncio.to_thread(LocalSpeechPipeline(config).warm)

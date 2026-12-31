@@ -491,3 +491,22 @@ def test_native_speech_pcm_resample_matches_streaming_audioop():
                  (b"",8000,48000,(0,((0,0),)))]:
         with pytest.raises(ValueError):
             _userio_core.speech_pcm_resample(*args)
+
+
+def test_native_fixed_speech_cache_keeps_original_asset_metadata():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    cache = _userio_core.voice_fixed_speech_cache()
+    assert not cache.contains("prompt")
+    assert cache.get("prompt") is None
+    cache.put("prompt",b"\x01\x00",192000,None)
+    with pytest.raises(ValueError):
+        cache.put("prompt",b"\x02\x00",192000,1.0)
+    assert cache.get("prompt") == (b"\x01\x00",192000,None)
+    cache.put("prompt",b"\x03\x00",8000,1.2)
+    assert cache.get("prompt") == (b"\x03\x00",8000,1.2)
+    assert cache.length() == 1
+    assert cache.remove("prompt")
+    assert cache.length() == 0

@@ -107,6 +107,8 @@ mod named_dot_route;
 mod voice_incoming_frame;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;
+mod voice_fixed_assets;
+pub use voice_fixed_assets::FixedSpeechCache;
 mod voice_speech_pcm;
 mod voice_resample;
 pub use voice_resample::{resample as resample_voice_pcm, RateState as VoiceRateState};
