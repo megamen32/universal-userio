@@ -1206,3 +1206,78 @@ fn actual_primary_claim_log_positive_event_owner_scope_and_refusals() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
 }
+
+#[test]
+fn actual_primary_workspace_policy_get_own_defaults_revision_and_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO workspace_policy_defaults(user_id,conversation_kind,enabled,updated_at) VALUES
+        ('fictional-other-owner','direct',0,1),('fictional-other-owner','group',1,1),
+        ('fictional-configured-owner','direct',1,99),('fictional-configured-owner','channel',1,99);
+        INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','workspace_policy_revision','7',1),('fictional-configured-owner','workspace_policy_revision','99',99);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.policy.get","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({"ok":true,"defaults":{
+        "direct":false,"group":true,"channel":false,"unknown":false,"telegram_bot":false},"revision":7,
+        "warnings":["field user_id is unknown and was ignored; known: "]})
+    );
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DELETE FROM workspace_policy_defaults WHERE user_id='fictional-other-owner';
+        DELETE FROM user_preferences WHERE user_id='fictional-other-owner' AND key='workspace_policy_revision';").unwrap();
+    drop(db);
+    let reply = primary_request(&transport, good, &call(json!({})), true);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"],
+        json!({"ok":true,"defaults":{
+        "direct":true,"group":false,"channel":false,"unknown":false,"telegram_bot":false},"revision":0})
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE workspace_policy_defaults RENAME TO old_workspace_policy_defaults;
+        CREATE TABLE workspace_policy_defaults(user_id TEXT COLLATE NOCASE NOT NULL,conversation_kind TEXT NOT NULL,enabled INTEGER NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,conversation_kind));").unwrap();
+    drop(db);
+    let modified = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), modified);
+}

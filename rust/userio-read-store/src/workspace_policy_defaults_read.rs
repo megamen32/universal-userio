@@ -16,7 +16,19 @@ impl ReadStore {
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
         let snapshot = self.connection.unchecked_transaction()?;
-        let result = (|| {
+        let result = Self::owner_workspace_policy_defaults_in_snapshot(owner, read, &snapshot);
+        snapshot.rollback()?;
+        result
+    }
+
+    /// The caller retains the actual same-store read admission and snapshot.
+    pub(crate) fn owner_workspace_policy_defaults_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
+        (|| {
             let mut defaults: Map<String, Value> = [
                 ("direct", true),
                 ("group", false),
@@ -43,12 +55,10 @@ impl ReadStore {
                 defaults.insert(key, Value::Bool(enabled));
             }
             let revision = policy_revision(
-                preference(&snapshot, owner.user_id(), "workspace_policy_revision")?.as_deref(),
+                preference(snapshot, owner.user_id(), "workspace_policy_revision")?.as_deref(),
             )?;
             Ok(json!({"defaults":defaults,"revision":revision}))
-        })();
-        snapshot.rollback()?;
-        result
+        })()
     }
 }
 #[cfg(test)]

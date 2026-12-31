@@ -67,3 +67,14 @@ def test_unrecognized_or_noninteger_default_refuses_without_foreign_leak():
     db.execute("DELETE FROM workspace_policy_defaults WHERE user_id='a' AND conversation_kind='unexpected'")
     db.execute("UPDATE workspace_policy_defaults SET enabled='invalid' WHERE user_id='a'")
     assert native_sql_projection(db,"a") is None
+
+def test_primary_mcp_exact_policy_get_dispatch_through_terminal_gate():
+    surface=(ROOT/"src/universal_userio/mcp_surface.py").read_text()
+    assert '"userio.workspace.policy.get": "read"' in surface
+    assert '{"ok": True, **self._store.workspace_policy(user_id=user_id)}' in surface
+    src=(P/"primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.policy.get")' in src
+    assert 'Self::WorkspacePolicyGet => "userio.workspace.policy.get"' in src
+    assert "owner_workspace_policy_defaults_in_snapshot(" in src
+    post=src.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::WorkspacePolicyGet" in post

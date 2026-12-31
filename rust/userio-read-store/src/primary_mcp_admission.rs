@@ -40,6 +40,7 @@ enum PrimaryReadTool {
     StoredChannelsList,
     WorkspaceExclusionsList,
     WorkspaceClaimLog,
+    WorkspacePolicyGet,
 }
 
 impl PrimaryReadTool {
@@ -49,6 +50,7 @@ impl PrimaryReadTool {
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
+            Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
             _ => Err(forbidden()),
         }
     }
@@ -59,6 +61,7 @@ impl PrimaryReadTool {
             Self::StoredChannelsList => "userio.channels.list",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
+            Self::WorkspacePolicyGet => "userio.workspace.policy.get",
         }
     }
 
@@ -67,7 +70,7 @@ impl PrimaryReadTool {
     // choose an owner or widen the selected stored adapter scope.
     fn known_arguments(self) -> &'static str {
         match self {
-            Self::Triage | Self::WorkspaceExclusionsList => "",
+            Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet => "",
             Self::WorkspaceClaimLog => "event_seq",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
@@ -247,6 +250,26 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspacePolicyGet => {
+                    // Both defaults and revision come from the same
+                    // validated owner-scoped core database snapshot.
+                    if !store
+                        .inspect_core_read_schema()
+                        .map_err(|_| unavailable())?
+                        .issues()
+                        .is_empty()
+                    {
+                        return Err(unavailable());
+                    }
+                    let mut policy = ReadStore::owner_workspace_policy_defaults_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        &snapshot,
+                    )
+                    .map_err(|_| unavailable())?;
+                    policy["ok"] = json!(true);
+                    policy
                 }
                 PrimaryReadTool::WorkspaceClaimLog => {
                     // The claim/log schema is a separate legacy block, not
@@ -458,11 +481,12 @@ impl NativeReadRuntimeHandle {
             normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
                 .map_err(|_| invalid_frame())?;
         match (tool, arguments.as_object()) {
-            (PrimaryReadTool::Triage | PrimaryReadTool::WorkspaceExclusionsList, Some(args))
-                if args.is_empty() =>
-            {
-                ()
-            }
+            (
+                PrimaryReadTool::Triage
+                | PrimaryReadTool::WorkspaceExclusionsList
+                | PrimaryReadTool::WorkspacePolicyGet,
+                Some(args),
+            ) if args.is_empty() => (),
             (PrimaryReadTool::WorkspaceClaimLog, Some(args))
                 if args.len() == 1 && args.contains_key("event_seq") =>
             {
