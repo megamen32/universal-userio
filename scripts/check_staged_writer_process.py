@@ -334,6 +334,20 @@ def check_activated_primary(binary: Path) -> None:
             assert (status,loc,ck,json.loads(body))==(200,None,None,{"deleted":False})
             assert web_lifecycle("DELETE","/v1/drafts/fixture-absent",{"Authorization":"Bearer fictional-readonly"})[0]==403
             assert preference_post(send,{"enabled":True},200)=={"send_enabled":True}
+            def draft_patch(payload,expected,headers=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("PATCH","/v1/drafts/fixture-absent",json.dumps(payload),{"Content-Type":"application/json",**(headers or {"Cookie":value})})
+                    r=connection.getresponse(); result=json.loads(r.read())
+                    assert r.status==expected
+                    return result
+                finally: connection.close()
+            assert draft_patch({"body":"   "},400)=={"error":"draft id and body are required"}
+            assert draft_patch({"body":"new body"},404)=={"error":"'draft not found'"}
+            draft_patch({"body":"new body"},403,{"Authorization":"Bearer fictional-readonly"})
+            assert preference_post(send,{"enabled":False},200)=={"send_enabled":False}
+            assert draft_patch({"body":"new body"},404)=={"error":"'draft not found'"}
+            assert preference_post(send,{"enabled":True},200)=={"send_enabled":True}
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
