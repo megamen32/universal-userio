@@ -350,6 +350,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/semantic_unconfigured_response.rs',
     'rust/userio-read-store/src/workspace_chat_setting_delete_exclusion.sql',
     'rust/userio-read-store/src/workspace_chat_setting_delete_rule.sql',
     'rust/userio-read-store/src/workspace_chat_setting_proposal.rs',
