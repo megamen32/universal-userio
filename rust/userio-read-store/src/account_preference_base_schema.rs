@@ -123,6 +123,38 @@ fn require_isolated(tx: &Transaction<'_>) -> Result<(), AccountPreferenceBaseErr
     Ok(())
 }
 
+fn create_provider_accounts(db: &Connection) -> Result<(), AccountPreferenceBaseError> {
+    db.execute_batch(CREATE_ACCOUNTS)?;
+    validate(db, "provider_accounts", ACCOUNTS)
+}
+
+fn create_user_preferences(db: &Connection) -> Result<(), AccountPreferenceBaseError> {
+    db.execute_batch(CREATE_PREFERENCES)?;
+    validate(db, "user_preferences", PREFERENCES)
+}
+
+/// Fixed single-object stage, preserving the caller's outer transaction.
+pub(crate) fn stage_provider_accounts_base(
+    tx: &mut Transaction<'_>,
+) -> Result<(), AccountPreferenceBaseError> {
+    require_isolated(tx)?;
+    let phase = tx.savepoint()?;
+    create_provider_accounts(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
+/// Fixed single-object stage, preserving the caller's outer transaction.
+pub(crate) fn stage_user_preferences_base(
+    tx: &mut Transaction<'_>,
+) -> Result<(), AccountPreferenceBaseError> {
+    require_isolated(tx)?;
+    let phase = tx.savepoint()?;
+    create_user_preferences(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
 /// On a caller-owned fictional isolated transaction, execute only the two
 /// fixed CREATE statements. Failure rolls back the private savepoint.
 pub(crate) fn create_account_preference_base(
@@ -130,10 +162,8 @@ pub(crate) fn create_account_preference_base(
 ) -> Result<(), AccountPreferenceBaseError> {
     require_isolated(tx)?;
     let phase = tx.savepoint()?;
-    phase.execute_batch(CREATE_ACCOUNTS)?;
-    validate(&phase, "provider_accounts", ACCOUNTS)?;
-    phase.execute_batch(CREATE_PREFERENCES)?;
-    validate(&phase, "user_preferences", PREFERENCES)?;
+    create_provider_accounts(&phase)?;
+    create_user_preferences(&phase)?;
     phase.commit()?;
     Ok(())
 }
