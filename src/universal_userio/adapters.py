@@ -345,7 +345,8 @@ class TelegramQrHttpOutbox:
 
     def __init__(self, base_url: str, token: str, *, runner: Any = urllib.request.urlopen,
                  timeout: int = 20, probe: Any = None, status_ttl: float = 30.0,
-                 status_timeout: float = 3.0) -> None:
+                 status_timeout: float = 3.0, native_source_reply_sender=None) -> None:
+        self._native_source_reply_sender = native_source_reply_sender
         self._base_url, self._token, self._runner, self._timeout = base_url.rstrip("/"), token, runner, timeout
         self._probe = probe or _default_connector_probe
         self._status_ttl = status_ttl
@@ -676,28 +677,50 @@ class TelegramQrHttpOutbox:
                 or not text.strip() or len(text) > 4096 or not request_id
                 or format not in (None, 'telegram_markdown')):
             raise ValueError("Telegram reply requires exact account, chat, source, and bounded text")
-        payload = json.dumps({"account_id": account_ref, "chat_id": chat_id,
-                              "reply_to_id": message_id, "thread_id": thread_id,
-                              "expected_text": expected_text, "body": text,
-                              "request_id": request_id, **({'format': format} if format else {})}).encode()
-        request = urllib.request.Request(
-            f"{self._base_url}/send", data=payload, method="POST",
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"},
-        )
         self._assert_connector_accepts()
-        try:
-            with self._runner(request, timeout=self._timeout) as response:
-                result = json.loads(response.read().decode() or "{}")
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode(errors="replace")[:200]
-            if error.code in _CONNECTOR_REFUSED_HTTP:
-                raise TelegramConnectorRefused(
-                    _connector_refusal_message(error.code, detail),
-                    connector_code=_connector_code(detail), http_status=error.code,
-                ) from error
-            raise RuntimeError(f"telegram-qr reply outcome is unknown: HTTP {error.code}") from error
-        except (OSError, urllib.error.URLError) as error:
-            raise RuntimeError("telegram-qr reply outcome is unknown: connector is unreachable") from error
+        if self._native_source_reply_sender is not None:
+            try:
+                native = self._native_source_reply_sender(
+                    self._base_url, self._token, self._timeout, account_ref, chat_id,
+                    message_id, thread_id, expected_text, text, request_id, format)
+            except Exception:
+                raise RuntimeError("telegram-qr reply outcome is unknown: native transport") from None
+            if (not isinstance(native, dict) or type(native.get("status")) is not int
+                    or not isinstance(native.get("body"), dict)):
+                raise RuntimeError("telegram-qr reply outcome is unknown: native response")
+            status, result = native["status"], native["body"]
+            if not 200 <= status < 300:
+                submitted = result.get("submitted")
+                if (status in _CONNECTOR_REFUSED_HTTP
+                        and (submitted is False or submitted is None)
+                        and result.get("code") != "send_outcome_unknown"):
+                    detail = json.dumps(result)
+                    raise TelegramConnectorRefused(
+                        _connector_refusal_message(status, detail),
+                        connector_code=_connector_code(detail), http_status=status)
+                raise RuntimeError(f"telegram-qr reply outcome is unknown: HTTP {status}")
+        else:
+            payload = json.dumps({"account_id": account_ref, "chat_id": chat_id,
+                                  "reply_to_id": message_id, "thread_id": thread_id,
+                                  "expected_text": expected_text, "body": text,
+                                  "request_id": request_id, **({'format': format} if format else {})}).encode()
+            request = urllib.request.Request(
+                f"{self._base_url}/send", data=payload, method="POST",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"},
+            )
+            try:
+                with self._runner(request, timeout=self._timeout) as response:
+                    result = json.loads(response.read().decode() or "{}")
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode(errors="replace")[:200]
+                if error.code in _CONNECTOR_REFUSED_HTTP:
+                    raise TelegramConnectorRefused(
+                        _connector_refusal_message(error.code, detail),
+                        connector_code=_connector_code(detail), http_status=error.code,
+                    ) from error
+                raise RuntimeError(f"telegram-qr reply outcome is unknown: HTTP {error.code}") from error
+            except (OSError, urllib.error.URLError) as error:
+                raise RuntimeError("telegram-qr reply outcome is unknown: connector is unreachable") from error
         # A repeated approval answers from the connector journal. That
         # receipt carries no body, so only the body check is relaxed: every
         # binding (account, peer, source, topic) is still verified.

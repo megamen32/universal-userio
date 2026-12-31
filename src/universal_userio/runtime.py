@@ -247,7 +247,9 @@ def telegram_outbox_from_env(environment: Mapping[str, str], *, store=None):
         from .adapters import TelegramQrHttpOutbox
 
         token = environment.get("USERIO_TELEGRAM_QR_TOKEN", "").strip() or environment.get("USERIO_API_TOKEN", "")
-        return TelegramQrHttpOutbox(qr_url, token)
+        from .rust_core_binding import native_telegram_source_reply_sender_for, store_read_evaluator
+        return TelegramQrHttpOutbox(qr_url, token,
+            native_source_reply_sender=native_telegram_source_reply_sender_for(store_read_evaluator(store)))
     return live_telegram_outbox_from_env(environment)
 
 

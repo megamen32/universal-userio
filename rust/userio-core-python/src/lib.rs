@@ -602,6 +602,36 @@ fn vk_history<'py>(
     to_python(py, result)
 }
 
+/// Fixed source-bound QR reply for the existing approved connector caller.
+#[pyfunction]
+#[pyo3(signature=(base, token, timeout, account_ref, chat_id, message_id, thread_id,
+                  expected_text, body, request_id, format=None))]
+fn telegram_source_reply<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    timeout: u64,
+    account_ref: &str,
+    chat_id: &str,
+    message_id: &str,
+    thread_id: &str,
+    expected_text: &str,
+    body: &str,
+    request_id: &str,
+    format: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_provider_http::telegram_source_reply::{send_source_reply, SourceReply};
+    let result = py
+        .detach(|| {
+            send_source_reply(base, token, timeout, SourceReply {
+                account_ref, chat_id, message_id, thread_id, expected_text,
+                text: body, request_id, format,
+            })
+        })
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_telegram_reply_unknown"))?;
+    to_python(py, result)
+}
+
 /// Existing SMS gateway original-status GET: hashes only, never raw SMS body.
 #[pyfunction]
 fn sms_original_status<'py>(
@@ -822,6 +852,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(vk_history, module)?)?;
+    module.add_function(wrap_pyfunction!(telegram_source_reply, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;
