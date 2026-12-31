@@ -123,6 +123,44 @@ impl ReadStore {
         Ok(result)
     }
 
+    /// Reuse the fixed existing policy projection for an actual current
+    /// search row in the caller's retained read transaction. No nested
+    /// snapshot, alias fallback or broad metadata getter. The caller must
+    /// already hold its verified read fact and independently scoped row.
+    pub(crate) fn workspace_policy_for_search_row_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        row: &crate::search_final_rows::SearchFinalRow,
+        snapshot: &rusqlite::Transaction<'_>,
+        read: ReadCapabilityFact,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || row.admitted_owner != owner.user_id()
+        {
+            return Err(WorkspacePolicyReadError::InvalidStoredFacts);
+        }
+        let canonical = row
+            .conversation_id
+            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        if canonical.is_empty()
+            || canonical.chars().count() > 128
+            || canonical != row.conversation_id
+        {
+            return Err(WorkspacePolicyReadError::InvalidConversationId);
+        }
+        let scope = WorkspacePolicyScope {
+            owner: owner.user_id(),
+            conversation_id: &row.conversation_id,
+            source: &row.source,
+            account_ref: &row.account_ref,
+            peer_id: &row.peer_id,
+            chat_name: &row.sender,
+        };
+        read_snapshot(snapshot, owner, &row.conversation_id, Some(scope), read)
+    }
+
     /// The already-verified direct owner has selected this exact decoded ID.
     /// Legacy resolve_conversation_id does one owner-scoped alias lookup before
     /// trimming/validating the selected ID. The canonical SELECT also excludes

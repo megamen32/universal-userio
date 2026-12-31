@@ -175,3 +175,28 @@ fn exact_owner_case_isolation_does_not_infer_rows() {
         .unwrap()
         .read());
 }
+
+#[test]
+fn exact_configured_preferences_share_only_the_actual_owner_snapshot() {
+    let store = fixture("fixture-all-off", "");
+    let other = fixture("fixture-all-off", "");
+    let verified = receipt(&store);
+    let snapshot = store.connection.unchecked_transaction().unwrap();
+    let values = store
+        .configured_capabilities_in_snapshot(&verified, &snapshot)
+        .unwrap();
+    assert!(!values.read());
+    let wrong = other.connection.unchecked_transaction().unwrap();
+    assert!(store
+        .configured_capabilities_in_snapshot(&verified, &wrong)
+        .is_err());
+    wrong.rollback().unwrap();
+    snapshot.rollback().unwrap();
+    mutate_fixture(&store, "UPDATE user_preferences SET value='1' WHERE user_id='fixture-all-off' AND key='capability:read';");
+    let snapshot = store.connection.unchecked_transaction().unwrap();
+    assert!(store
+        .configured_capabilities_in_snapshot(&verified, &snapshot)
+        .unwrap()
+        .read());
+    snapshot.rollback().unwrap();
+}

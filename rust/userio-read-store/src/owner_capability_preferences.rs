@@ -216,6 +216,23 @@ impl ObservedConfiguredCapabilities<'_, '_> {
 }
 
 impl ReadStore {
+    /// Observe the exact fixed preference projection inside an already held,
+    /// actual same-store read transaction. No nested transaction, alternate
+    /// owner, request-supplied booleans or capability/admission constructor.
+    pub(crate) fn configured_capabilities_in_snapshot(
+        &self,
+        receipt: &VerifiedConfiguredOwner<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> std::result::Result<ObservedCapabilityValues, ConfiguredCapabilityError> {
+        if !std::ptr::eq(&self.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(ConfiguredCapabilityError::StoreUnavailable);
+        }
+        let identity = receipt.current_identity(self)?;
+        let raw = strict_preference_rows(snapshot, identity.user_id())?;
+        receipt.current_identity(self)?;
+        Ok(project_values(&raw))
+    }
+
     /// This read-only observation requires the existing validated receipt.
     /// No identity constructor, credential comparison, authorization decision,
     /// capability mask, runtime ticket or route activation occurs here.

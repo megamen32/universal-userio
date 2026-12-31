@@ -5,7 +5,7 @@
 const LIVE_SQL: &str = r#"SELECT m.rowid,d.message_rowid,m.user_id,d.user_id,c.user_id,
  d.conversation_id,c.id,m.message_id,COALESCE(c.account_ref,''),
  m.deleted_at IS NOT NULL,m.body,m.conversation_id,d.kind,c.source,m.source,
- EXISTS(SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
+ EXISTS(SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id),d.id
  FROM search_documents d JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id
  JOIN messages m ON m.rowid=d.message_rowid AND m.user_id=d.user_id
  WHERE m.rowid=?1 AND m.user_id=?2 COLLATE BINARY AND m.deleted_at IS NULL
@@ -74,6 +74,7 @@ fn body_hash(body: Option<&str>) -> String {
 }
 
 struct CurrentRow {
+    document_id: i64,
     message_rowid: i64,
     document_message_rowid: i64,
     message_owner: String,
@@ -98,6 +99,7 @@ impl CurrentRow {
         let current_body_hash = body_hash(body.as_deref());
         drop(body);
         Ok(Self {
+            document_id: row.get(16)?,
             message_rowid: row.get(0)?,
             document_message_rowid: row.get(1)?,
             message_owner: row.get(2)?,
@@ -172,20 +174,28 @@ pub(super) fn observe_current_row(
     scope: &CandidateQueryScope<'_>,
     candidate: &UntrustedQdrantCandidate,
 ) -> Result<CandidateRowObservation, RowObservationError> {
+    inspect_current_row(snapshot, scope, candidate).map(|(observation, _)| observation)
+}
+
+fn inspect_current_row(
+    snapshot: &Connection,
+    scope: &CandidateQueryScope<'_>,
+    candidate: &UntrustedQdrantCandidate,
+) -> Result<(CandidateRowObservation, Option<CurrentRow>), RowObservationError> {
     if scope.owner.is_empty() {
         return Err(RowObservationError::InvalidScope);
     }
     let Ok(rowid) = candidate.message_rowid.parse::<i64>() else {
-        return Ok(missing());
+        return Ok((missing(), None));
     };
     if rowid.to_string() != candidate.message_rowid {
-        return Ok(missing());
+        return Ok((missing(), None));
     }
     let expected_account = scope.account_ref.filter(|value| !value.is_empty());
     let mut statement = snapshot.prepare(LIVE_SQL)?;
     let mut rows = statement.query(params![rowid, scope.owner, expected_account])?;
     let Some(row) = rows.next()? else {
-        return Ok(missing());
+        return Ok((missing(), None));
     };
     let current = CurrentRow::from_record(row)?;
     if rows.next()?.is_some() {
@@ -224,10 +234,82 @@ pub(super) fn observe_current_row(
         );
     }
     let consistency = Some(audit_candidate_consistency(scope, candidate, &metadata));
-    Ok(CandidateRowObservation {
-        legacy,
-        consistency,
-    })
+    let eligible = legacy == LegacyLiveRowDecision::LegacyChecksDidNotRefuse
+        && consistency == Some(CandidateConsistencyAudit::NoContradictionObserved);
+    Ok((
+        CandidateRowObservation {
+            legacy,
+            consistency,
+        },
+        eligible.then_some(current),
+    ))
+}
+
+/// A current locator only inside the same still-held transaction. It is
+/// not owner authority, a provider claim or a display result. The enclosing
+/// retained proof must check current capabilities before creating any hit.
+pub(super) struct CurrentSemanticLocator<'snapshot> {
+    connection: &'snapshot Connection,
+    current: CurrentRow,
+    score: f64,
+}
+
+pub(super) fn select_current_display_locator<'snapshot>(
+    snapshot: &'snapshot rusqlite::Transaction<'_>,
+    scope: &CandidateQueryScope<'_>,
+    candidate: &UntrustedQdrantCandidate,
+) -> Result<Option<CurrentSemanticLocator<'snapshot>>, RowObservationError> {
+    if snapshot.is_autocommit() || !candidate.score.is_finite() {
+        return Err(RowObservationError::InvalidScope);
+    }
+    let (_, current) = inspect_current_row(snapshot, scope, candidate)?;
+    Ok(current.map(|current| CurrentSemanticLocator {
+        connection: snapshot,
+        current,
+        score: candidate.score,
+    }))
+}
+
+impl CurrentSemanticLocator<'_> {
+    pub(super) fn final_locator(&self) -> crate::search_final_rows::SearchFinalLocator<'_> {
+        crate::search_final_rows::SearchFinalLocator {
+            document_id: self.current.document_id,
+            message_rowid: self.current.message_rowid,
+            source: self
+                .current
+                .conversation_source
+                .as_deref()
+                .unwrap_or_default(),
+            account_ref: &self.current.account_ref,
+            conversation_id: &self.current.conversation_id,
+            message_id: &self.current.message_id,
+        }
+    }
+
+    pub(super) fn score(&self) -> f64 {
+        self.score
+    }
+
+    /// The actual display row must still be exactly this matched identity
+    /// and normalized hash within the same snapshot. No body/index string
+    /// or hash can escape via a locator; no caller-supplied equality flag.
+    pub(super) fn matches_display_row(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+        row: &crate::search_final_rows::SearchFinalRow,
+    ) -> bool {
+        std::ptr::eq(self.connection, &**snapshot)
+            && !snapshot.is_autocommit()
+            && row.admitted_owner == self.current.message_owner
+            && row.document_id == self.current.document_id
+            && row.message_rowid == self.current.message_rowid
+            && self.current.conversation_source.as_deref() == Some(row.source.as_str())
+            && row.account_ref == self.current.account_ref
+            && row.conversation_id == self.current.conversation_id
+            && row.message_id == self.current.message_id
+            && row.body_present
+            && body_hash(Some(&row.body)) == self.current.current_body_hash
+    }
 }
 
 #[cfg(test)]

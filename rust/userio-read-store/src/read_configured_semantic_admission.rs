@@ -31,6 +31,58 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         Ok((configured_only(&self.observed.inner)?, &self.parameters))
     }
 
+    /// Recheck the bound current owner and exact capability mask inside the
+    /// very same caller-owned retained read snapshot used for final rows.
+    /// The normal full request/config proof still brackets this operation.
+    /// No generic owner grant, raw preference selection or nested transaction.
+    pub(super) fn rechecked_snapshot_metadata_inputs<'proof>(
+        &'proof self,
+        runtime: &PrivateCombinedReadRuntime,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<
+        (
+            &'proof ConfiguredOwnerFacts,
+            &'proof SemanticMessageParameters,
+        ),
+        NativeReadReply,
+    > {
+        let (retained, policy) = runtime.retained_pair();
+        if !std::ptr::eq(retained, self.observed.runtime)
+            || !std::ptr::eq(policy, self.observed.policy)
+            || !self.observed.inbound.proves_no_inbound_match_for(policy)
+        {
+            return Err(forbidden());
+        }
+        let store = retained.service().store();
+        if !std::ptr::eq(&store.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(forbidden());
+        }
+        let outer = configured_only(&self.observed.outer)?;
+        let inner = configured_only(&self.observed.inner)?;
+        let outer_facts = outer.current_identity(store).map_err(|_| unavailable())?;
+        let inner_facts = inner.current_identity(store).map_err(|_| unavailable())?;
+        if outer_facts != inner_facts || inner_facts.role() != "owner" {
+            return Err(unavailable());
+        }
+        let values = store
+            .configured_capabilities_in_snapshot(inner, snapshot)
+            .map_err(|_| unavailable())?;
+        let current = SearchCapabilities {
+            read: values.read(),
+            subscribe: values.subscribe(),
+            send: values.send(),
+            download: values.download(),
+        };
+        if current != self.observed.capabilities
+            || !current.read
+            || current.download
+            || !self.parameters.has_query_terms
+        {
+            return Err(unavailable());
+        }
+        Ok((inner_facts, &self.parameters))
+    }
+
     /// Backend-only opaque body shape from the actual same retained semantic
     /// proof. The internal caller derives model from the selected embedding
     /// identity; no request model, general owner or raw query can escape.
@@ -194,6 +246,84 @@ mod tests {
         db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read';
         UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='capability:download';").unwrap();
     }
+    #[test]
+    fn retained_snapshot_refuses_foreign_store_and_changed_read_or_download() {
+        use crate::read_process_startup::combined_selection::fictional_pair;
+        let fixture = Fixture::new();
+        let path = configured_fixture(&fixture, "semantic-snapshot-capability.sqlite");
+        enabled(&path);
+        let retained = || {
+            let read = select_startup(|name| match name {
+                "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+                "USERIO_RELEASE_FILE" | "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
+                _ => panic!("unexpected fictional selector"),
+            })
+            .unwrap();
+            fictional_pair(
+                read,
+                fictional_auth_startup("fictional-semantic", "").unwrap(),
+            )
+            .unwrap()
+            .open_combined_read_runtime()
+            .unwrap()
+        };
+        let runtime = retained();
+        let bound = runtime
+            .verify_private_retained_semantic_message("GET", ROUTE, &HEADERS)
+            .unwrap();
+        let (handle, _) = runtime.retained_pair();
+        let snapshot = handle
+            .service()
+            .store()
+            .connection
+            .unchecked_transaction()
+            .unwrap();
+        assert_eq!(
+            bound
+                .rechecked_snapshot_metadata_inputs(&runtime, &snapshot)
+                .unwrap()
+                .0
+                .user_id(),
+            "fictional-configured-owner"
+        );
+        let foreign = retained();
+        let (other, _) = foreign.retained_pair();
+        let wrong = other
+            .service()
+            .store()
+            .connection
+            .unchecked_transaction()
+            .unwrap();
+        assert!(bound
+            .rechecked_snapshot_metadata_inputs(&runtime, &wrong)
+            .is_err());
+        wrong.rollback().unwrap();
+        snapshot.rollback().unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
+        let snapshot = handle
+            .service()
+            .store()
+            .connection
+            .unchecked_transaction()
+            .unwrap();
+        assert!(bound
+            .rechecked_snapshot_metadata_inputs(&runtime, &snapshot)
+            .is_err());
+        snapshot.rollback().unwrap();
+        db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key IN ('capability:read','capability:download');").unwrap();
+        let snapshot = handle
+            .service()
+            .store()
+            .connection
+            .unchecked_transaction()
+            .unwrap();
+        assert!(bound
+            .rechecked_snapshot_metadata_inputs(&runtime, &snapshot)
+            .is_err());
+        snapshot.rollback().unwrap();
+    }
+
     #[test]
     fn retained_semantic_and_exact_mode_gates_are_disjoint() {
         let fixture = Fixture::new();

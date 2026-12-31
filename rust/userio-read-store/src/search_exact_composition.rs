@@ -9,7 +9,7 @@ use crate::{
         NormalizedLiveEvidence,
     },
     search_final_rows::{SearchFinalError, SearchFinalLocator, SearchFinalRow, SearchFinalScope},
-    search_routing::{SearchRoutingError, SearchRoutingLocator},
+    search_routing::{SearchRouting, SearchRoutingError, SearchRoutingLocator},
     AdmittedOwner, ReadStore,
 };
 use serde_json::Value;
@@ -224,49 +224,82 @@ impl ReadStore {
         }
         let mut result = Vec::with_capacity(eligible.len());
         for (row, metadata) in eligible.into_iter().zip(metadata) {
-            let routing = Routing {
-                author_id: &metadata.author_id,
-                author_name: &metadata.author_name,
-                author_username: &metadata.author_username,
-                author_first_name: &metadata.author_first_name,
-                author_last_name: &metadata.author_last_name,
-                reply_to_message_id: &metadata.reply_to_message_id,
-                reply_to_msg_id: &metadata.reply_to_msg_id,
-                reply_to_top_id: &metadata.reply_to_top_id,
-                thread_id: &metadata.thread_id,
-                forum_topic: metadata.forum_topic,
-                is_exact_account_mention: metadata.is_exact_account_mention,
-                is_reply_to_account: metadata.is_reply_to_account,
-            };
-            let received_at = row.received_at.ok_or(ExactSearchError::Revalidation(
-                ExactRevalidationError::InvalidLiveRow,
-            ))?;
-            let projected = prepare_and_project_search_hit(SearchHitRow {
-                source: &row.source,
-                account_ref: &row.account_ref,
-                conversation_id: &row.conversation_id,
-                message_id: &row.message_id,
-                peer_id: &row.peer_id,
-                conversation_kind: &row.conversation_kind,
-                direction: &row.direction,
-                sender: &row.sender,
-                sender_name: &row.sender_name,
-                display_name: &row.display_name,
-                received_at,
-                provider_thread_id: &row.provider_thread_id,
-                provider_reply_to: &row.provider_reply_to,
-                routing,
-                body: &row.body,
-                match_type: "exact",
-                score: 1.0,
+            let projected = project_selected_search_hit(
+                &row,
+                &metadata,
+                SelectedSearchKind::Exact,
+                1.0,
                 trusted_base_url,
-                peer_username: &row.peer_username,
-            })
-            .map_err(ExactSearchError::Projection)?;
+            )?;
             result.push(projected);
         }
         Ok(result)
     }
+}
+
+/// Shared pure ordinary hit fields, no row selection/authority or I/O.
+/// Callers still must prove the current scoped row and routing in their
+/// exact private read path. No generic raw JSON or arbitrary match kind.
+#[derive(Clone, Copy)]
+pub(crate) enum SelectedSearchKind {
+    Exact,
+    Semantic,
+}
+impl SelectedSearchKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Semantic => "semantic",
+        }
+    }
+}
+
+pub(crate) fn project_selected_search_hit(
+    row: &SearchFinalRow,
+    metadata: &SearchRouting,
+    kind: SelectedSearchKind,
+    score: f64,
+    trusted_base_url: &str,
+) -> Result<Value, ExactSearchError> {
+    let routing = Routing {
+        author_id: &metadata.author_id,
+        author_name: &metadata.author_name,
+        author_username: &metadata.author_username,
+        author_first_name: &metadata.author_first_name,
+        author_last_name: &metadata.author_last_name,
+        reply_to_message_id: &metadata.reply_to_message_id,
+        reply_to_msg_id: &metadata.reply_to_msg_id,
+        reply_to_top_id: &metadata.reply_to_top_id,
+        thread_id: &metadata.thread_id,
+        forum_topic: metadata.forum_topic,
+        is_exact_account_mention: metadata.is_exact_account_mention,
+        is_reply_to_account: metadata.is_reply_to_account,
+    };
+    let received_at = row.received_at.ok_or(ExactSearchError::Revalidation(
+        ExactRevalidationError::InvalidLiveRow,
+    ))?;
+    prepare_and_project_search_hit(SearchHitRow {
+        source: &row.source,
+        account_ref: &row.account_ref,
+        conversation_id: &row.conversation_id,
+        message_id: &row.message_id,
+        peer_id: &row.peer_id,
+        conversation_kind: &row.conversation_kind,
+        direction: &row.direction,
+        sender: &row.sender,
+        sender_name: &row.sender_name,
+        display_name: &row.display_name,
+        received_at,
+        provider_thread_id: &row.provider_thread_id,
+        provider_reply_to: &row.provider_reply_to,
+        routing,
+        body: &row.body,
+        match_type: kind.as_str(),
+        score,
+        trusted_base_url,
+        peer_username: &row.peer_username,
+    })
+    .map_err(ExactSearchError::Projection)
 }
 
 #[cfg(test)]
