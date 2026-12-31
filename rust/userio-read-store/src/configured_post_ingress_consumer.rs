@@ -76,13 +76,11 @@ fn terminal_without_send(db:&Connection,user:&str,source:&str,account:&str,event
     let mut rows=statement.query(params![user,event.conversation])?;
     while let Some(row)=rows.next()? {
         let kind:String=row.get(0)?;let pattern:String=row.get(1)?;let flags:String=row.get(2)?;
-        // Native regex/Unicode casefold parity is not available here. Never
-        // discard a rule which could match under the legacy matcher.
+        // Regex remains unavailable: never discard a rule which could
+        // match under the legacy backend. The existing pinned Unicode15
+        // full casefold now supplies exact literal keyword semantics.
         if kind!="keyword"||pattern.is_empty() {return Ok(false);}
-        if flags.contains('i') {
-            if !pattern.is_ascii()||!sample.is_ascii(){return Ok(false);}
-            if sample.to_ascii_lowercase().contains(pattern.to_ascii_lowercase().as_str()){return Ok(false);}
-        } else if sample.contains(pattern.as_str()) {return Ok(false);}
+        if userio_core::auto_reply_keyword::keyword_matches(&pattern,&sample,flags.contains('i')) {return Ok(false);}
     }
     Ok(true)
 }
@@ -150,6 +148,9 @@ mod tests {
         assert!(terminal(true,true,100.));
         db.execute("INSERT INTO auto_reply_rules VALUES('owner','r','conv','keyword','HELLO','i',1,1)",[]).unwrap();
         assert!(!terminal(true,true,100.));
+        db.execute("UPDATE auto_reply_rules SET pattern='привет' WHERE user_id='owner'",[]).unwrap();
+        let unicode=Event{message:event.message.clone(),conversation:event.conversation.clone(),created_at:event.created_at,body:"ПРИВЕТ".into(),direction:event.direction.clone(),received_at:event.received_at,bot:0,outbox:None,deleted:None,route:event.route.clone()};
+        assert!(!terminal_without_send(&db,"owner","max","max:10",&unicode,100.,true,true).unwrap());
         db.execute("UPDATE auto_reply_rules SET match_type='regex' WHERE user_id='owner'",[]).unwrap();
         assert!(!terminal(true,true,100.));
         db.execute("INSERT INTO auto_reply_deliveries VALUES('owner','max','max:10','id')",[]).unwrap();

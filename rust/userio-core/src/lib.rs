@@ -39,6 +39,7 @@ mod search_lexical_tail;
 mod search_casefold_table;
 #[allow(dead_code)]
 pub mod search_raw_normalize;
+pub mod auto_reply_keyword;
 #[allow(dead_code)]
 mod search_score;
 // Private bounded fuzzy ranking; actual complete page evidence required.

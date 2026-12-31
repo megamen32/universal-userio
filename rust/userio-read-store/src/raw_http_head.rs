@@ -166,7 +166,7 @@ fn parse_head_for(
             BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send") => return Err(UnsupportedRoute),
-            BodyPolicy::AutoReplyRules if method!="POST" || target!="/v1/auto-replies" => return Err(UnsupportedRoute),
+            BodyPolicy::AutoReplyRules if method!="POST" || !matches!(target,"/v1/auto-replies"|"/v1/auto-replies/preview") => return Err(UnsupportedRoute),
             BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
             _=>{},
         }
@@ -554,7 +554,9 @@ pub(super) fn receive_dispatch_raw(
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::PreferencesWrite(PendingPrimaryMcp{stream,deadline,pending}))
     } else if head.starts_with(b"POST /v1/auto-replies HTTP/1.1\r\n") ||
-        head.starts_with(b"POST /v1/auto-replies HTTP/1.0\r\n") {
+        head.starts_with(b"POST /v1/auto-replies HTTP/1.0\r\n") ||
+        head.starts_with(b"POST /v1/auto-replies/preview HTTP/1.1\r\n") ||
+        head.starts_with(b"POST /v1/auto-replies/preview HTTP/1.0\r\n") {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AutoReplyRules)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::AutoReplyRules(PendingPrimaryMcp{stream,deadline,pending}))

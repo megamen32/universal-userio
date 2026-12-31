@@ -50,17 +50,21 @@ fn fields(value:&Value)->Result<Fields,MutationError>{
     if kind=="regex"{return Err(Invalid("safe_regex_backend_unavailable"));}
     Ok(Fields{kind:kind.into(),pattern:pattern.into(),flags:flags.into(),reply:reply.into(),enabled,opt_in})
 }
-fn conversation(db:&Connection,user:&str,cid:&str,enabled:bool,opt_in:bool)->Result<(),MutationError>{
+fn owned_conversation(db:&Connection,user:&str,cid:&str,opt_in:bool)->Result<String,MutationError>{
     use MutationError::{Invalid,Missing};
     if !(1..=128).contains(&cid.chars().count()){return Err(Invalid("invalid_conversation_id"));}
     let row:Option<(String,String)>=db.query_row("SELECT COALESCE(source,''),COALESCE(account_ref,'') FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY",params![user,cid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let Some((source,account))=row else{return Err(Missing("conversation_not_found"))};
     if source=="diagnostic"{return Err(Invalid("auto_replies_not_supported_for_source"));}
-    if source.starts_with("chatgpt")&&enabled&&!opt_in{return Err(Invalid("chatgpt_requires_explicit_opt_in"));}
+    if source.starts_with("chatgpt")&&!opt_in{return Err(Invalid("chatgpt_requires_explicit_opt_in"));}
     if account.is_empty(){return Err(Invalid("conversation_requires_owned_account"));}
     let supported:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY AND enabled!=0 AND can_reply!=0)",params![user,account],|r|r.get(0))?;
     if !supported{return Err(Invalid("account_not_owned_or_reply_disabled"));}
-    if source.starts_with("chatgpt")&&enabled{return Err(Invalid("chatgpt_verified_ingress_unavailable"));}
+    Ok(source)
+}
+fn conversation(db:&Connection,user:&str,cid:&str,enabled:bool,opt_in:bool)->Result<(),MutationError>{
+    let source=owned_conversation(db,user,cid,opt_in||!enabled)?;
+    if source.starts_with("chatgpt")&&enabled{return Err(MutationError::Invalid("chatgpt_verified_ingress_unavailable"));}
     Ok(())
 }
 fn generated_id()->Result<String,MutationError>{
@@ -152,6 +156,42 @@ impl StagedAutoReplyMutation{
     }
 }
 
+
+/// Actual existing personal preview is strictly read-only; a match is not a
+/// send proposal, claim or proof of a currently bound background sender.
+pub(crate) fn preview_auto_reply_rules(snapshot:&Transaction<'_>,owner:&AdmittedOwner<'_>,payload:&Value)->Result<Value,MutationError>{
+    use MutationError::{Invalid,Readback};
+    if snapshot.is_autocommit(){return Err(Readback);}
+    let sample=payload["sample_text"].as_str().filter(|s|s.chars().count()<=4096).ok_or(Invalid("sample_text_must_be_string_max_4096"))?;
+    let cid=payload["conversation_id"].as_str().unwrap_or("");
+    let user=owner.user_id();
+    let source=owned_conversation(snapshot,user,cid,true)?;
+    let mut matched:Option<(Option<String>,String)>=None;
+    if let Some(proposed)=payload.get("rule"){
+        if !proposed.is_object(){return Err(Invalid("invalid_rule"));}
+        let fields=fields(proposed)?;
+        owned_conversation(snapshot,user,cid,fields.opt_in)?;
+        if fields.enabled&&userio_core::auto_reply_keyword::keyword_matches(&fields.pattern,sample,fields.flags.contains('i')){
+            matched=Some((None,fields.reply));
+        }
+    }else{
+        for rule in rows(snapshot,user)?.into_iter().filter(|r|r.enabled!=0&&r.conversation==cid){
+            if source.starts_with("chatgpt")&&rule.opt_in==0{continue;}
+            if rule.kind=="regex"{return Err(Invalid("safe_regex_backend_unavailable"));}
+            if rule.kind!="keyword"{return Err(Invalid("match_type_must_be_keyword_or_regex"));}
+            if userio_core::auto_reply_keyword::keyword_matches(&rule.pattern,sample,rule.flags.contains('i')){
+                matched=Some((Some(rule.id),rule.reply));break;
+            }
+        }
+    }
+    // The preview value must not advertise live availability when the
+    // actual native background sender is still unbound (including MAX).
+    Ok(match matched{
+        Some((id,reply))=>json!({"matched":true,"rule_id":id,"reply_text":reply,"live_send_available":false}),
+        None=>json!({"matched":false,"rule_id":null,"reply_text":null,"live_send_available":false}),
+    })
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -172,6 +212,16 @@ mod tests{
         tx.commit().unwrap();
         let reader=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let owner=AdmittedOwner::from_admission("owner").unwrap();
+        {
+            let snapshot=reader.unchecked_transaction().unwrap();
+            let preview=preview_auto_reply_rules(&snapshot,&owner,&json!({"conversation_id":"c","sample_text":"привет","rule":{"match_type":"keyword","pattern":"ПРИВЕТ","flags":"i","reply_text":" preview ","enabled":true}})).unwrap();
+            assert_eq!(preview,json!({"matched":true,"rule_id":null,"reply_text":"preview","live_send_available":false}));
+            let chatgpt=preview_auto_reply_rules(&snapshot,&owner,&json!({"conversation_id":"chatgpt","sample_text":"STRASSE","rule":{"match_type":"keyword","pattern":"Straße","flags":"i","reply_text":"preview","enabled":true,"chatgpt_opt_in":true}})).unwrap();
+            assert_eq!(chatgpt["matched"],true);assert_eq!(chatgpt["live_send_available"],false);
+            assert!(matches!(preview_auto_reply_rules(&snapshot,&owner,&json!({"conversation_id":"c","sample_text":"hello","rule":{"match_type":"regex","pattern":"hello","reply_text":"preview","enabled":true}})),Err(MutationError::Invalid("safe_regex_backend_unavailable"))));
+            assert_eq!(snapshot.query_row("SELECT COUNT(*) FROM auto_reply_rules WHERE user_id='owner'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+            snapshot.commit().unwrap();
+        }
         fn apply(writer:&mut Connection,reader:&Connection,owner:&AdmittedOwner<'_>,value:Value,now:f64)->Result<Value,MutationError>{
             let tx=writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let staged=stage_auto_reply_mutation(&tx,reader,owner,&value,now)?;
@@ -184,6 +234,12 @@ mod tests{
         assert_eq!(first["rule"]["reply_text"],"reply");
         let second=apply(&mut writer,&reader,&owner,create("c","keyword"),11.).unwrap();
         let second_id=second["rule"]["id"].as_str().unwrap();
+        {
+            let snapshot=reader.unchecked_transaction().unwrap();
+            let preview=preview_auto_reply_rules(&snapshot,&owner,&json!({"conversation_id":"c","sample_text":"HELLO"})).unwrap();
+            assert_eq!(preview["rule_id"],id);assert_eq!(preview["reply_text"],"reply");
+            snapshot.commit().unwrap();
+        }
         let changed=apply(&mut writer,&reader,&owner,json!({"action":"update","id":id,"conversation_id":"c","match_type":"keyword","pattern":"new","reply_text":"later","enabled":false}),12.).unwrap();
         assert_eq!(changed["rule"]["enabled"],false);
         apply(&mut writer,&reader,&owner,json!({"action":"toggle","id":id,"enabled":true}),13.).unwrap();

@@ -382,7 +382,7 @@ fn actual_passive_post_retain_body_and_refuse_aliases_or_duplicate_headers() {
 }
 
 #[test]
-fn actual_auto_reply_rules_post_retains_body_no_preview_or_alias_dispatch() {
+fn actual_auto_reply_rules_post_and_preview_retain_body_no_alias_dispatch() {
     use std::{io::Write,net::{TcpListener,TcpStream}};
     let listener=TcpListener::bind("127.0.0.1:0").unwrap();
     let address=listener.local_addr().unwrap();
@@ -393,7 +393,9 @@ fn actual_auto_reply_rules_post_retains_body_no_preview_or_alias_dispatch() {
     let RawDispatch::AutoReplyRules(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact settings POST")};
     client.write_all(body).unwrap();
     assert_eq!(pending.read_body().unwrap().body(),body);
-    for path in ["/v1/auto-replies/preview","/v1/auto-replies?x=1","/v1/auto-replies/"]{
+    let bytes=format!("POST /v1/auto-replies/preview HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+    assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AutoReplyRules).is_ok());
+    for path in ["/v1/auto-replies?x=1","/v1/auto-replies/"]{
         let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AutoReplyRules).is_err());
     }
