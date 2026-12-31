@@ -156,9 +156,11 @@ def dispatch(store, service, principal, name, args):
                 hidden_chats=tuple(scoped_ignored_chats(store, principal, args)))
             dispatcher = UserIOToolDispatcher(store, service)
             for message in messages:
-                dispatcher._attach_task_reply_association(
-                    message, conversation_id=message["conversation_id"], user_id=principal.user_id,
-                )
+                cid = str(message.get("conversation_id") or "")
+                if cid:
+                    dispatcher._attach_task_reply_association(
+                        message, conversation_id=cid, user_id=principal.user_id,
+                    )
             return {"ok": True, "messages": messages}
         if name == "userio.channels.read":
             conversation, _ = _scoped_conversation(

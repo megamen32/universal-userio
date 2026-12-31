@@ -283,8 +283,11 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
                 })
         if query:
             scoped.sort(key=lambda row:float(row.get('score') or row.get('received_at') or 0),reverse=True)
-            return {'ok':True,'scope':arguments.get('scope') or 'conversation',
-                    'results':scoped[:limit],'limit':limit}
+            from .search_surface import with_chat_results
+            return with_chat_results({
+                'ok': True, 'scope': arguments.get('scope') or 'conversation',
+                'results': scoped[:limit], 'limit': limit,
+            })
         scoped.sort(key=lambda row:row.pop('_sort_at',0),reverse=True)
         return {'ok':True,'chats':scoped[:limit]}
 
@@ -352,14 +355,14 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'),
                 before_id=before_id, history_limit=arguments.get('history_limit', 50))
         else:
-            if principal.hidden_chats and (before_id is not None or history_limit is not None):
-                if channel != 'max' or before_id is not None:
-                    raise ValueError('history pagination requires channel=telegram')
+            if principal.hidden_chats and (before_id is not None or channel != 'max' and history_limit is not None):
+                raise ValueError('history pagination requires channel=telegram')
+            if channel == 'max' and history_limit is not None:
                 if type(history_limit) is not int or not 1 <= history_limit <= 100:
                     raise ValueError('history_limit must be between 1 and 100')
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'))
-        if (principal.hidden_chats and channel in {'telegram', 'max'}
-                and before_id is None and history_limit is not None and 'chat' in result):
+        trim = channel == 'max' or (principal.hidden_chats and channel == 'telegram' and before_id is None)
+        if trim and history_limit is not None and 'chat' in result:
             result['chat']['messages'] = result['chat'].get('messages', [])[-history_limit:]
         record = result.get('chat') or result.get('message') or {}
         if str(record.get('conversation_id') or record.get('id') or '') in ignored:
