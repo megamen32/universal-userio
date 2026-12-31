@@ -572,3 +572,14 @@ def test_selected_max_factory_is_packaged_with_exact_dependency_closure():
     assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-max-adapter/src") == 2
     assert "--features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config" in docker
     assert "native-core-source/rust/userio-max-adapter /opt/userio-telegram-grammers -type f" in docker
+
+
+def test_selected_dot_streaming_pcm_caller_is_a_revision_hash_input():
+    path = "src/universal_userio/voice/agentcall_dot.py"
+    marker = "rust/userio-core/src/voice_resample.rs"
+    assert path in container_release.BACKEND_SOURCE_HASH_PATHS
+    assert container_release.BACKEND_EXISTING_HASH_GATES[path] == marker
+    with patch.object(container_release, "output", return_value="\n".join([CORE_MARKER])):
+        assert path not in container_release.backend_recovery_hash_paths("old", {})
+    with patch.object(container_release, "output", return_value="\n".join([CORE_MARKER, marker])):
+        assert path in container_release.backend_recovery_hash_paths("new", {})
