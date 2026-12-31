@@ -79,7 +79,13 @@ fn recheck(
     }
     Ok(())
 }
-fn bounded_bytes(dir: &File, name: &str, max: u64) -> Result<Vec<u8>, ArchiveReadError> {
+type ObservedFile = (String, File, Metadata);
+fn bounded_bytes(
+    dir: &File,
+    name: &str,
+    max: u64,
+    observed: &mut Vec<ObservedFile>,
+) -> Result<Vec<u8>, ArchiveReadError> {
     let mut file = open_relative(dir, name, false)?;
     let before = file.metadata().map_err(|_| ArchiveReadError)?;
     if before.len() > max {
@@ -94,9 +100,14 @@ fn bounded_bytes(dir: &File, name: &str, max: u64) -> Result<Vec<u8>, ArchiveRea
         return Err(ArchiveReadError);
     }
     recheck(dir, name, &file, &before, false)?;
+    observed.push((name.to_owned(), file, before));
     Ok(bytes)
 }
-fn optional_json(dir: &File, name: &str) -> Result<Option<Value>, ArchiveReadError> {
+fn optional_json(
+    dir: &File,
+    name: &str,
+    observed: &mut Vec<ObservedFile>,
+) -> Result<Option<Value>, ArchiveReadError> {
     // Distinguish true absence from denied/malformed files; no symlink
     // resolution or silent downgrade after a named object is observed.
     let path = CString::new(name).map_err(|_| ArchiveReadError)?;
@@ -115,12 +126,17 @@ fn optional_json(dir: &File, name: &str) -> Result<Option<Value>, ArchiveReadErr
         }
         return Err(ArchiveReadError);
     }
-    let bytes = bounded_bytes(dir, name, 131072)?;
+    let bytes = bounded_bytes(dir, name, 131072, observed)?;
     Ok(Some(
         serde_json::from_slice(&bytes).map_err(|_| ArchiveReadError)?,
     ))
 }
-fn track_frames(dir: &File, name: &str, rate: u32) -> Result<u64, ArchiveReadError> {
+fn track_frames(
+    dir: &File,
+    name: &str,
+    rate: u32,
+    observed: &mut Vec<ObservedFile>,
+) -> Result<u64, ArchiveReadError> {
     let mut file = open_relative(dir, name, false)?;
     let before = file.metadata().map_err(|_| ArchiveReadError)?;
     if !(44..=44 + u64::from(rate) * 2 * 7200).contains(&before.len()) {
@@ -141,6 +157,7 @@ fn track_frames(dir: &File, name: &str, rate: u32) -> Result<u64, ArchiveReadErr
         return Err(ArchiveReadError);
     }
     recheck(dir, name, &file, &before, false)?;
+    observed.push((name.to_owned(), file, before));
     Ok(frames)
 }
 fn legacy_root() -> Result<File, ArchiveReadError> {
@@ -161,10 +178,18 @@ pub(crate) fn read_v1_recording(
     conversation: &str,
     message: &Value,
 ) -> Result<Value, ArchiveReadError> {
-    let host =
-        std::env::var("USERIO_ARCHIVE_RECORDING_HOST").unwrap_or_else(|_| "server-44".to_owned());
+    let host = match std::env::var_os("USERIO_ARCHIVE_RECORDING_HOST") {
+        Some(value) => value.into_string().map_err(|_| ArchiveReadError)?,
+        None => "server-44".to_owned(),
+    };
     let root = legacy_root()?;
-    read_v1_from_root(tx, owner, conversation, message, &root, &host)
+    let before = root.metadata().map_err(|_| ArchiveReadError)?;
+    let result = read_v1_from_root(tx, owner, conversation, message, &root, &host)?;
+    let current = legacy_root()?.metadata().map_err(|_| ArchiveReadError)?;
+    if !identity(&before, &current) {
+        return Err(ArchiveReadError);
+    }
+    Ok(result)
 }
 fn read_v1_from_root(
     tx: &Transaction<'_>,
@@ -219,9 +244,14 @@ fn read_v1_from_root(
     };
     let folder = open_relative(root, call, true)?;
     let before = folder.metadata().map_err(|_| ArchiveReadError)?;
-    let receipt =
-        decode_phone_archive_receipt(&bounded_bytes(&folder, "reserve-source.json", 8192)?)
-            .map_err(|_| ArchiveReadError)?;
+    let mut observed = Vec::new();
+    let receipt = decode_phone_archive_receipt(&bounded_bytes(
+        &folder,
+        "reserve-source.json",
+        8192,
+        &mut observed,
+    )?)
+    .map_err(|_| ArchiveReadError)?;
     correlate_phone_archive_receipt(
         owner,
         scope,
@@ -236,15 +266,15 @@ fn read_v1_from_root(
         owner,
         scope,
         call,
-        &bounded_bytes(&folder, "manifest.json", 65536)?,
+        &bounded_bytes(&folder, "manifest.json", 65536, &mut observed)?,
     )
     .map_err(|_| ArchiveReadError)?;
     let mut transcript =
-        optional_json(&folder, "live-transcript.json")?.unwrap_or_else(|| json!({}));
+        optional_json(&folder, "live-transcript.json", &mut observed)?.unwrap_or_else(|| json!({}));
     if !transcript.is_object() {
         transcript = json!({});
     }
-    if let Some(final_doc) = optional_json(&folder, "transcript.json")? {
+    if let Some(final_doc) = optional_json(&folder, "transcript.json", &mut observed)? {
         if final_doc["callId"].as_str() == Some(call) && final_doc["tracks"].is_object() {
             for name in ["caller", "assistant"] {
                 let text = final_doc["tracks"][name]["segments"]
@@ -263,8 +293,16 @@ fn read_v1_from_root(
             }
         }
     }
-    let caller = track_frames(&folder, "caller.wav", manifest.sample_rate)?;
-    let assistant = track_frames(&folder, "assistant.wav", manifest.sample_rate)?;
+    let caller = track_frames(&folder, "caller.wav", manifest.sample_rate, &mut observed)?;
+    let assistant = track_frames(
+        &folder,
+        "assistant.wav",
+        manifest.sample_rate,
+        &mut observed,
+    )?;
+    for (name, file, metadata) in &observed {
+        recheck(&folder, name, file, metadata, false)?;
+    }
     recheck(root, call, &folder, &before, true)?;
     let facts = VerifiedAudioMetadata {
         scope,
