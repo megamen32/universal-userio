@@ -895,6 +895,13 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/native_raw_ai_settings_public.rs',
     'rust/userio-read-store/src/primary_direct_http_local_create.rs',
     'rust/userio-read-store/src/search_direct_message_fuzzy.rs',
+    'rust/userio-read-store/src/native_raw_secretary_triage.rs',
+    'rust/userio-read-store/src/search_conversation_exact.sql',
+    'rust/userio-read-store/src/search_conversation_exact_attachment_arm.sql',
+    'rust/userio-read-store/src/search_exact_conversation_lookup.rs',
+    'rust/userio-read-store/src/search_literal_id_lookup.rs',
+    'rust/userio-read-store/src/secretary_cached_triage.rs',
+    'rust/userio-read-store/src/secretary_cached_triage_tests.rs',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
