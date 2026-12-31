@@ -270,3 +270,6 @@ mod tests {
         }
     }
 }
+
+#[path = "configured_sms_history_read.rs"]
+mod history_read;

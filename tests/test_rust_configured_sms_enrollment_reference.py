@@ -40,3 +40,23 @@ def test_same_store_private_primary_process_gateway_config_source_only():
     assert bound.index("check_current_default") < bound.index("SmsInboundHttpClient::from_existing_config")
     assert bound.index("self.check_read_capability()") < bound.index("SmsInboundHttpClient::from_existing_config")
     assert "read_native_history(" not in source and "set_cursor(" not in source
+
+
+def test_exact_fixed_legacy_sms_cursor_and_private_read_source():
+    source=(ROOT/"rust/userio-read-store/src/configured_sms_history_read.rs").read_text()
+    legacy=(ROOT/"src/universal_userio/sms_ingress.py").read_text()
+    assert "cursor_key='sms-native-history:'+str(native['id'])" in legacy
+    sql=re.search(r'const FIXED_CURSOR_QUERY: &str = "(.*?)";',source,re.S)[1]
+    con=sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT)")
+    con.executemany("INSERT INTO user_preferences VALUES (?,?,?)",[
+        ("other","source_cursor:sms-native-history:sms","foreign"),
+        ("owner","source_cursor:sms-native-history:other","wrong"),
+        ("owner","source_cursor:sms-native-history:sms","fictional-current")])
+    assert con.execute(sql,("owner",)).fetchall()==[("owner","source_cursor:sms-native-history:sms","fictional-current")]
+    assert con.execute(sql,("missing",)).fetchall()==[]
+    method=source.split("fn read_current_history(",1)[1].split("#[cfg(test)]",1)[0]
+    assert method.count("recheck_history_proof()") == 3
+    assert method.count("observe_cursor(&self.proof)") == 3
+    assert "read_native_history(&observed.cursor, timezone)" in method
+    assert "set_cursor(" not in source and "send_message(" not in source
