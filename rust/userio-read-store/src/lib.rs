@@ -27,6 +27,9 @@ mod secretary_schema_migration;
 // Private rollback-only ordinary startup prefix observation.
 #[allow(dead_code)]
 mod ordinary_schema_prefix;
+// Private rollback-only exact relative base subset; no complete startup.
+#[allow(dead_code)]
+mod ordinary_base_order_observation;
 // Unactivated fixed typed WAL checkpoint policy; no checkpoint execution.
 #[allow(dead_code)]
 mod wal_checkpoint_policy;
