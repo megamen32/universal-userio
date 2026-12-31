@@ -767,6 +767,8 @@ BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/src/sms_text_send.rs',
     'rust/userio-provider-http/src/telegram_source_reply.rs',
     'rust/userio-provider-http/src/telegram_source_reply_tests.rs',
+    'rust/userio-provider-http/src/telegram_reconcile.rs',
+    'rust/userio-provider-http/src/telegram_reconcile_tests.rs',
     'rust/userio-provider-http/src/vk_history.rs',
     'rust/userio-provider-http/src/vk_history_tests.rs',
     'rust/userio-provider-http/src/whatsapp_text_send.rs',
