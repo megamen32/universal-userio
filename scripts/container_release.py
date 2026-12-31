@@ -267,6 +267,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/read_combined_configured_dispatch.rs',
     'rust/userio-read-store/src/read_combined_configured_dispatch_tests.rs',
     'rust/userio-read-store/src/raw_http_head.rs',
+    'rust/userio-read-store/src/raw_http_head_wire.rs',
     'rust/userio-read-store/src/raw_http_head_tests.rs',
     'rust/userio-read-store/src/native_raw_configured_transport.rs',
     'rust/userio-read-store/src/native_raw_configured_transport_tests.rs',

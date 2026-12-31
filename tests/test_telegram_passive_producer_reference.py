@@ -26,7 +26,8 @@ def test_actual_native_producer_document_voice_video_metadata(tmp_path):
         producer=(ROOT/"connectors/telegram-grammers/src/incoming.rs").read_text()
         assert 'if value.voice {"voice"} else if value.video {"video"} else {"document"}' in producer
         raw=(ROOT/"rust/userio-read-store/src/raw_http_head.rs").read_text()
-        assert "host != Some(expected_host)" in raw and "Ok(local.to_string())" in raw
+        wire=(ROOT/"rust/userio-read-store/src/raw_http_head_wire.rs").read_text()
+        assert "host != Some(expected_host)" in wire and "Ok(local.to_string())" in raw
         assert "Host: {target}" in producer and "Host: localhost" not in producer
         receiver=(ROOT/"rust/userio-core/src/telegram_passive_projection.rs").read_text()
         assert all('"'+kind+'"' in receiver for kind in ("document","voice","video","telegram_media"))
