@@ -109,6 +109,50 @@ def test_verified_receipt_recovers_after_history_projection_failure(scenario,mon
     assert worker().poll_once()==0 and len(rows())==1 and len(calls)==1
 
 
+def test_verified_receipt_recovers_in_quiet_sync_without_reanswer(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    w=worker()
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic transient history store failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert w.poll_once()==1 and len(calls)==1 and rows()==[]
+    receipt=mod.load_receipt(root,call_.receipt_id(account))
+    assert receipt["answered"] is True and not receipt.get("history_event_written")
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    w.reader_factory=lambda *_:QuietReader()
+    monkeypatch.setattr(service,"receive",original)
+    assert w.poll_once()==0
+    assert len(calls)==1 and len(rows())==1
+    assert mod.load_receipt(root,call_.receipt_id(account))["history_event_written"] is True
+    assert w.poll_once()==0 and len(calls)==1 and len(rows())==1
+
+
+def test_quiet_history_retry_checks_current_account_admission(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    w=worker()
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic transient history store failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert w.poll_once()==1 and len(calls)==1 and rows()==[]
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    w.reader_factory=lambda *_:QuietReader()
+    monkeypatch.setattr(service,"receive",original)
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=0 WHERE id=?",(account,))
+    assert w.poll_once()==0 and len(calls)==1 and rows()==[]
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=1 WHERE id=?",(account,))
+    assert w.poll_once()==0 and len(calls)==1 and len(rows())==1
+
+
 def test_unverified_receipt_never_projects_or_reanswers(scenario):
     mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
     valid[0]=False
