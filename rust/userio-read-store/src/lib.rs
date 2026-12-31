@@ -389,6 +389,9 @@ mod draft_delete_store;
 // Existing local status-only rejection, no route activation.
 #[allow(dead_code)]
 mod draft_rejection_store;
+// Private pre-provider MAX nonce pin, awaiting operation-admitted writer.
+#[allow(dead_code)]
+mod draft_max_nonce_pin;
 // Existing first-write draft context snapshot persistence.
 #[allow(dead_code)]
 mod draft_context_bind;
