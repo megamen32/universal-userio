@@ -331,3 +331,9 @@ mod http_constructor;
 #[cfg(test)]
 #[path = "configured_telegram_registry_token_tests.rs"]
 mod tests;
+
+#[path = "configured_telegram_inbound_source.rs"]
+mod inbound_source;
+pub(crate) use inbound_source::{
+    AuthenticatedPassiveTelegram, ConfiguredPassiveInboundRegistry, Error as PassiveInboundError,
+};

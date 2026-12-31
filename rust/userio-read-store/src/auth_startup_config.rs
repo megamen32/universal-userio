@@ -31,6 +31,7 @@ pub(crate) struct SelectedAuthStartup {
     proxy: String,
     visitors: AutoAccountHosts,
     inbound: InboundStartupSelection,
+    inbound_config_digest: [u8; 32],
     #[cfg(feature = "whatsapp-native-draft-send")]
     whatsapp: Option<WhatsappStartup>,
     #[cfg(feature = "sms-native-draft-send")]
@@ -295,6 +296,13 @@ impl SelectedAuthStartup {
         &self.visitors
     }
 
+    /// Exact startup-selected inbound config identity. No raw config or
+    /// token getter and no authority/absence claim for nonempty entries.
+    pub(crate) fn matches_selected_inbound_config(&self, raw: Option<&str>) -> bool {
+        self.inbound_config_digest
+            == crate::private_token_digest::credential_digest(raw.unwrap_or("[]"))
+    }
+
     pub(crate) fn empty_inbound_registration_witness(
         &self,
     ) -> Option<EmptyInboundRegistrationWitness<'_>> {
@@ -384,12 +392,16 @@ fn select_auth_startup(
     let proxy = text(select(PROXY)?)?.unwrap_or_default();
     let visitor_config = text(select(VISITORS)?)?.unwrap_or_default();
     let visitors = AutoAccountHosts::from_explicit_config(&visitor_config);
-    let inbound = select_inbound(text(select(INBOUND)?)?)?;
+    let inbound_raw = text(select(INBOUND)?)?;
+    let inbound_config_digest =
+        crate::private_token_digest::credential_digest(inbound_raw.as_deref().unwrap_or("[]"));
+    let inbound = select_inbound(inbound_raw)?;
     Ok(SelectedAuthStartup {
         service,
         proxy,
         visitors,
         inbound,
+        inbound_config_digest,
         #[cfg(feature = "whatsapp-native-draft-send")]
         whatsapp: None,
         #[cfg(feature = "sms-native-draft-send")]
@@ -589,6 +601,16 @@ mod tests {
             let separately_selected = with_selected_inbound(raw).unwrap();
             assert!(!witness.proves_no_inbound_match_for(&separately_selected));
         }
+    }
+
+    #[test]
+    fn exact_selected_nonempty_inbound_identity_is_not_an_empty_witness() {
+        let raw = r#"[{"user_id":"fictional-owner","account_ref":"telegram:fixture","token_file":"/fixture/inbound"}]"#;
+        let config = with_selected_inbound(Some(raw)).unwrap();
+        assert!(config.matches_selected_inbound_config(Some(raw)));
+        assert!(!config.matches_selected_inbound_config(Some("[]")));
+        assert!(!config.matches_selected_inbound_config(None));
+        assert!(config.empty_inbound_registration_witness().is_none());
     }
 
     #[test]

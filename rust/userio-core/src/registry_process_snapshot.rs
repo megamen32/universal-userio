@@ -237,6 +237,40 @@ impl SelectedRegistryProcessConfig {
         Ok(reference)
     }
 
+    /// Private token-file collision boundary for the exact actual process
+    /// registry. This does not select a connector or expose bearer values.
+    pub(super) fn registered_token_file_references(&self) -> Result<Vec<&str>, SelectionError> {
+        if !self.has_fixed_process_origin() {
+            return Err(SelectionError::MissingBinding);
+        }
+        let rows = self
+            .entries
+            .as_array()
+            .ok_or(SelectionError::InvalidShape)?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get("token_file").and_then(Value::as_str))
+            .collect())
+    }
+
+    /// The fixed startup registry is immutable. Rotating actual token files
+    /// is permitted; replacing process registration is not a request grant.
+    pub(super) fn recheck_current_process(&self) -> Result<(), SelectionError> {
+        if !self.has_fixed_process_origin() {
+            return Err(SelectionError::MissingBinding);
+        }
+        let local: Vec<&str> = self
+            .declared_local_adapters
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let current = select_current_process_registry_config(&local)?;
+        if current.entries != self.entries {
+            return Err(SelectionError::ScopeMismatch);
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn fixture_entries(&self) -> &Value {
         &self.entries
