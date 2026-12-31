@@ -665,3 +665,38 @@ def test_selected_yandex_factory_is_packaged_with_exact_dependency_closure():
     assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-yandex-adapter/src") == 2
     assert "--features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config" in docker
     assert "native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f" in docker
+
+
+def test_native_frontend_embedded_pages_close_container_context_and_rebuild_inputs():
+    import posixpath
+    import re
+    import shlex
+
+    route = "rust/userio-read-store/src/native_frontend_routes.rs"
+    includes = re.findall(r'include_bytes!\("([^"]+)"\)', (ROOT/route).read_text())
+    docker = (ROOT/"Dockerfile").read_text()
+    stage = docker.split("AS native-server-build", 1)[1].split("RUN cargo build", 1)[0]
+    # Docker's crate is a sibling of /build; resolve each include from the
+    # actual copied source directory, not from host repository layout.
+    copies = {}
+    for line in stage.splitlines():
+        if line.startswith("COPY src/universal_userio/static/"):
+            *sources, destination = shlex.split(line)[1:]
+            assert destination.endswith("/")
+            for source in sources:
+                copies[posixpath.join(destination, posixpath.basename(source))] = source
+    required = {posixpath.normpath(posixpath.join("/userio-read-store/src", path))
+                for path in includes}
+    assert required == {"/src/universal_userio/static/"+name for name in (
+        "index.html", "landing.html", "connect-accounts.html", "docs.html",
+        "connect-mcp.html", "connect-phone.html",
+    )}
+    assert required <= copies.keys(), f"missing native build inputs: {sorted(required-copies.keys())}"
+    for path in required:
+        source = copies[path]
+        assert source == path.lstrip("/") and (ROOT/source).is_file()
+        assert source in container_release.BACKEND_SOURCE_HASH_PATHS
+        assert "native-server" in select_image_targets.select([source])
+    for name in ("connect-accounts.html", "docs.html", "connect-mcp.html", "connect-phone.html"):
+        source = "src/universal_userio/static/"+name
+        assert container_release.BACKEND_EXISTING_HASH_GATES[source] == route
