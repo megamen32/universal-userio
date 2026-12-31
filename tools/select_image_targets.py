@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "abd04bdfffebdf33bc49dabdf71ed10df883be0bf2eea4638b1cf0ddbe5905f3",
+    "Dockerfile": "412a47cbaf462ae4979bf8eb4f6491d28c4a4856b82e8768d680df7474e71094",
     ".dockerignore": "0170a5959975260087743ed67ca6d6094a0b37aee18b3735bafbbaec731bdd1a",
 }
 
@@ -29,7 +29,21 @@ def affected(path: str) -> tuple[str, ...]:
     }:
         return ALL
     if path.startswith("src/universal_userio/static/"):
-        # Static is contained in all three Python images too (COPY src).
+        # Exact staged frontend embedded sources also rebuild the native candidate.
+        if path in {
+            'src/universal_userio/static/index.html',
+            'src/universal_userio/static/landing.html',
+            'src/universal_userio/static/assets/userio-onboarding.css',
+            'src/universal_userio/static/assets/userio-onboarding-theme.js',
+            'src/universal_userio/static/assets/index-BxuAv54N.js',
+            'src/universal_userio/static/assets/index-DClPV7ZK.css',
+            'src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2',
+            'src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2',
+            'src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2',
+            'src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2',
+            'src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2',
+        }:
+            return ALL
         return LEGACY_IMAGES
     if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE

@@ -107,7 +107,7 @@ def test_explicit_native_runtime_image_has_no_python_or_implicit_listen():
     for path in SOURCES:
         assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
     assert select_image_targets.select([MARKER]) == ("backend", "voice")
-    assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice")
+    assert select_image_targets.select(["src/universal_userio/static/index.html"]) == ("backend", "voice", "frontend", "portable-voice", "native-server")
 
 
 def test_native_core_path_dependency_and_receipt_closure():
@@ -631,3 +631,9 @@ def test_native_frontend_artifact_owns_exact_current_web_asset_inputs():
         assert "native-server" in select_image_targets.select([path])
         assert path in docker
     assert "COPY --from=native-server-build --chmod=u=rwX,go=rX /src/universal_userio/static /opt/universal-userio/src/universal_userio/static" in docker
+    import re
+    # Actual source index and styles reference only the embedded current graph.
+    index=(ROOT/root/"index.html").read_text()
+    assert {f"assets/{name}" for name in re.findall(r'(?:src|href)="/assets/([^"]+)"',index)} <= set(files)
+    for css in ("assets/index-DClPV7ZK.css","assets/userio-onboarding.css"):
+        assert {f"assets/{name}" for name in re.findall(r"([A-Za-z0-9_-]+\.woff2)",(ROOT/root/css).read_text())} <= set(files)

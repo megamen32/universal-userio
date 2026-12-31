@@ -19,6 +19,9 @@ mod password_login;
 #[path="native_raw_web_session.rs"]
 mod web_session_login;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="native_raw_frontend.rs"]
+mod frontend;
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_self_principal.rs"]
 mod self_principal;
 use raw_http_head::{
@@ -35,6 +38,7 @@ pub struct NativeConfiguredMetadataTransport {
 pub enum NativeWebSessionReply {
     Redirect { location:String, cookie:Option<String> },
     Html(Vec<u8>),
+    Static { content_type: &'static str, body: Vec<u8> },
     InvalidHtml(Vec<u8>),
     Json(NativeReadReply),
 }
@@ -271,10 +275,26 @@ impl NativeConfiguredMetadataTransport {
         }
         let RawDispatch::Metadata(head)=request.request else {return unavailable();};
         match &self.runtime {
-            TransportRuntime::Read(_)=>unavailable(),
+            TransportRuntime::Read(_)=>NativeWebSessionReply::Json(if head.method()=="GET" {NativeReadReply{status:404,body:json!({"error":"route_not_available"})}} else {NativeReadReply{status:405,body:json!({"error":"method_not_allowed"})}}),
             #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
             TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut() {
                 Ok(mut stage)=>stage.with_primary(|store,_|web_session_login::serve_web_lifecycle(&head,policy,store)).unwrap_or_else(|_|unavailable()),
+                Err(_)=>unavailable(),
+            },
+        }
+    }
+
+    pub fn serve_frontend_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
+        let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"frontend service unavailable"})});
+        if !std::ptr::eq(self,request.transport) {
+            return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
+        }
+        let RawDispatch::Metadata(head)=request.request else {return unavailable();};
+        match &self.runtime {
+            TransportRuntime::Read(_)=>NativeWebSessionReply::Json(NativeReadReply{status:404,body:json!({"error":"route_not_available"})}),
+            #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+            TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut() {
+                Ok(mut stage)=>stage.with_primary(|store,_|frontend::serve_frontend(&head,policy,store)).unwrap_or_else(|_|unavailable()),
                 Err(_)=>unavailable(),
             },
         }

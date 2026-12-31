@@ -146,6 +146,7 @@ fn raw_web_session_response(reply:NativeWebSessionReply)->Vec<u8> {
             let cookie_header=cookie.map(|value|format!("Set-Cookie: {value}\r\n")).unwrap_or_default();
             format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n{cookie_header}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").into_bytes()
         }
+        NativeWebSessionReply::Static{content_type,body}=>frame_raw_response(200,"OK",content_type,body,false),
         NativeWebSessionReply::Html(body)=>frame_raw_response(200,"OK","text/html; charset=utf-8",body,false),
         NativeWebSessionReply::InvalidHtml(body)=>frame_raw_response(401,"Unauthorized","text/html; charset=utf-8",body,false),
         NativeWebSessionReply::Json(reply)=>raw_response(reply_from_read(reply),false),
@@ -167,6 +168,8 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             } else if (request.method()=="GET" && request.raw_target().split_once('?').map_or(request.raw_target(),|(path,_)|path)=="/login")
                 || (request.method()=="POST" && request.raw_target()=="/auth/logout") {
                 raw_web_session_response(runtime.serve_web_lifecycle_received(request))
+            } else if request.method()=="GET" && request.raw_target().split('?').next().is_some_and(|path|matches!(path,"/"|"/welcome"|"/app")||path.starts_with("/app/")||path.starts_with("/assets/")||path.starts_with("/app-assets/")) {
+                raw_web_session_response(runtime.serve_frontend_received(request))
             } else if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
                 raw_context_wire_response(runtime.serve_context_wire_received(request))
             } else {

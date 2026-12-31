@@ -32,7 +32,7 @@ class ImageTargetSelector(unittest.TestCase):
             ("MANIFEST.in", ("backend", "voice", "portable-voice")),
             ("scripts/check_installed_native_core.py", ("backend", "voice", "portable-voice")),
             ("src/universal_userio/store.py", ("backend", "voice", "portable-voice")),
-            ("src/universal_userio/static/index.html", ("backend", "voice", "frontend", "portable-voice")),
+            ("src/universal_userio/static/index.html", ("backend", "voice", "frontend", "portable-voice", "native-server")),
             ("rust/userio-native-server/src/main.rs", ("backend", "voice", "native-server")),
             ("deploy/containers/frontend.conf", ("frontend",)),
             ("deploy/containers/requirements-voice.txt", ("voice",)),
