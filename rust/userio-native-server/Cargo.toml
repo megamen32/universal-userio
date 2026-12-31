@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+telegram-native-registry-http = ["userio-read-store/telegram-native-registry-http"]
 semantic-qdrant-keyed-reqwest = ["userio-read-store/semantic-qdrant-keyed-reqwest"]
 matrix-native-provider-config = ["userio-read-store/matrix-native-provider-config"]
 gmail-mailbox-config = ["dep:toml", "userio-read-store/gmail-mailbox-config"]

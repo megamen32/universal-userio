@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+telegram-native-registry-http = ["dep:url"]
 semantic-qdrant-keyed-reqwest = ["semantic-provider-endpoint", "dep:reqwest", "userio-provider-http/semantic-qdrant-keyed-reqwest"]
 matrix-native-provider-config = ["dep:userio-provider-http", "dep:ureq", "dep:url"]
 gmail-mailbox-config = ["dep:toml"]
