@@ -16,7 +16,12 @@ use crate::{
     sqlite_index_overhead_migration::stage_index_overhead_cleanup,
     telegram_state_schema_migration::stage_telegram_state_schema,
     workspace_batches_base_schema::stage_workspace_batches_base,
-    workspace_events_additive_migration::stage_workspace_event_flags,
+    workspace_events_additive_migration::{
+        stage_workspace_event_flags,
+        workspace_queued_at_migration::{
+            stage_workspace_queued_at_metadata, QueuedAtMetadataStage,
+        },
+    },
 };
 use rusqlite::Transaction;
 
@@ -30,6 +35,7 @@ pub(crate) enum PostBaseStage {
     MessageOutboxReceipt,
     UnreadIndex,
     TelegramState,
+    WorkspaceQueuedAtMetadata,
     WorkspaceBatches,
     LexicalStructure,
     SemanticV1,
@@ -64,7 +70,7 @@ const MISSING: &[MissingPostBasePhase] = &[
 fn stage_fixed_subset(
     tx: &mut Transaction<'_>,
     unchanged_marker: i64,
-) -> Result<Vec<PostBaseStage>, OrdinaryBaseObservationError> {
+) -> Result<(Vec<PostBaseStage>, QueuedAtMetadataStage), OrdinaryBaseObservationError> {
     use PostBaseStage::*;
     require_isolated(tx)?;
     let before: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
@@ -78,8 +84,10 @@ fn stage_fixed_subset(
             observed.push(LexicalStructure);
         }};
         ($name:ident, $call:expr) => {{
-            $call.map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed($name))?;
+            let outcome =
+                $call.map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed($name))?;
             observed.push($name);
+            outcome
         }};
     }
     // Existing legacy constructor, store.py 293 onward. No global marker,
@@ -96,7 +104,12 @@ fn stage_fixed_subset(
     fixed!(MessageOutboxReceipt, stage_message_outbox_receipt(tx));
     fixed!(UnreadIndex, stage_message_unread_index(tx));
     fixed!(TelegramState, stage_telegram_state_schema(tx));
-    // Workspace event backfill and queued_at row migration remain absent.
+    // Workspace event row backfill and the global queue-time assignment
+    // remain absent. Hold the exact metadata-added fact in the pending tx.
+    let queued_at = fixed!(
+        WorkspaceQueuedAtMetadata,
+        stage_workspace_queued_at_metadata(tx)
+    );
     fixed!(WorkspaceBatches, stage_workspace_batches_base(tx));
     // Summary maintenance remains absent. Fresh lexical structure only,
     // no marker and no prior-registration replacement.
@@ -108,7 +121,7 @@ fn stage_fixed_subset(
     if after != unchanged_marker {
         return Err(OrdinaryBaseObservationError::MarkerChanged);
     }
-    Ok(observed)
+    Ok((observed, queued_at))
 }
 
 /// Noncommittable pending stage; no SQL executor, raw transaction, readiness
@@ -116,6 +129,7 @@ fn stage_fixed_subset(
 pub(crate) struct PendingPostBase<'a> {
     additives: PendingOrdinaryAdditives<'a>,
     observed: Vec<PostBaseStage>,
+    queued_at: QueuedAtMetadataStage,
 }
 
 #[derive(Debug)]
@@ -123,6 +137,7 @@ pub(crate) struct IncompletePostBase {
     pub(crate) additives: IncompleteOrdinaryAdditives,
     pub(crate) observed: Vec<PostBaseStage>,
     pub(crate) missing: &'static [MissingPostBasePhase],
+    pub(crate) queued_at_metadata_was_added: bool,
 }
 
 impl<'a> PendingOrdinaryAdditives<'a> {
@@ -131,9 +146,10 @@ impl<'a> PendingOrdinaryAdditives<'a> {
     ) -> Result<PendingPostBase<'a>, OrdinaryBaseObservationError> {
         let marker = self.base.unchanged_marker;
         match stage_fixed_subset(&mut self.base.transaction, marker) {
-            Ok(observed) => Ok(PendingPostBase {
+            Ok((observed, queued_at)) => Ok(PendingPostBase {
                 additives: self,
                 observed,
+                queued_at,
             }),
             Err(error) => {
                 self.base
@@ -153,12 +169,16 @@ impl PendingPostBase<'_> {
     pub(crate) fn missing(&self) -> &'static [MissingPostBasePhase] {
         MISSING
     }
+    pub(crate) fn queued_at_metadata(&self) -> &QueuedAtMetadataStage {
+        &self.queued_at
+    }
     pub(crate) fn rollback(self) -> Result<IncompletePostBase, OrdinaryBaseObservationError> {
         let additives = self.additives.rollback()?;
         Ok(IncompletePostBase {
             additives,
             observed: self.observed,
             missing: MISSING,
+            queued_at_metadata_was_added: self.queued_at.added(),
         })
     }
 }

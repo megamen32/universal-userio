@@ -68,9 +68,10 @@ fn normalized(sql: &str) -> String {
         .collect()
 }
 
-fn validate_workspace(db: &Connection) -> Result<(), BaseSchemaError> {
+pub(crate) fn validate_workspace(db: &Connection) -> Result<(), BaseSchemaError> {
     // All supported workspace table variants are exact legacy base plus
-    // either or both subsequently added columns, in either observed order.
+    // either or both flag columns, in either observed order, and the known
+    // later queued_at append only after both required flags.
     // Unknown constraints/aliases/generated columns are not accepted.
     let actual: String = db.query_row(
         "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='workspace_events' COLLATE BINARY",
@@ -90,12 +91,23 @@ fn validate_workspace(db: &Connection) -> Result<(), BaseSchemaError> {
         &format!("{eligible}{reconciled}"),
         &format!("{reconciled}{eligible}"),
     );
+    let add_queue_time = |sql: &str| {
+        sql.replacen(
+            "unique(user_id,source,message_id)",
+            "queued_atrealnotnulldefault0,unique(user_id,source,message_id)",
+            1,
+        )
+    };
+    let canonical_queued = add_queue_time(&canonical);
+    let reversed_queued = add_queue_time(&reversed);
     if ![
         canonical,
         without_eligible,
         without_reconciled,
         without_both,
         reversed,
+        canonical_queued,
+        reversed_queued,
     ]
     .contains(&actual)
     {

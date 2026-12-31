@@ -38,6 +38,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
             MessageOutboxReceipt,
             UnreadIndex,
             TelegramState,
+            WorkspaceQueuedAtMetadata,
             WorkspaceBatches,
             LexicalStructure,
             SemanticV1,
@@ -46,6 +47,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
         ]
     );
     assert_eq!(pending.missing(), MISSING);
+    assert!(pending.queued_at_metadata().added());
     let tx = &pending.additives.base.transaction;
     let catalogue = names(tx);
     for expected in [
@@ -69,6 +71,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
     assert!(!scalar_exists(tx));
     let receipt = pending.rollback().unwrap();
     assert_eq!(receipt.missing, MISSING);
+    assert!(receipt.queued_at_metadata_was_added);
     assert!(names(&db).is_empty());
     assert!(!scalar_exists(&db));
 }

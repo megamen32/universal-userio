@@ -491,3 +491,7 @@ mod tests {
         assert!(!has_column(&db, "reconciled"));
     }
 }
+
+// Separate later constructor queue-time metadata; no row backfill.
+#[path = "workspace_queued_at_migration.rs"]
+pub(crate) mod workspace_queued_at_migration;

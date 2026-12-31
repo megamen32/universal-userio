@@ -12,6 +12,7 @@ ORDER=[
  ("MessageOutboxReceipt","stage_message_outbox_receipt"),
  ("UnreadIndex","stage_message_unread_index"),
  ("TelegramState","stage_telegram_state_schema"),
+ ("WorkspaceQueuedAtMetadata","stage_workspace_queued_at_metadata"),
  ("WorkspaceBatches","stage_workspace_batches_base"),
  ("LexicalStructure","stage_search_structure_without_scalar"),
  ("SemanticV1","stage_semantic_v1_base"),
