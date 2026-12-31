@@ -23,13 +23,24 @@ fn raw_response(reply: Reply, allow_get: bool) -> Vec<u8> {
 }
 
 fn raw_runtime_response(reply: NativeReadReply) -> Vec<u8> {
+    raw_typed_metadata_success(reply, |reply| reply.runtime_release_wire_body())
+}
+
+fn raw_capability_preferences_response(reply: NativeReadReply) -> Vec<u8> {
+    raw_typed_metadata_success(reply, |reply| reply.capability_preferences_wire_body())
+}
+
+fn raw_typed_metadata_success(
+    reply: NativeReadReply,
+    encode: impl FnOnce(&NativeReadReply) -> Option<Vec<u8>>,
+) -> Vec<u8> {
     if reply.status != 200 {
         // Actual authentication/read refusal is untouched.
         return raw_response(reply_from_read(reply), false);
     }
-    match reply.runtime_release_wire_body() {
+    match encode(&reply) {
         Some(body) => raw_response_body(reply_from_read(reply), false, Some(body)),
-        // Never emit an unproven successful release envelope.
+        // Never emit an unproven successful typed metadata envelope.
         None => raw_response(
             Reply {
                 status: 503,
@@ -110,9 +121,14 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
                 && request.raw_target().split('?').next().is_some_and(|path| {
                     path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
                 });
+            let is_capability_preferences_get =
+                request.method() == "GET" && request.raw_target() == "/v1/preferences/capabilities";
             match runtime.serve_dispatch_received(request) {
                 Some(reply) if is_runtime_get => raw_runtime_response(reply),
                 Some(reply) if is_analysis_policy_get => raw_analysis_policy_response(reply),
+                Some(reply) if is_capability_preferences_get => {
+                    raw_capability_preferences_response(reply)
+                }
                 Some(reply) => raw_response(reply_from_read(reply), allow_get),
                 None => raw_response(fallback, allow_get),
             }
@@ -272,6 +288,50 @@ mod tests {
             body: serde_json::json!({"analysis_policy":{"foreign":"fictional"}}),
         };
         let response = raw_analysis_policy_response(invalid);
+        let text = std::str::from_utf8(&response).unwrap();
+        assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
+        assert!(!text.contains("foreign"));
+    }
+
+    #[test]
+    fn actual_capability_preference_wire_preserves_legacy_order_without_minting_authority() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../userio-read-store/tests/fixtures/owner_capability_preferences.json"
+        ))
+        .unwrap();
+        for case in fixture.as_array().unwrap() {
+            let caps = &case["capabilities"];
+            let expected=format!("{{\"capabilities\": {{\"read\": {}, \"subscribe\": {}, \"download\": {}, \"send\": {}}}}}",caps["read"],caps["subscribe"],caps["download"],caps["send"]);
+            let response = raw_capability_preferences_response(NativeReadReply {
+                status: 200,
+                body: serde_json::json!({"capabilities":caps}),
+            });
+            let text = std::str::from_utf8(&response).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 OK"));
+            assert!(head.contains("\r\nContent-Type: application/json; charset=utf-8"));
+            assert!(head.contains("\r\nCache-Control: no-store"));
+            assert!(head.contains("\r\nX-Content-Type-Options: nosniff"));
+            assert!(head.contains(&format!("\r\nContent-Length: {}", body.len())));
+            assert_eq!(body, expected);
+        }
+        let denied = NativeReadReply {
+            status: 503,
+            body: serde_json::json!({"error":"read service unavailable"}),
+        };
+        let generic = raw_response(
+            Reply {
+                status: 503,
+                body: denied.body.clone(),
+            },
+            false,
+        );
+        assert_eq!(raw_capability_preferences_response(denied), generic);
+        let invalid = NativeReadReply {
+            status: 200,
+            body: serde_json::json!({"capabilities":{"read":true,"subscribe":true,"download":true,"send":"foreign"}}),
+        };
+        let response = raw_capability_preferences_response(invalid);
         let text = std::str::from_utf8(&response).unwrap();
         assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
         assert!(!text.contains("foreign"));

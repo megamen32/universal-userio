@@ -75,7 +75,7 @@ fn capability_parts(body: &serde_json::Value) -> ReadResponseProjection {
     ))
 }
 
-fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProjection {
     match reply {
         OwnerGetReply::Handled { status: 200, body } => {
             if key == "capabilities" {

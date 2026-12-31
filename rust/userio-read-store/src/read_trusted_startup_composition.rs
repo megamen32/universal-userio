@@ -163,6 +163,25 @@ impl NativeReadReply {
             _ => None,
         }
     }
+
+    /// Serialize only the existing four display capability booleans. This
+    /// is an already dispatched response, never an effective capability or
+    /// a receipt that another operation could consume as authority.
+    pub fn capability_preferences_wire_body(&self) -> Option<Vec<u8>> {
+        use crate::verified_raw_read::private_read_response_parts::{
+            preference_parts, ReadResponseProjection,
+        };
+        match preference_parts(
+            "capabilities",
+            OwnerGetReply::Handled {
+                status: self.status,
+                body: self.body.clone(),
+            },
+        ) {
+            ReadResponseProjection::Response(parts) => Some(parts.body),
+            _ => None,
+        }
+    }
 }
 
 impl NativeReadRuntimeHandle {

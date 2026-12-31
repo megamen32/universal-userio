@@ -95,3 +95,15 @@ def test_private_transport_capability_renderer_is_bound_to_existing_read():
 if __name__ == "__main__":
     test_owner_capability_preferences_python_reference()
     print("Capability preference reference PASS")
+
+
+def test_actual_raw_capability_receiver_uses_exact_existing_display_encoder():
+    listener=(ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
+    serve=listener.split("fn serve_one",1)[1].split("pub(super) fn run",1)[0]
+    assert '"/v1/preferences/capabilities"' in serve
+    assert "raw_capability_preferences_response(reply)" in serve
+    assert "serve_dispatch_received(request)" in serve
+    assert "capability_preferences_wire_body()" in listener
+    assert "Cache-Control: no-store" in listener and "X-Content-Type-Options: nosniff" in listener
+    typed=(ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert 'preference_parts(' in typed and '"capabilities"' in typed
