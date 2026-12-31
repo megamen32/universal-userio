@@ -3591,8 +3591,16 @@ fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
     assert_eq!(next.body["results"][0]["match_message_id"],"message-hit");
     let filtered=search("/v1/search?q=alpha+test&match_type=exact&limit=1&conversation_ids=message-chat");
     assert_eq!(filtered.body,json!({"results":[],"scope":"conversation"}));
-    assert_eq!(search("/v1/search?q=alpha+test&match_type=fuzzy").status,503);
-    assert_eq!(search("/v1/search?q=alpha+test&match_type=all&limit=10").status,503);
+    assert_eq!(search("/v1/search?q=alpha+test&match_type=fuzzy").body,json!({"results":[],"scope":"conversation"}));
+    let fuzzy=search("/v1/search?q=alpga+test&match_type=fuzzy&limit=1");
+    assert_eq!(fuzzy.status,200);assert_eq!(fuzzy.body["results"][0]["id"],"contact-chat");
+    assert_eq!(fuzzy.body["results"][0]["match_type"],"fuzzy");
+    assert_eq!(fuzzy.body["results"][0]["match_field"],"contact");
+    assert_eq!(fuzzy.body["results"][0]["match_message_id"],"contact-latest");
+    let fuzzy_next=search("/v1/search?q=alpga+test&match_type=fuzzy&limit=1&offset=1");
+    assert_eq!(fuzzy_next.status,200);assert_eq!(fuzzy_next.body["results"][0]["id"],"message-chat");
+    let all=search("/v1/search?q=alpha+test&match_type=all&limit=10");
+    assert_eq!(all.status,200);assert_eq!(all.body["results"].as_array().unwrap().len(),2);
     assert_eq!(search("/v1/search?q=alpha+test&match_type=all&limit=1").status,200);
     assert_eq!(search("/v1/search?q=alpha+test&match_type=bad").status,400);
     assert_eq!(runtime.serve_stage_raw_request(policy,"GET","/v1/search?q=alpha&match_type=exact",&[("Authorization",AUTH),("Host","127.0.0.1:8123")]).status,403);
