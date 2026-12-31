@@ -101,12 +101,37 @@ class AndroidSmsGatewayClient:
         pending_ids = pending_ids or []
         if len(pending_ids)>100 or any(type(i) is not int or i<=0 for i in pending_ids):
             raise ValueError('Invalid pending native SMS IDs')
-        params={'after_id':after_id,'snapshot_id':snapshot_id,'limit':limit}
-        if pending_ids:
-            params['pending_ids']=','.join(map(str,pending_ids))
-        query=urllib.parse.urlencode(params)
-        # Snapshot/page/pending recheck share one bounded native request.
-        result=self._request('GET','/v1/history?'+query,timeout=65)
+        from universal_userio.rust_core_binding import (
+            configured_read_evaluator, native_sms_history_reader_for,
+        )
+        reader = None
+        if self._configured_inbound_transport:
+            if self._projection_evaluator is _CONFIGURED_INBOUND_PROJECTION:
+                self._projection_evaluator = configured_read_evaluator()
+            reader = native_sms_history_reader_for(self._projection_evaluator)
+        if reader is not None:
+            if (type(after_id) is not int or after_id < 0 or type(snapshot_id) is not int
+                    or snapshot_id < 0 or (snapshot_id and snapshot_id < after_id)
+                    or type(limit) is not int or limit != 100):
+                raise ValueError('Invalid native SMS history position')
+            try:
+                result=reader(self._url,self._token,after_id,snapshot_id,pending_ids)
+            except Exception:
+                raise RuntimeError('native SMS history unavailable') from None
+            if (not isinstance(result,dict) or not isinstance(result.get('messages'),list)
+                    or len(result['messages']) > 200
+                    or type(result.get('next_after_id')) is not int or result['next_after_id'] < after_id
+                    or type(result.get('snapshot_id')) is not int or result['snapshot_id'] < 0
+                    or type(result.get('has_more')) is not bool
+                    or (result['has_more'] and result['snapshot_id'] < result['next_after_id'])):
+                raise RuntimeError('Invalid native SMS history response')
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
+            params={'after_id':after_id,'snapshot_id':snapshot_id,'limit':limit}
+            if pending_ids:
+                params['pending_ids']=','.join(map(str,pending_ids))
+            query=urllib.parse.urlencode(params)
+            result=self._request('GET','/v1/history?'+query,timeout=65)
         pending=result.get('pending_ids',[])
         if not isinstance(pending,list) or len(pending)>100 or any(type(i) is not int or i<=0 for i in pending):
             raise RuntimeError('Invalid pending native SMS response')

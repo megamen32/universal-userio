@@ -80,38 +80,60 @@ impl HistoryCursor {
     /// Exact fixed GET path and legacy 65-second deadline, no endpoint/token
     /// or network operation. Pending list order survives URL encoding.
     pub fn request(&self) -> HistoryRequest {
-        let mut path = format!(
-            "{PATH}?after_id={}&snapshot_id={}&limit={LIMIT}",
-            self.after_id, self.snapshot_id
-        );
-        if !self.pending_ids.is_empty() {
-            path.push_str("&pending_ids=");
-            path.push_str(
-                &self
-                    .pending_ids
-                    .iter()
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join("%2C"),
-            );
-        }
-        HistoryRequest {
-            relative_path: path,
-            timeout_seconds: 65,
-        }
+        HistoryRequest::build(self.after_id, self.snapshot_id, &self.pending_ids)
     }
 }
 
 pub struct HistoryRequest {
     relative_path: String,
     timeout_seconds: u64,
+    after_id: u64,
 }
 impl HistoryRequest {
+    /// Existing host position only; no invented initialized state, owner,
+    /// cursor commit, or arbitrary route. The provider page size is fixed.
+    pub fn from_existing_position(
+        after_id: u64,
+        snapshot_id: u64,
+        pending_ids: &[u64],
+    ) -> Result<Self, HistoryError> {
+        if (snapshot_id != 0 && snapshot_id < after_id)
+            || pending_ids.len() > LIMIT
+            || pending_ids.contains(&0)
+        {
+            return Err(HistoryError::InvalidCursor);
+        }
+        Ok(Self::build(after_id, snapshot_id, pending_ids))
+    }
+    fn build(after_id: u64, snapshot_id: u64, pending_ids: &[u64]) -> Self {
+        let mut path =
+            format!("{PATH}?after_id={after_id}&snapshot_id={snapshot_id}&limit={LIMIT}");
+        if !pending_ids.is_empty() {
+            path.push_str("&pending_ids=");
+            path.push_str(
+                &pending_ids
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join("%2C"),
+            );
+        }
+        Self {
+            relative_path: path,
+            timeout_seconds: 65,
+            after_id,
+        }
+    }
     pub fn relative_path(&self) -> &str {
         &self.relative_path
     }
     pub fn timeout_seconds(&self) -> u64 {
         self.timeout_seconds
+    }
+    /// Validate only bounded continuation metadata, before the existing host
+    /// timezone decoder and durable sink receipt/cursor path.
+    pub fn validate_response_position(&self, response: &Value) -> Result<(), HistoryError> {
+        page_position(self.after_id, response).map(|_| ())
     }
 }
 
@@ -134,14 +156,10 @@ pub struct HistoryPage {
     messages: Vec<HistoryMessageMetadata>,
 }
 
-/// Untrusted provider page. The existing ISO timestamp codec refuses
-/// unsupported or unverified local time; captured ordinary message content stays private.
-/// Non-delivered draft/outbox directions are excluded exactly as legacy does.
-pub fn observe_page(
-    previous: &HistoryCursor,
+fn page_position(
+    after_id: u64,
     response: &Value,
-    timezone: Option<&dyn VerifiedNaiveTimezone>,
-) -> Result<HistoryPage, HistoryError> {
+) -> Result<(&Vec<Value>, Vec<u64>, u64, u64, bool), HistoryError> {
     let rows = response
         .get("messages")
         .and_then(Value::as_array)
@@ -164,9 +182,22 @@ pub fn observe_page(
         .get("has_more")
         .and_then(Value::as_bool)
         .ok_or(HistoryError::InvalidPage)?;
-    if next_after_id < previous.after_id || (has_more && snapshot_id < next_after_id) {
+    if next_after_id < after_id || (has_more && snapshot_id < next_after_id) {
         return Err(HistoryError::InvalidPage);
     }
+    Ok((rows, pending_ids, next_after_id, snapshot_id, has_more))
+}
+
+/// Untrusted provider page. The existing ISO timestamp codec refuses
+/// unsupported or unverified local time; captured ordinary message content stays private.
+/// Non-delivered draft/outbox directions are excluded exactly as legacy does.
+pub fn observe_page(
+    previous: &HistoryCursor,
+    response: &Value,
+    timezone: Option<&dyn VerifiedNaiveTimezone>,
+) -> Result<HistoryPage, HistoryError> {
+    let (rows, pending_ids, next_after_id, snapshot_id, has_more) =
+        page_position(previous.after_id, response)?;
     let mut messages = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for row in rows {

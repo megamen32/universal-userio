@@ -720,6 +720,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     SMS_NATIVE_PROVIDER_MARKER,
 ) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
+    'src/universal_userio/sms_ingress.py',
     NATIVE_CORE_PACKAGING_MARKER,
     'src/universal_userio/rust_core_binding.py',
     'src/universal_userio/connector_capabilities.py',
@@ -954,6 +955,7 @@ BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS = (
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
+    'src/universal_userio/sms_ingress.py',
     'rust/userio-core/src/voice_incoming_receive.rs',
     'rust/userio-core/src/voice_incoming_receive_tests.rs',
     'rust/userio-core/src/live_history_header.rs',

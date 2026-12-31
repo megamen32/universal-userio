@@ -111,6 +111,12 @@ def native_sms_inbound_reader_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_sms_history_reader_for(evaluate):
+    """Fixed private gateway-account SMS history companion."""
+    selected = _native_companion_for(evaluate, "sms_history")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

@@ -18,7 +18,9 @@ from .graceful_stop import Stopped, install_stop_signals
 def poll_once(sink: UserIOIngressClient, gateway: AndroidSmsGatewayClient, *, user_source: str = "sms") -> int:
     delivered = 0
     accounts=getattr(sink,'accounts',lambda:[])()
-    native=next((a for a in accounts if a.get('provider')=='sms' and a.get('enabled') and a.get('transport')=='native'),None)
+    native_registered=[a for a in accounts if a.get('provider')=='sms' and a.get('transport')=='native']
+    native_allowed=[a for a in native_registered if a.get('enabled') and 'read' in a.get('capabilities',[])]
+    native=native_allowed[0] if len(native_allowed)==1 else None
     if native is not None and hasattr(gateway,'history'):
         cursor_key='sms-native-history:'+str(native['id'])
         raw=sink.cursor(cursor_key)
@@ -28,6 +30,10 @@ def poll_once(sink: UserIOIngressClient, gateway: AndroidSmsGatewayClient, *, us
             sink.send_message(source=user_source,account_id=str(native['id']),route_id='sms',message_id=message.message_id,sender=message.sender,body=message.body,received_at=message.received_at,direction=message.direction,reconciliation=not state['initialized'],provider_read=message.provider_read,outbox_receipt=message.outbox_receipt)
             delivered+=1
         sink.set_cursor(cursor_key,json.dumps({'after_id':int(page['next_after_id']),'snapshot_id':int(page['snapshot_id']) if page['has_more'] else 0,'initialized':bool(state['initialized'] or not page['has_more']),'pending_ids':page.get('pending_ids',[])}))
+        native_messages=[]
+    elif native_registered and native is None:
+        # A registered but unadmitted/ambiguous native account cannot cause
+        # an unscoped fallback read of the same gateway.
         native_messages=[]
     else:
         native_messages=gateway.inbound()

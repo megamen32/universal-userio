@@ -432,12 +432,38 @@ fn sms_inbound<'py>(
     to_python(py, Value::Array(messages))
 }
 
+/// Existing gateway-account history GET, using the host's read position;
+/// returns only an untrusted page, never a cursor write or sink receipt.
+#[pyfunction]
+fn sms_history<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    after_id: u64,
+    snapshot_id: u64,
+    pending_ids: Vec<u64>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_core::{sms_gateway_inbound::ExistingInboundScope, sms_native_history::HistoryRequest};
+    use userio_provider_http::sms_inbound::{ExistingSmsReadConfig, SmsInboundHttpClient};
+    let value = py.detach(|| {
+        let request = HistoryRequest::from_existing_position(after_id,snapshot_id,&pending_ids)
+            .map_err(|_| ())?;
+        let mut client = SmsInboundHttpClient::from_existing_config(
+            ExistingSmsReadConfig {url:base.to_owned(),token:token.to_owned()},
+            ExistingInboundScope::GatewayAccount,
+        ).map_err(|_| ())?;
+        client.read_native_history_json(&request).map_err(|_| ())
+    }).map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_sms_history_unavailable"))?;
+    to_python(py, value)
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
+    module.add_function(wrap_pyfunction!(sms_history, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

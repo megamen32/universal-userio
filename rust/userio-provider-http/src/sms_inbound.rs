@@ -11,7 +11,7 @@ use userio_core::sms_gateway_inbound::{
     InboundCandidate, TimestampedGatewayError, TimestampedInboundCandidate,
 };
 use userio_core::sms_gateway_timestamp::VerifiedNaiveTimezone;
-use userio_core::sms_native_history::{observe_page, HistoryCursor, HistoryPage};
+use userio_core::sms_native_history::{observe_page, HistoryCursor, HistoryPage, HistoryRequest};
 
 const MAX_NATIVE_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 
@@ -151,10 +151,19 @@ impl SmsInboundHttpClient {
         cursor: &HistoryCursor,
         timezone: Option<&dyn VerifiedNaiveTimezone>,
     ) -> Result<HistoryPage, SmsHttpError> {
+        let decoded = self.read_native_history_json(&cursor.request())?;
+        observe_page(cursor, &decoded, timezone).map_err(|_| SmsHttpError::InvalidHistory)
+    }
+
+    /// The same fixed native GET with bounded continuation, leaving the
+    /// currently configured host's timezone and receipt/cursor writes alone.
+    pub fn read_native_history_json(
+        &mut self,
+        fixed: &HistoryRequest,
+    ) -> Result<serde_json::Value, SmsHttpError> {
         if self.scope != ExistingInboundScope::GatewayAccount {
             return Err(SmsHttpError::HistoryScopeUnavailable);
         }
-        let fixed = cursor.request();
         let response = self.runner.get(
             &SmsHttpRequest {
                 url: format!("{}{}", self.url, fixed.relative_path()),
@@ -175,7 +184,10 @@ impl SmsInboundHttpClient {
         }
         let decoded =
             serde_json::from_slice(&response.body).map_err(|_| SmsHttpError::InvalidHistory)?;
-        observe_page(cursor, &decoded, timezone).map_err(|_| SmsHttpError::InvalidHistory)
+        fixed
+            .validate_response_position(&decoded)
+            .map_err(|_| SmsHttpError::InvalidHistory)?;
+        Ok(decoded)
     }
 
     /// The live Python host still owns its local-timezone conversion for
@@ -328,6 +340,39 @@ mod tests {
             response(200, &oversized),
         );
         assert!(large.read_candidates().is_err());
+    }
+
+    #[test]
+    fn host_history_effect_keeps_raw_iso_and_validates_continuation() {
+        let position = HistoryRequest::from_existing_position(20, 30, &[19, 18]).unwrap();
+        let body = serde_json::json!({"next_after_id":22,"snapshot_id":30,"has_more":true,
+            "pending_ids":[19],"messages":[{"receivedAt":"2026-01-01T12:00:00"}]});
+        let (mut client, seen) = client(
+            ExistingInboundScope::GatewayAccount,
+            response(200, body.to_string().as_bytes()),
+        );
+        assert_eq!(client.read_native_history_json(&position).unwrap(), body);
+        assert_eq!(seen.borrow()[0].0,"https://gateway.invalid/prefix/v1/history?after_id=20&snapshot_id=30&limit=100&pending_ids=19%2C18");
+        assert_eq!(seen.borrow()[0].1, Duration::from_secs(65));
+        let mut bad = body.clone();
+        bad["next_after_id"] = serde_json::json!(19);
+        let (mut refused, _) = self::client(
+            ExistingInboundScope::GatewayAccount,
+            response(200, bad.to_string().as_bytes()),
+        );
+        assert_eq!(
+            refused.read_native_history_json(&position),
+            Err(SmsHttpError::InvalidHistory)
+        );
+        let (mut foreign, trace) = self::client(
+            ExistingInboundScope::Device("device".into()),
+            response(200, body.to_string().as_bytes()),
+        );
+        assert_eq!(
+            foreign.read_native_history_json(&position),
+            Err(SmsHttpError::HistoryScopeUnavailable)
+        );
+        assert!(trace.borrow().is_empty());
     }
 
     #[test]
