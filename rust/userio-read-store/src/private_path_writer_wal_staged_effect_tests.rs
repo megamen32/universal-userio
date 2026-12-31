@@ -563,14 +563,24 @@ fn raw_selected_stage_exact_search_uses_retained_coverage_cache() {
         INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
           ('fictional-owner','telegram','owned-hit','owned-chat','sender','alpha beta','incoming',1),
           ('fictional-other','telegram','foreign-hit','foreign-chat','other','alpha beta','incoming',2);
-        INSERT INTO search_documents(user_id,conversation_id,kind,message_rowid,text)
-          SELECT user_id,conversation_id,'message',rowid,body FROM messages WHERE message_id IN ('owned-hit','foreign-hit');
+        INSERT INTO provider_accounts VALUES('fictional-owner','telegram:fixture','telegram','fixture account',1,0,'connector:fixture',1);
+        INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename) VALUES
+          ('fictional-owner','telegram','owned-hit',0,'document','text/plain','file.txt'),
+          ('fictional-owner','telegram','owned-hit',1,'document','text/plain','old.txt'),
+          ('fictional-owner','telegram','owned-hit',2,'document','text/plain','unverified.txt');
+        INSERT INTO attachment_search_revision(user_id,source,message_id,idx,revision) VALUES
+          ('fictional-owner','telegram','owned-hit',0,0),('fictional-owner','telegram','owned-hit',1,0);
+        INSERT INTO attachment_search_text(user_id,source,message_id,idx,text) VALUES
+          ('fictional-owner','telegram','owned-hit',0,'omega attachment'),
+          ('fictional-owner','telegram','owned-hit',1,'stale document'),
+          ('fictional-owner','telegram','owned-hit',2,'missing receipt');
+        UPDATE message_attachments SET filename='replaced.txt' WHERE user_id='fictional-owner' AND source='telegram' AND message_id='owned-hit' AND idx=1;
     ").unwrap()).unwrap();
     let policy = crate::auth_startup_config::fictional_auth_startup("fictional-stage-search","").unwrap();
     let transport = NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
-    let search = |mode: &str, auth: &str| {
+    let search = |query: &str, mode: &str, auth: &str| {
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"userio.channels.search",
-          "arguments":{"query":"alpha beta","scope":"message","mode":mode,"match_type":"exact","limit":10}}}).to_string();
+          "arguments":{"query":query,"scope":"message","mode":mode,"match_type":"exact","limit":10}}}).to_string();
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();
         let mut client=TcpStream::connect(addr).unwrap();
@@ -581,15 +591,26 @@ fn raw_selected_stage_exact_search_uses_retained_coverage_cache() {
             Err(reply)=>reply,
         }
     };
-    let first=search("text","fictional-stage-search");
+    let first=search("alpha beta","text","fictional-stage-search");
     assert_eq!(first.status,200);
     let payload=&first.body["result"]["structuredContent"];
     assert_eq!(payload["results"].as_array().unwrap().len(),1);
     assert_eq!(payload["results"][0]["message_id"],"owned-hit");
     assert_eq!(payload["coverage"]["text"]["messages"],1);
-    let second=search("text","fictional-stage-search");
+    let second=search("alpha beta","text","fictional-stage-search");
     assert_eq!(second.status,200);
     assert!(second.body["result"]["structuredContent"]["coverage"]["text"]["age_seconds"].as_u64().is_some());
-    assert_eq!(search("hybrid","fictional-stage-search").status,503);
-    assert_ne!(search("text","wrong-stage-search").body["result"]["structuredContent"]["ok"],Value::Bool(true));
+    let extract = search("omega attachment","text","fictional-stage-search");
+    assert_eq!(extract.status,200);
+    let extract = &extract.body["result"]["structuredContent"];
+    assert_eq!(extract["results"].as_array().unwrap().len(),1);
+    assert_eq!(extract["results"][0]["message_id"],"owned-hit");
+    assert_eq!(extract["results"][0]["snippet"],"alpha beta");
+    assert!(!extract["results"][0].to_string().contains("omega attachment"));
+    let invalidated = search("stale document","text","fictional-stage-search");
+    assert_eq!(invalidated.status,200);
+    assert_eq!(invalidated.body["result"]["structuredContent"]["results"],json!([]));
+    assert_eq!(search("missing receipt","text","fictional-stage-search").status,503);
+    assert_eq!(search("alpha beta","hybrid","fictional-stage-search").status,503);
+    assert_ne!(search("alpha beta","text","wrong-stage-search").body["result"]["structuredContent"]["ok"],Value::Bool(true));
 }
