@@ -340,3 +340,8 @@ pub(crate) use endpoint_metadata_additive::stage_task_endpoint_metadata;
 #[cfg(test)]
 #[path = "task_mandate_qualification_claims_base_schema_tests.rs"]
 mod tests;
+
+// Separate exact immutable trigger declaration phase, no row operation.
+#[path = "task_immutable_trigger_schema.rs"]
+mod immutable_triggers;
+pub(crate) use immutable_triggers::stage_task_immutable_triggers;
