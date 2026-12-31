@@ -370,3 +370,78 @@ pub(crate) fn apply_primary_stored_messenger_history(
         |tx, owner, _| page_in_transaction(tx, owner, &request),
     )
 }
+
+#[path = "sms_account_event_page.rs"]
+mod sms_account_event_page;
+
+/// Private stored SMS account feed for an existing admitted full-owner
+/// consumer. Public activation and proof of the legacy provider binding are
+/// intentionally outside this source-only lane.
+pub(crate) fn project_admitted_sms_account_events(
+    tx: &Transaction<'_>,
+    policy: &SelectedAuthStartup,
+    owner: &AdmittedOwner<'_>,
+    account: &str,
+    after: Option<i64>,
+    limit: usize,
+) -> Result<Value, StoredMessengerHistoryError> {
+    use crate::primary_write_transaction::operation_capability_enabled;
+    use sms_account_event_page::{sms_account_events, SmsAccountEventError as EventError};
+    use StoredMessengerHistoryError::*;
+    if !policy.proves_empty_messenger_registry()
+        || owner.user_id().starts_with("link_")
+        || tx.is_autocommit()
+    {
+        return Err(Unavailable);
+    }
+    if !operation_capability_enabled(
+        tx,
+        owner.user_id(),
+        PrimaryWriteOperation::MessengerStoredHistory,
+    )? {
+        return Err(Refused("account_or_user_read_disabled"));
+    }
+    let value = sms_account_events(tx, owner, account, after, limit, |row| {
+        let convert = |error| match error {
+            Refused(reason) => EventError::Refused(reason),
+            Storage(error) => EventError::Storage(error),
+            _ => EventError::Unavailable,
+        };
+        let request = StoredHistoryRequest {
+            account_ref: account,
+            conversation_id: &row.conversation_id,
+            limit,
+            cursor: "",
+        };
+        let chat = observe_chat(tx, owner, &request).map_err(convert)?;
+        if chat.id != row.conversation_id || chat.provider != "sms" {
+            return Err(EventError::Unavailable);
+        }
+        let message = Message {
+            rowid: row.rowid,
+            source: row.source.clone(),
+            id: row.message_id.clone(),
+            sender: row.sender.clone(),
+            body: row.body.clone(),
+            direction: row.direction.clone(),
+            at: row.received_at,
+            edited: row.edited_at,
+            reply: row.reply.clone(),
+            thread: row.thread.clone(),
+        };
+        project_message(tx, owner, account, &chat, &message).map_err(convert)
+    })
+    .map_err(|error| match error {
+        EventError::Refused(reason) => Refused(reason),
+        EventError::Storage(error) => Storage(error),
+        EventError::Unavailable => Unavailable,
+    })?;
+    if !operation_capability_enabled(
+        tx,
+        owner.user_id(),
+        PrimaryWriteOperation::MessengerStoredHistory,
+    )? {
+        return Err(Refused("account_or_user_read_disabled"));
+    }
+    Ok(value)
+}
