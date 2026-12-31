@@ -76,6 +76,7 @@ PLATFORM_DROPIN = Path('/etc/systemd/system/agentcall-gatewayd.service.d/userio-
 NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
 NATIVE_SERVER_PACKAGING_MARKER = 'deploy/containers/check_userio_native_server.py'
 NATIVE_READ_STORE_MARKER = 'rust/userio-native-server/src/read_store_startup.rs'
+SMS_NATIVE_PROVIDER_MARKER = 'rust/userio-native-server/src/sms_native_provider_selection.rs'
 BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/Cargo.lock',
     'rust/userio-read-store/Cargo.toml',
@@ -349,6 +350,10 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/legacy_ordinary_conversion_plan.rs',
+    'rust/userio-read-store/src/legacy_ordinary_conversion_plan_tests.rs',
+    'rust/userio-read-store/src/registered_native_sms_account.rs',
+    'rust/userio-read-store/src/registered_native_sms_account_tests.rs',
     'rust/userio-read-store/src/semantic_state_transition_candidate.rs',
     'rust/userio-read-store/src/semantic_state_transition_candidate_tests.rs',
     'rust/userio-read-store/src/earliest_owner_bootstrap_observation.rs',
@@ -468,6 +473,16 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_secretary_base_schema.rs',
     'rust/userio-read-store/src/workspace_secretary_base_schema_tests.rs',
 )
+BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
+    'rust/userio-provider-http/Cargo.toml',
+    'rust/userio-provider-http/Cargo.lock',
+    'rust/userio-provider-http/src/lib.rs',
+    'rust/userio-provider-http/src/matrix_gap.rs',
+    'rust/userio-provider-http/src/matrix_gap_tests.rs',
+    'rust/userio-provider-http/src/sms_inbound.rs',
+    'rust/userio-provider-http/src/whatsapp_queue.rs',
+    'rust/userio-provider-http/src/semantic_endpoint_contract.rs',
+)
 BACKEND_NATIVE_SERVER_HASH_PATHS = (
     NATIVE_SERVER_PACKAGING_MARKER,
     'rust/userio-native-server/Cargo.toml',
@@ -499,7 +514,8 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/worker_supervisor.rs',
     'rust/userio-native-server/src/worker_supervisor_tests.rs',
     NATIVE_READ_STORE_MARKER,
-) + BACKEND_NATIVE_READ_STORE_HASH_PATHS
+    SMS_NATIVE_PROVIDER_MARKER,
+) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     NATIVE_CORE_PACKAGING_MARKER,
     'src/universal_userio/rust_core_binding.py',
@@ -795,6 +811,7 @@ BACKEND_EXISTING_HASH_GATES = {
     **{p: NATIVE_SERVER_PACKAGING_MARKER for p in BACKEND_NATIVE_SERVER_HASH_PATHS
        if p != NATIVE_SERVER_PACKAGING_MARKER},
     **{p: NATIVE_READ_STORE_MARKER for p in BACKEND_NATIVE_READ_STORE_HASH_PATHS},
+    **{p: SMS_NATIVE_PROVIDER_MARKER for p in BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS},
 }
 
 
@@ -1371,13 +1388,14 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     # Preserve the current published standalone dispatcher as a pinned input.
     payload, dispatcher_commit = _dispatcher_input()
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source
+    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source, native_provider_http_source
     # The manifest describes the very same committed tree the archive carries.
     native_core = bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                      NATIVE_CORE_PACKAGING_MARKER)))
     native_server = native_core and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                            NATIVE_SERVER_PACKAGING_MARKER)))
     native_read_store = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', NATIVE_READ_STORE_MARKER)))
+    native_provider_http = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', SMS_NATIVE_PROVIDER_MARKER)))
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
@@ -1388,7 +1406,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name))):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name)) and (native_provider_http or not native_provider_http_source(member.name))):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644

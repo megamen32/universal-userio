@@ -15,4 +15,5 @@ rust/userio-core/target
 rust/userio-core-python/target
 rust/userio-native-server/target
 rust/userio-read-store/target
+rust/userio-provider-http/target
 connectors/telegram-grammers/target

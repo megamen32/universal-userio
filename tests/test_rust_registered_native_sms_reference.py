@@ -1,0 +1,25 @@
+"""Exact legacy account category and order, fictional metadata database only."""
+import re
+import sqlite3
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+def test_exact_first_native_category_and_same_owner():
+    source=(ROOT/"rust/userio-read-store/src/registered_native_sms_account.rs").read_text()
+    sql=re.search(r'"(SELECT user_id,id,provider,display_name,can_read,can_reply,enabled.*?LIMIT 2)"',source,re.S)[1]
+    legacy=(ROOT/"src/universal_userio/sms_ingress.py").read_text()
+    http=(ROOT/"src/universal_userio/http_api.py").read_text()
+    store=(ROOT/"src/universal_userio/store.py").read_text()
+    assert "next((a for a in accounts if a.get('provider')=='sms' and a.get('enabled') and a.get('transport')=='native'),None)" in legacy
+    assert "credential_ref=='sms-native:default'" in http
+    assert "FROM provider_accounts WHERE user_id=? ORDER BY id" in store
+    con=sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,can_reply INTEGER,enabled INTEGER,credential_ref TEXT)")
+    rows=[("owner","a","sms","fixture",1,0,1,"sms-agent:x"),("owner","b","sms","fixture",1,0,1,"sms-native:default"),("owner","c","sms","fixture",1,0,1,"sms-native:default"),("owner","aa","sms","fixture",1,0,0,"sms-native:default"),("foreign","a","sms","fixture",1,0,1,"sms-native:default"),("owner","ab","matrix","fixture",1,0,1,"sms-native:default")]
+    con.executemany("INSERT INTO provider_accounts VALUES (?,?,?,?,?,?,?,?)",rows)
+    projected=con.execute(sql,("owner",)).fetchall()
+    expected=next(r for r in sorted(rows,key=lambda r:r[1]) if r[0]=="owner" and r[2]=="sms" and r[6] and r[7]=="sms-native:default")
+    assert projected[0]==expected[:7]
+    assert [r[1] for r in projected]==["b","c"] and all(len(r)==7 for r in projected)
+    assert con.execute(sql,("missing",)).fetchall()==[]
+    assert "std::ptr::eq(self.store, store)" in source
+    assert "PRAGMA query_only" in source and "row.can_read" in source

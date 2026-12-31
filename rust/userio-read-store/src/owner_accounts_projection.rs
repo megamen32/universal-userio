@@ -15,6 +15,9 @@ pub(crate) mod owner_account_public_facts;
 #[path = "registered_matrix_account.rs"]
 #[allow(dead_code)]
 pub(crate) mod registered_matrix_account;
+#[path = "registered_native_sms_account.rs"]
+#[allow(dead_code)]
+pub(crate) mod registered_native_sms_account;
 
 /// Existing owner-session admission and capability mask, not a credential.
 /// The legacy endpoint returns visible account metadata even when read is

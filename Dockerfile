@@ -50,6 +50,8 @@ COPY rust/userio-core/src /userio-core/src
 COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /userio-core/tests/fixtures/unicode-15.0.0
 COPY rust/userio-read-store/Cargo.toml rust/userio-read-store/Cargo.lock /userio-read-store/
 COPY rust/userio-read-store/src /userio-read-store/src
+COPY rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock /userio-provider-http/
+COPY rust/userio-provider-http/src /userio-provider-http/src
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev pkg-config && rm -rf /var/lib/apt/lists/*
 RUN cargo build --release --locked --bin userio-native-server
 
@@ -67,6 +69,8 @@ COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
 COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
+COPY --from=native-server-build --chmod=0644 /userio-provider-http/Cargo.toml /userio-provider-http/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-provider-http/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-provider-http/src /opt/universal-userio/native-core-source/rust/userio-provider-http/src
 COPY --from=native-server-build --chmod=0644 /userio-core/Cargo.toml /userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
@@ -76,7 +80,7 @@ RUN test -x /usr/local/bin/userio-native-server \
     && ! grep -F 'not found' /tmp/telegram-connector-libs \
     && rm /tmp/telegram-connector-libs \
     && sha256sum /usr/local/bin/userio-native-server /usr/local/bin/userio-telegram-grammers > /opt/universal-userio/native-core-source/native-server.sha256 \
-    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/userio-telegram-grammers -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/userio-telegram-grammers -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
     && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]
@@ -120,6 +124,8 @@ COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
 COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
+COPY --from=native-server-build --chmod=0644 /userio-provider-http/Cargo.toml /userio-provider-http/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-provider-http/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-provider-http/src /opt/universal-userio/native-core-source/rust/userio-provider-http/src
 COPY --chmod=0644 deploy/containers/check_userio_native_server.py /opt/universal-userio/native-core-source/check_userio_native_server.py
 RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt

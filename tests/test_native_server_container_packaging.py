@@ -115,7 +115,7 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"COPY rust/userio-core/{source} /userio-core/{dest}" in build
     for path in ("Cargo.toml", "Cargo.lock", "src", "tests/fixtures/unicode-15.0.0"):
         assert f"/userio-core/{path}" in target
-    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/userio-telegram-grammers -type f" in target
+    assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/userio-telegram-grammers -type f" in target
     assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
     assert "libsqlite3-dev pkg-config" in build and "libsqlite3-0" in target
     for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
@@ -362,3 +362,66 @@ def test_linked_lock_preserves_both_existing_dependency_graphs():
     assert {version for name, version, _ in store if name == "base64"} == {"0.22.1", "0.23.1"}
     assert any(name == "mailparse" and version == "0.18.0" for name, version, _ in store)
     assert any(name == "time" and version == "0.3.55" for name, version, _ in store)
+
+def test_optional_provider_source_closure_and_default_off():
+    import re
+    paths = set(git(ROOT, "ls-files", "rust/userio-provider-http/Cargo.toml", "rust/userio-provider-http/Cargo.lock", "rust/userio-provider-http/src").splitlines())
+    assert paths == set(container_release.BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS)
+    marker = container_release.SMS_NATIVE_PROVIDER_MARKER
+    assert marker in container_release.BACKEND_NATIVE_SERVER_HASH_PATHS
+    for path in paths:
+        assert runtime_release.native_provider_http_source(path)
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path] == marker
+        assert select_image_targets.select([path]) == ("backend", "voice", "native-server")
+        assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, *sorted(paths)])):
+        assert not paths.intersection(container_release.backend_recovery_hash_paths("old", {}))
+    with patch.object(container_release, "output", return_value="\n".join([MARKER, marker, *sorted(paths)])):
+        assert paths <= set(container_release.backend_recovery_hash_paths("new", {}))
+    manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
+    assert 'sms-native-history-provider = ["dep:userio-provider-http"]' in manifest
+    assert 'userio-provider-http = { path = "../userio-provider-http", optional = true }' in manifest
+    assert not re.search(r'^default\s*=', manifest, re.M)
+    docker=(ROOT/"Dockerfile").read_text()
+    assert "COPY rust/userio-provider-http/src /userio-provider-http/src" in docker
+    assert docker.count("COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-provider-http/src") == 2
+    assert "RUN cargo build --release --locked --bin userio-native-server" in docker
+
+def test_optional_provider_lock_preserves_every_existing_pin():
+    import re
+    def records(path):
+        return {(re.search(r'^name = "([^"]+)"', block, re.M)[1], re.search(r'^version = "([^"]+)"', block, re.M)[1]): block.strip() for block in (ROOT/path).read_text().split("[[package]]")[1:]}
+    native=records("rust/userio-native-server/Cargo.lock")
+    provider=records("rust/userio-provider-http/Cargo.lock")
+    for key, block in provider.items():
+        if key == ("ureq", "2.12.1"):
+            block=block.replace(' "base64",', ' "base64 0.22.1",')
+        assert native[key]==block
+
+def test_optional_provider_actual_historical_context_gate(tmp_path):
+    root=tmp_path/"repo"
+    root.mkdir()
+    git(root,"init","-q","-b","main")
+    git(root,"config","user.email","fixture@example.invalid")
+    git(root,"config","user.name","Fixture")
+    paths=container_release.BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS
+    marker=container_release.SMS_NATIVE_PROVIDER_MARKER
+    for relative in (*runtime_release._REQUIRED_PATHS, CORE_MARKER, MARKER, *paths):
+        write(root,relative)
+    before=commit(root,"provider sources without optional native link")
+    with patch.object(container_release,"ROOT",root), patch.object(container_release,"_dispatcher_input",lambda:(b"fixture","fixture-sha")), patch.dict(sys.modules,{"runtime_release":runtime_release}):
+        old=runtime_release.build_manifest(root,revision=before,container_native=True)
+        old_context=tmp_path/"old.tar"
+        container_release.build_context(old_context,revision=before)
+        with tarfile.open(old_context) as archive:
+            assert not set(paths).intersection(archive.getnames())
+        assert not set(paths).intersection(e["path"] for e in old["entries"])
+        write(root,marker)
+        after=commit(root,"optional provider manifest")
+        new=runtime_release.build_manifest(root,revision=after,container_native=True)
+        new_context=tmp_path/"new.tar"
+        container_release.build_context(new_context,revision=after)
+        with tarfile.open(new_context) as archive:
+            assert set(paths) <= set(archive.getnames())
+        assert set(paths) <= {e["path"] for e in new["entries"]}
+        assert set(paths) <= set(container_release.backend_recovery_hash_paths(after,{}))

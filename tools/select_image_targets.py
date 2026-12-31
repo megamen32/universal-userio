@@ -15,8 +15,8 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "cbc91b614b7f44f97b2aaa6c9fbf6d3b6018a55b7d86b190ab25f4dfa73cf5c3",
-    ".dockerignore": "a7d23d22112bcdf243047f2781c8e54763f52cee0646929cd6485d6d44bb5713",
+    "Dockerfile": "f856459d25b63e0460136714bb72b78a61f312930e345210f1da613e430795b8",
+    ".dockerignore": "78391316941d54bf4bf02c26298743b23502f9c98d99f5f8b7aec37ee8359ea1",
 }
 
 
@@ -56,6 +56,13 @@ def affected(path: str) -> tuple[str, ...]:
         return BACKEND + PORTABLE + ("native-server",)
     if path.startswith("rust/userio-read-store/"):
         relative = path.removeprefix("rust/userio-read-store/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND + ("native-server",)
+        if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":
+            return ()
+        return ALL
+    if path.startswith("rust/userio-provider-http/"):
+        relative = path.removeprefix("rust/userio-provider-http/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND + ("native-server",)
         if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":

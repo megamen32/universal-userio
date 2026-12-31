@@ -13,6 +13,9 @@ use std::{
 
 #[path = "backend_process_topology.rs"]
 mod backend_process_topology;
+#[cfg(feature = "sms-native-history-provider")]
+#[path = "sms_native_provider_selection.rs"]
+mod sms_native_provider_selection;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const COMPONENTS: [&CStr; 3] = [c"etc", c"userio-containers", c"processes.json"];
@@ -201,6 +204,24 @@ struct ProtectedTelegramSpec {
 struct ProtectedBackendRoleSpecs {
     metadata: BackendManifestMetadata,
     specs: backend_process_topology::BackendRoleSpecs,
+}
+#[cfg(feature = "sms-native-history-provider")]
+impl ProtectedBackendRoleSpecs {
+    fn select_dormant_sms_role(
+        &self,
+    ) -> Result<Option<sms_native_provider_selection::SelectedSmsRole>, CustodyError> {
+        self.metadata.recheck()?;
+        let identity = current_process_identity()?;
+        let selected = self
+            .specs
+            .select_dormant_sms_role()
+            .map_err(|_| CustodyError::InvalidManifest)?;
+        self.metadata.recheck()?;
+        if current_process_identity()? != identity {
+            return Err(CustodyError::Changed);
+        }
+        Ok(selected)
+    }
 }
 
 // Existing native supervisor custody constructed with no child registrations.

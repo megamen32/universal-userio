@@ -231,6 +231,32 @@ pub(super) struct BackendRoleSpecs {
 
 #[cfg(target_os = "linux")]
 impl BackendRoleSpecs {
+    #[cfg(feature = "sms-native-history-provider")]
+    pub(super) fn select_dormant_sms_role(
+        &self,
+    ) -> Result<Option<super::sms_native_provider_selection::SelectedSmsRole>, ()> {
+        let Some(environment) = self.specs.iter().find_map(|spec| match spec {
+            PrivateRoleSpec::Unported {
+                role: Role::Sms,
+                environment,
+                ..
+            } => Some(&environment.0),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let present = |name| environment.get(name).is_some_and(|value| !value.is_empty());
+        super::sms_native_provider_selection::SelectedSmsRole::from_protected_role(
+            environment
+                .get("USERIO_SMS_POLL_INTERVAL_SECONDS")
+                .map(String::as_str),
+            environment.get("USERIO_INGRESS_URL").map(String::as_str),
+            present("USERIO_SMS_GATEWAY_URL") && present("USERIO_SMS_GATEWAY_TOKEN"),
+            present("USERIO_API_TOKEN"),
+        )
+        .map(Some)
+    }
+
     /// Names only, exact original generated order. No environment, command or
     /// launcher object can leave this private role model.
     pub(super) fn slot_names(&self) -> Result<Vec<String>, ()> {
