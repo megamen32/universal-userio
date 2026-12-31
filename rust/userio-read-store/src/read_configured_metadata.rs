@@ -755,44 +755,51 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
+        self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context)
+    }
+
+    fn finish_generic_owner_metadata(
+        &self,owner:&AdmittedOwner<'_>,capabilities:&ObservedMetadataCapabilities,
+        raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
+        wire_context:bool,
+    )->Result<ConfiguredMetadataResult,NativeReadReply> {
         // The resource decision carries the exact immutable decoded selection
         // from the original authenticated raw target. The concrete dispatcher
         // independently decodes that target and compares the same pairs
         // before requiring read capability and querying this owner.
-        let query = bound.parsed.query_pairs();
+        let query = parsed.query_pairs();
         // Legacy checks read before selecting or decoding a conversation.
         // Bind exactly the same once-decoded ID and ordered query to the
         // retained request; the existing router rechecks both selections.
         let decoded_conversation =
-            if bound.target == ConfiguredMetadataTarget::AnalysisPolicy && capabilities.read {
-                decoded_conversation_id(bound.parsed.path, "/analysis-policy")
+            if selected_target == ConfiguredMetadataTarget::AnalysisPolicy && capabilities.read {
+                decoded_conversation_id(parsed.path, "/analysis-policy")
             } else {
                 None
             };
-        let target = if bound.target == ConfiguredMetadataTarget::AnalysisPolicy {
+        let target = if selected_target == ConfiguredMetadataTarget::AnalysisPolicy {
             VerifiedOwnerTarget::AnalysisPolicy {
-                raw_path: bound.parsed.path,
+                raw_path: parsed.path,
                 decoded_conversation: decoded_conversation.as_deref(),
                 query: &query,
             }
-        } else if bound.target == ConfiguredMetadataTarget::WorkspaceEvents {
+        } else if selected_target == ConfiguredMetadataTarget::WorkspaceEvents {
             // The existing owner-wide event handler independently compares
             // this immutable raw target and query before its bounded read.
             VerifiedOwnerTarget::WorkspaceEvents {
-                raw_target: bound.raw_target,
+                raw_target: raw_target,
                 query: &query,
             }
         } else {
-            bound
-                .target
+            selected_target
                 .verified_owner_target(&query)
                 .ok_or_else(forbidden)?
         };
         let fact = VerifiedRawReadFact::from_existing_authority(
             "GET",
-            bound.raw_target,
+            raw_target,
             VerifiedReadDecision::DirectOwner {
-                owner: &owner,
+                owner,
                 capabilities: VerifiedCapabilityMask {
                     read: capabilities.read,
                     send: capabilities.send,
@@ -804,7 +811,7 @@ impl NativeReadRuntimeHandle {
         if wire_context {
             return self
                 .service
-                .serve_context_wire("GET", bound.raw_target, fact)
+                .serve_context_wire("GET", raw_target, fact)
                 .map(ConfiguredMetadataResult::ContextWire)
                 .map_err(|reply| match reply {
                     super::OwnerGetReply::Handled { status, body } => {
@@ -822,3 +829,7 @@ impl NativeReadRuntimeHandle {
 #[allow(dead_code)]
 #[path = "read_combined_configured_dispatch.rs"]
 mod combined_dispatch;
+
+
+#[path="read_staged_direct_metadata.rs"]
+mod staged_direct_metadata;
