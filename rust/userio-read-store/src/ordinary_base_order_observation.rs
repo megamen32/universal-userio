@@ -8,6 +8,7 @@ use crate::{
     contact_address_alias_base_schema::stage_contact_address_alias_base,
     contact_draft_base_schema::{create_contact_draft_base, stage_drafts_conversation_index},
     conversation_schema_migration::{
+        legacy_account_ref_effect::stage_isolated_legacy_account_ref_backfill,
         migrate_conversation_account_ref_schema, migrate_conversation_schema,
     },
     conversation_summary_base_schema::stage_conversation_summary_base,
@@ -275,6 +276,7 @@ pub(crate) enum OrdinaryAdditiveStage {
     SearchLimits,
     TaskImmutableTriggers,
     ConversationAccountRef,
+    ConversationAccountRefRecovery,
     ConversationKindPeer,
     WorkspaceReconciled,
     AttachmentMetadata,
@@ -285,12 +287,10 @@ pub(crate) enum OrdinaryAdditiveStage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MissingOrdinaryAdditivePhase {
-    ConversationAccountRefBackfill,
     LaterPolicyAndDerivedPhases,
 }
 
 const MISSING_ADDITIVES: &[MissingOrdinaryAdditivePhase] = &[
-    MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill,
     MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases,
 ];
 
@@ -312,8 +312,8 @@ fn stage_additive_subset(
         }};
     }
     // Exact relative order of fixed ordinary _data_schema metadata
-    // additions and immutable trigger declarations. No account-ref row
-    // recovery is performed; no authority or constructor completion implied.
+    // additions, immutable trigger declarations and exact isolated
+    // account-ref recovery. No authority or constructor completion implied.
     additive!(TaskEndpointMetadata, stage_task_endpoint_metadata(tx)); // 968
     additive!(SearchLimits, stage_search_limits_additive(tx)); // 979
     additive!(TaskImmutableTriggers, stage_task_immutable_triggers(tx)); // 980
@@ -321,7 +321,7 @@ fn stage_additive_subset(
         ConversationAccountRef,
         migrate_conversation_account_ref_schema(tx)
     ); // 1030
-       // Legacy owner-bound account_ref recovery belongs between these stages.
+    additive!(ConversationAccountRefRecovery, stage_isolated_legacy_account_ref_backfill(tx)); // 1036–1066 isolated only
     additive!(ConversationKindPeer, migrate_conversation_schema(tx)); // 1067
     additive!(WorkspaceReconciled, stage_workspace_reconciled_flag(tx)); // 1071
     additive!(AttachmentMetadata, stage_attachment_metadata_schema(tx)); // 1079

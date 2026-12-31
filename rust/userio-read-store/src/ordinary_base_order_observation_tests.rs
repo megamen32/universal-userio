@@ -338,6 +338,7 @@ fn actual_ordinary_additives_hold_same_pending_transaction_and_rollback() {
             OrdinaryAdditiveStage::SearchLimits,
             OrdinaryAdditiveStage::TaskImmutableTriggers,
             OrdinaryAdditiveStage::ConversationAccountRef,
+            OrdinaryAdditiveStage::ConversationAccountRefRecovery,
             OrdinaryAdditiveStage::ConversationKindPeer,
             OrdinaryAdditiveStage::WorkspaceReconciled,
             OrdinaryAdditiveStage::AttachmentMetadata,
@@ -349,7 +350,6 @@ fn actual_ordinary_additives_hold_same_pending_transaction_and_rollback() {
     assert_eq!(
         pending.missing(),
         &[
-            MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill,
             MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases
         ]
     );
@@ -444,4 +444,29 @@ fn immutable_trigger_metadata_conflict_rolls_back_entire_pending_base() {
         ))
     ));
     assert!(catalogue(&db).is_empty());
+}
+
+
+#[test]
+fn actual_pending_constructor_executes_account_ref_before_later_phases_and_rolls_back() {
+    let mut db=Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA user_version=7").unwrap();
+    let pending=stage_ordinary_base(db.transaction().unwrap()).unwrap();
+    pending.transaction.execute_batch(
+        "INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled)
+         VALUES('a','sms','sms','fixture',1,1,'fixture',1),('b','other','sms','fixture',1,1,'fixture',0);
+         INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+         VALUES('a','chat','key','route','sms','sender',0),('b','chat','key','route','sms','sender',0);"
+    ).unwrap();
+    let pending=pending.stage_additives().unwrap();
+    let rows: Vec<_> = {
+        let mut q=pending.base.transaction.prepare("SELECT user_id,account_ref FROM conversations ORDER BY user_id").unwrap();
+        let mapped=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap();
+        mapped.collect::<Result<_,_>>().unwrap()
+    };
+    assert_eq!(rows,vec![("a".to_owned(),"sms".to_owned()),("b".to_owned(),"".to_owned())]);
+    assert!(pending.missing().contains(&MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases));
+    pending.rollback().unwrap();
+    assert!(catalogue(&db).is_empty());
+    assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
 }

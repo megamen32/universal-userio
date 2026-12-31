@@ -13,6 +13,7 @@ STAGES=[
     ("SearchLimits","stage_search_limits_additive",979),
     ("TaskImmutableTriggers","stage_task_immutable_triggers",980),
     ("ConversationAccountRef","migrate_conversation_account_ref_schema",1030),
+    ("ConversationAccountRefRecovery","stage_isolated_legacy_account_ref_backfill",1036),
     ("ConversationKindPeer","migrate_conversation_schema",1067),
     ("WorkspaceReconciled","stage_workspace_reconciled_flag",1071),
     ("AttachmentMetadata","stage_attachment_metadata_schema",1079),
@@ -31,9 +32,9 @@ def test_actual_same_transaction_additives_order_and_explicit_gaps():
     assert calls==[(name,fn) for name,fn,_ in STAGES]
     assert "stage_workspace_event_flags(" not in stage
     assert "transaction.commit()" not in stage and "into_transaction" not in text
-    for missing in ("ConversationAccountRefBackfill","LaterPolicyAndDerivedPhases"):
+    for missing in ("LaterPolicyAndDerivedPhases",):
         assert "MissingOrdinaryAdditivePhase::"+missing in text
-    for resolved in ("TaskEndpointMetadata","TaskImmutableTriggers"):
+    for resolved in ("TaskEndpointMetadata","TaskImmutableTriggers","ConversationAccountRefBackfill"):
         assert "MissingOrdinaryAdditivePhase::"+resolved not in text
     legacy=STORE.read_text().splitlines()
     assert "limits_json" in legacy[978] or "limits_json" in legacy[979]

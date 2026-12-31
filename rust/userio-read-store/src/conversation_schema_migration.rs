@@ -209,3 +209,5 @@ mod tests;
 // Separate legacy recovery decision only; no migration completion or authority.
 #[path = "legacy_account_ref_recovery.rs"]
 pub(crate) mod legacy_account_ref_recovery;
+#[path = "legacy_account_ref_effect.rs"]
+pub(crate) mod legacy_account_ref_effect;

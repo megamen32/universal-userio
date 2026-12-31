@@ -26,7 +26,8 @@ def test_candidate_proposal_is_not_a_writer_or_authority():
     assert "rusqlite" not in text and "execute(" not in text
     assert "AdmittedOwner" not in text
     scope=(RUST/"ordinary_base_order_observation.rs").read_text()
-    assert "MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill" in scope
+    assert "stage_isolated_legacy_account_ref_backfill(tx)" in scope
+    assert "MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases" in scope
 
 CASES=[
     ("chatgpt:fixture", "", [("owner","chatgpt:fixture","chatgpt",0)], "chatgpt:fixture"),
