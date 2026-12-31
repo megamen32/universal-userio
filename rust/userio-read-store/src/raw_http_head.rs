@@ -16,6 +16,24 @@ const MAX_HEAD_BYTES: usize = 65_536;
 const MAX_LINE_BYTES: usize = 65_536;
 const MAX_HEADERS: usize = 100;
 const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+// Private ordinary MCP read/control frames only; this deliberately does not
+// claim the legacy large-upload body ceiling or a public upload receiver.
+const MAX_PRIMARY_MCP_BODY: usize = 1_048_576;
+const MCP_SINGLETON_HEADERS: &[&str] = &[
+    "origin",
+    "content-type",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
+    "accept",
+    "sec-fetch-site",
+];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BodyPolicy {
+    Empty,
+    PrimaryMcp,
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum RawHeadError {
@@ -23,6 +41,8 @@ pub(super) enum RawHeadError {
     TooLarge,
     Malformed,
     AmbiguousAuthorization,
+    AmbiguousMcpHeader,
+    UnsupportedRoute,
     UnsupportedBody,
     TrailingBytes,
     Deadline,
@@ -76,6 +96,14 @@ fn complete_end(bytes: &[u8]) -> Option<usize> {
 }
 
 fn parse_head(bytes: Vec<u8>, expected_host: &str) -> Result<RawRequestHead, RawHeadError> {
+    parse_head_for(bytes, expected_host, BodyPolicy::Empty).map(|(head, _)| head)
+}
+
+fn parse_head_for(
+    bytes: Vec<u8>,
+    expected_host: &str,
+    policy: BodyPolicy,
+) -> Result<(RawRequestHead, usize), RawHeadError> {
     use RawHeadError::*;
     if bytes.len() > MAX_HEAD_BYTES {
         return Err(TooLarge);
@@ -90,7 +118,7 @@ fn parse_head(bytes: Vec<u8>, expected_host: &str) -> Result<RawRequestHead, Raw
         return Err(Malformed);
     }
     let raw = String::from_utf8(bytes).map_err(|_| Malformed)?;
-    let (method, target, headers) = {
+    let (method, target, headers, body_len) = {
         let mut storage = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut parsed = httparse::Request::new(&mut storage);
         match parsed.parse(raw.as_bytes()) {
@@ -123,10 +151,14 @@ fn parse_head(bytes: Vec<u8>, expected_host: &str) -> Result<RawRequestHead, Raw
         {
             return Err(Malformed);
         }
+        if policy == BodyPolicy::PrimaryMcp && (method != "POST" || target != "/mcp") {
+            return Err(UnsupportedRoute);
+        }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
         let mut host = None;
         let mut authorization_seen = false;
-        let mut length_seen = false;
+        let mut body_len = None;
+        let mut mcp_headers_seen = [false; MCP_SINGLETON_HEADERS.len()];
         for parsed_header in parsed.headers.iter() {
             let line = lines.next().ok_or(Malformed)?;
             if line.len().saturating_add(2) > MAX_LINE_BYTES {
@@ -159,15 +191,38 @@ fn parse_head(bytes: Vec<u8>, expected_host: &str) -> Result<RawRequestHead, Raw
                 }
                 authorization_seen = true;
             } else if name.eq_ignore_ascii_case("content-length") {
-                if length_seen || normalized != "0" {
+                if body_len.is_some() {
                     return Err(UnsupportedBody);
                 }
-                length_seen = true;
+                body_len = Some(match policy {
+                    BodyPolicy::Empty if normalized == "0" => 0,
+                    BodyPolicy::PrimaryMcp
+                        if !normalized.is_empty()
+                            && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
+                    {
+                        normalized
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|length| (1..=MAX_PRIMARY_MCP_BODY).contains(length))
+                            .ok_or(UnsupportedBody)?
+                    }
+                    _ => return Err(UnsupportedBody),
+                });
             } else if name.eq_ignore_ascii_case("transfer-encoding")
                 || name.eq_ignore_ascii_case("expect")
                 || name.eq_ignore_ascii_case("upgrade")
             {
                 return Err(UnsupportedBody);
+            }
+            if policy == BodyPolicy::PrimaryMcp {
+                if let Some(index) = MCP_SINGLETON_HEADERS
+                    .iter()
+                    .position(|known| name.eq_ignore_ascii_case(known))
+                {
+                    if std::mem::replace(&mut mcp_headers_seen[index], true) {
+                        return Err(AmbiguousMcpHeader);
+                    }
+                }
             }
             header_spans.push((span(&raw, name)?, span(&raw, exact_value)?));
         }
@@ -177,19 +232,41 @@ fn parse_head(bytes: Vec<u8>, expected_host: &str) -> Result<RawRequestHead, Raw
         if host != Some(expected_host) {
             return Err(NotLocal);
         }
-        (span(&raw, method)?, span(&raw, target)?, header_spans)
+        let body_len = match (policy, body_len) {
+            (BodyPolicy::Empty, None) => 0,
+            (_, Some(length)) => length,
+            (BodyPolicy::PrimaryMcp, None) => return Err(UnsupportedBody),
+        };
+        (
+            span(&raw, method)?,
+            span(&raw, target)?,
+            header_spans,
+            body_len,
+        )
     };
-    Ok(RawRequestHead {
-        raw,
-        method,
-        target,
-        headers,
-    })
+    Ok((
+        RawRequestHead {
+            raw,
+            method,
+            target,
+            headers,
+        },
+        body_len,
+    ))
 }
 
-fn read_head(
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-) -> Result<Vec<u8>, RawHeadError> {
+fn read_error(error: io::Error) -> RawHeadError {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => RawHeadError::Deadline,
+        _ => RawHeadError::Io,
+    }
+}
+
+// Read only until the first complete head. When the same bounded socket read
+// already consumed body bytes, keep them exactly instead of dropping them.
+fn read_head_prefix(
+    read: &mut impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Result<(Vec<u8>, Vec<u8>), RawHeadError> {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -197,34 +274,41 @@ fn read_head(
             return Err(RawHeadError::TooLarge);
         }
         let remaining = (MAX_HEAD_BYTES + 1 - bytes.len()).min(chunk.len());
-        let n = read(&mut chunk[..remaining]).map_err(|e| match e.kind() {
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => RawHeadError::Deadline,
-            _ => RawHeadError::Io,
-        })?;
+        let n = read(&mut chunk[..remaining]).map_err(read_error)?;
         if n == 0 || n > remaining {
             return Err(RawHeadError::Malformed);
         }
         let scan_from = bytes.len().saturating_sub(3);
         bytes.extend_from_slice(&chunk[..n]);
+        if let Some(end) = complete_end(&bytes[scan_from..]) {
+            let end = scan_from + end;
+            if end > MAX_HEAD_BYTES {
+                return Err(RawHeadError::TooLarge);
+            }
+            let prefix = bytes.split_off(end);
+            return Ok((bytes, prefix));
+        }
         if bytes.len() > MAX_HEAD_BYTES {
             return Err(RawHeadError::TooLarge);
-        }
-        if let Some(end) = complete_end(&bytes[scan_from..]) {
-            if scan_from + end != bytes.len() {
-                return Err(RawHeadError::TrailingBytes);
-            }
-            return Ok(bytes);
         }
     }
 }
 
-/// Actual TCP custody boundary, not a caller-supplied peer/Host assertion.
-/// Source-only until native review. Future receiver must close the stream
-/// after one response, never reuse or read a body, including any subsequent
-/// pipelined bytes not already observed in this bounded head read.
-pub(super) fn receive_configured_raw_request(
-    stream: &mut TcpStream,
-) -> Result<RawRequestHead, RawHeadError> {
+fn read_head(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Result<Vec<u8>, RawHeadError> {
+    let (head, prefix) = read_head_prefix(&mut read)?;
+    // Preserve the existing metadata receiver's strict zero-body framing.
+    if head.len().saturating_add(prefix.len()) > MAX_HEAD_BYTES {
+        return Err(RawHeadError::TooLarge);
+    }
+    if !prefix.is_empty() {
+        return Err(RawHeadError::TrailingBytes);
+    }
+    Ok(head)
+}
+
+fn local_socket_host(stream: &TcpStream) -> Result<String, RawHeadError> {
     let local = stream.local_addr().map_err(|_| RawHeadError::Io)?;
     let peer = stream.peer_addr().map_err(|_| RawHeadError::Io)?;
     let SocketAddr::V4(local) = local else {
@@ -233,19 +317,157 @@ pub(super) fn receive_configured_raw_request(
     if *local.ip() != Ipv4Addr::LOCALHOST || local.port() == 0 || !peer.ip().is_loopback() {
         return Err(RawHeadError::NotLocal);
     }
+    Ok(local.to_string())
+}
+
+fn read_before(stream: &mut TcpStream, deadline: Instant, buf: &mut [u8]) -> io::Result<usize> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+    stream.set_read_timeout(Some(remaining))?;
+    stream.read(buf)
+}
+
+/// Actual TCP custody boundary, not a caller-supplied peer/Host assertion.
+/// Future receiver must close the stream after one response, never reuse or
+/// read a body, including any subsequent pipelined bytes not observed here.
+pub(super) fn receive_configured_raw_request(
+    stream: &mut TcpStream,
+) -> Result<RawRequestHead, RawHeadError> {
+    let host = local_socket_host(stream)?;
     let deadline = Instant::now() + HEAD_DEADLINE;
-    let bytes = read_head(|buf| {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|value| !value.is_zero())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
-        stream.set_read_timeout(Some(remaining))?;
-        stream.read(buf)
-    })?;
+    let bytes = read_head(|buf| read_before(stream, deadline, buf))?;
     if Instant::now() >= deadline {
         return Err(RawHeadError::Deadline);
     }
-    parse_head(bytes, &local.to_string())
+    parse_head(bytes, &host)
+}
+
+struct PrimaryMcpHeadAndPrefix {
+    head: RawRequestHead,
+    declared_len: usize,
+    prefix: Vec<u8>,
+}
+
+fn read_primary_mcp_head(
+    read: &mut impl FnMut(&mut [u8]) -> io::Result<usize>,
+    host: &str,
+) -> Result<PrimaryMcpHeadAndPrefix, RawHeadError> {
+    let (head, prefix) = read_head_prefix(read)?;
+    let (head, declared_len) = parse_head_for(head, host, BodyPolicy::PrimaryMcp)?;
+    if prefix.len() > declared_len {
+        return Err(RawHeadError::TrailingBytes);
+    }
+    Ok(PrimaryMcpHeadAndPrefix {
+        head,
+        declared_len,
+        prefix,
+    })
+}
+
+/// No principal or route proof; this observation preserves only the exact
+/// raw head and body from the same bounded TCP request.
+pub(super) struct RawPrimaryMcpRequest {
+    head: RawRequestHead,
+    body: Vec<u8>,
+}
+
+impl RawPrimaryMcpRequest {
+    pub(super) fn head(&self) -> &RawRequestHead {
+        &self.head
+    }
+
+    pub(super) fn body(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+fn read_primary_mcp_body(
+    pending: PrimaryMcpHeadAndPrefix,
+    read: &mut impl FnMut(&mut [u8]) -> io::Result<usize>,
+) -> Result<RawPrimaryMcpRequest, RawHeadError> {
+    let PrimaryMcpHeadAndPrefix {
+        head,
+        declared_len,
+        mut prefix,
+    } = pending;
+    prefix
+        .try_reserve_exact(declared_len - prefix.len())
+        .map_err(|_| RawHeadError::TooLarge)?;
+    let mut chunk = [0u8; 4096];
+    while prefix.len() < declared_len {
+        let wanted = (declared_len - prefix.len()).min(chunk.len());
+        let n = read(&mut chunk[..wanted]).map_err(read_error)?;
+        if n == 0 || n > wanted {
+            return Err(RawHeadError::Malformed);
+        }
+        prefix.extend_from_slice(&chunk[..n]);
+    }
+    Ok(RawPrimaryMcpRequest { head, body: prefix })
+}
+
+/// A single-use pending local TCP observation. The actual source receiver
+/// can inspect the exact head before requesting the remainder of its body
+/// (legacy POST checks inbound, origin, then principal before body parsing).
+/// It is not a trusted external origin or authenticated caller receipt.
+pub(super) struct PendingPrimaryMcp<'s> {
+    stream: &'s mut TcpStream,
+    deadline: Instant,
+    pending: PrimaryMcpHeadAndPrefix,
+}
+
+impl PendingPrimaryMcp<'_> {
+    pub(super) fn head(&self) -> &RawRequestHead {
+        &self.pending.head
+    }
+
+    /// The caller must complete its independent authority gates first. No
+    /// request activation, dispatch, or authorization follows from framing.
+    pub(super) fn read_body(self) -> Result<RawPrimaryMcpRequest, RawHeadError> {
+        let Self {
+            stream,
+            deadline,
+            pending,
+        } = self;
+        if Instant::now() >= deadline {
+            return Err(RawHeadError::Deadline);
+        }
+        let message =
+            read_primary_mcp_body(pending, &mut |buf| read_before(stream, deadline, buf))?;
+        if Instant::now() >= deadline {
+            return Err(RawHeadError::Deadline);
+        }
+        Ok(message)
+    }
+}
+
+/// Separate real socket entry for the future primary MCP receiver. Existing
+/// configured metadata routing never calls this and remains bodyless. The
+/// caller must close the stream after refusal/one response; no pipelining.
+pub(super) fn receive_primary_mcp_head(
+    stream: &mut TcpStream,
+) -> Result<PendingPrimaryMcp<'_>, RawHeadError> {
+    let host = local_socket_host(stream)?;
+    let deadline = Instant::now() + HEAD_DEADLINE;
+    let pending = read_primary_mcp_head(&mut |buf| read_before(stream, deadline, buf), &host)?;
+    if Instant::now() >= deadline {
+        return Err(RawHeadError::Deadline);
+    }
+    Ok(PendingPrimaryMcp {
+        stream,
+        deadline,
+        pending,
+    })
+}
+
+#[cfg(test)]
+fn read_primary_mcp(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    host: &str,
+) -> Result<RawPrimaryMcpRequest, RawHeadError> {
+    let pending = read_primary_mcp_head(&mut read, host)?;
+    read_primary_mcp_body(pending, &mut read)
 }
 
 // Fixture-only parser entry; production callers must supply actual TCP custody.

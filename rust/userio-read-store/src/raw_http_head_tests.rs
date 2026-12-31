@@ -143,3 +143,123 @@ fn fragmented_reader_deadline_eof_and_aggregate_bound() {
         Err(RawHeadError::Deadline)
     ));
 }
+
+fn post_wire(target: &str, body: &[u8], extra: &str) -> Vec<u8> {
+    let mut wire = format!(
+        "POST {target} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {}\r\n{extra}\r\n",
+        body.len()
+    )
+    .into_bytes();
+    wire.extend_from_slice(body);
+    wire
+}
+
+#[test]
+fn primary_post_owns_one_exact_framed_body_without_changing_get() {
+    let body = br#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.accounts.list"}}"#;
+    let wire = post_wire(
+        "/mcp",
+        body,
+        "Authorization: Bearer fictional \r\nMcp-Method: tools/call\r\n",
+    );
+    for width in [1, 3, 4096] {
+        let mut cursor = Cursor::new(wire.clone());
+        let received = read_primary_mcp(
+            |buf| {
+                let count = buf.len().min(width);
+                cursor.read(&mut buf[..count])
+            },
+            HOST,
+        )
+        .unwrap();
+        assert_eq!(received.head().method(), "POST");
+        assert_eq!(received.head().raw_target(), "/mcp");
+        assert_eq!(authorization(received.head()), Some("Bearer fictional "));
+        assert_eq!(received.body(), body);
+        assert!(received
+            .head()
+            .header_pairs()
+            .any(|(name, value)| name.eq_ignore_ascii_case("Mcp-Method") && value == "tools/call"));
+    }
+    // The full existing metadata receiver remains bodyless.
+    let mut cursor = Cursor::new(wire);
+    assert!(read_head(|buf| cursor.read(buf)).is_err());
+    let mut cursor = Cursor::new(wire_get());
+    assert!(read_primary_mcp(|buf| cursor.read(buf), HOST).is_err());
+}
+
+fn wire_get() -> Vec<u8> {
+    wire("")
+}
+
+#[test]
+fn primary_post_rejects_wrong_target_bad_length_duplicates_and_trailing_bytes() {
+    let payload = br#"{"id":1}"#;
+    for target in ["/mcp?x=1", "/mcp/", "/MCP", "/other"] {
+        let mut cursor = Cursor::new(post_wire(target, payload, ""));
+        assert!(read_primary_mcp(|buf| cursor.read(buf), HOST).is_err());
+    }
+    let valid = post_wire("/mcp", payload, "");
+    let prefix = format!("POST /mcp HTTP/1.1\r\nHost: {HOST}\r\n");
+    for fields in [
+        "", "Content-Length: 0\r\n", "Content-Length: -1\r\n",
+        "Content-Length: +8\r\n", "Content-Length: 1048577\r\n",
+        "Content-Length: 8\r\nContent-Length: 8\r\n",
+        "Content-Length: 8\r\nTransfer-Encoding: chunked\r\n",
+        "Content-Length: 8\r\nExpect: 100-continue\r\n",
+        "Content-Length: 8\r\nAuthorization: a\r\nAuthorization: a\r\n",
+        "Content-Length: 8\r\nOrigin: a\r\norigin: a\r\n",
+        "Content-Length: 8\r\nMcp-Method: tools/call\r\nmcp-method: tools/list\r\n",
+        "Content-Length: 8\r\nMcp-Protocol-Version: 2026-07-28\r\nmcp-protocol-version: 2025-06-18\r\n",
+        "Content-Length: 8\r\nContent-Type: application/json\r\ncontent-type: text/plain\r\n",
+        "Content-Length: 8\r\nMcp-Name: a\r\nmcp-name: b\r\n",
+        "Content-Length: 8\r\nAccept: a\r\naccept: b\r\n",
+        "Content-Length: 8\r\nSec-Fetch-Site: same-origin\r\nsec-fetch-site: none\r\n",
+    ] {
+        let mut raw = format!("{prefix}{fields}\r\n").into_bytes();
+        raw.extend_from_slice(payload);
+        let mut cursor = Cursor::new(raw);
+        assert!(read_primary_mcp(|buf| cursor.read(buf), HOST).is_err(), "{fields}");
+    }
+    let mut short = Cursor::new(valid[..valid.len() - 1].to_vec());
+    assert!(read_primary_mcp(|buf| short.read(buf), HOST).is_err());
+    let mut longer = valid;
+    longer.extend_from_slice(b"trailing");
+    let mut cursor = Cursor::new(longer);
+    assert!(read_primary_mcp(|buf| cursor.read(buf), HOST).is_err());
+    assert!(matches!(
+        read_primary_mcp(|_| Err(io::Error::from(io::ErrorKind::TimedOut)), HOST),
+        Err(RawHeadError::Deadline)
+    ));
+}
+
+#[test]
+fn actual_loopback_socket_keeps_pending_head_before_body_and_same_stream() {
+    use std::{io::Write, net::TcpListener, sync::mpsc, thread};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let body =
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"fictional.тест"}}"#
+            .as_bytes();
+    let (release, wait) = mpsc::channel();
+    let client = thread::spawn(move || {
+        let mut socket = TcpStream::connect(address).unwrap();
+        write!(socket, "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\nOrigin: http://{address}\r\n\r\n", body.len()).unwrap();
+        // No body can exist in the socket until the receiver returns its
+        // pending head. This exercises the actual receive path, not Cursor.
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        socket.write_all(body).unwrap();
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    let pending = receive_primary_mcp_head(&mut stream).unwrap();
+    assert_eq!(pending.head().raw_target(), "/mcp");
+    assert!(pending
+        .head()
+        .header_pairs()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Origin")));
+    release.send(()).unwrap();
+    let message = pending.read_body().unwrap();
+    assert_eq!(message.body(), body);
+    assert_eq!(message.head().method(), "POST");
+    client.join().unwrap();
+}
