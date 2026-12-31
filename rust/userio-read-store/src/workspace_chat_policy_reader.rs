@@ -325,6 +325,10 @@ pub(crate) mod chat_list;
 #[allow(dead_code)]
 pub(crate) mod exclusions;
 
+#[path = "workspace_claim_log_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod claim_log;
+
 #[cfg(test)]
 mod tests {
     use super::*;
