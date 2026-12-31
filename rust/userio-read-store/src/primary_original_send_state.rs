@@ -154,6 +154,25 @@ pub(crate) fn reconciled_response(
         "reason":reason,"delivery_confirmed":confirmed,"retry_allowed":false,
         "evidence":{"attempt_id":c.draft,"channel":c.source}})
 }
+fn record_reconcile_audit(
+    tx: &Transaction<'_>,
+    c: &ReconcileClaim,
+    status: &str,
+    state: &str,
+    resolution: &str,
+    reason: &str,
+    encoded: &str,
+    now: f64,
+) -> Result<(), PrepareTextError> {
+    let d = &c.original;
+    if tx.execute("INSERT INTO main.draft_delivery_reconciliation_events(user_id,draft_id,checked_at,automatic,previous_status,previous_delivery_state,new_status,new_delivery_state,resolution,reason,evidence_json) VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10)",params![d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded])?!=1{return Err(PrepareTextError::Changed);}
+    let event = tx.last_insert_rowid();
+    let audited:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.draft_delivery_reconciliation_events WHERE event_id=?1 AND user_id=?2 AND draft_id=?3 AND checked_at=?4 AND automatic=0 AND previous_status=?5 AND previous_delivery_state=?6 AND new_status=?7 AND new_delivery_state=?8 AND resolution=?9 AND reason=?10 AND evidence_json=?11)",params![event,d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded],|r|r.get(0))?;
+    if !audited {
+        return Err(PrepareTextError::Changed);
+    }
+    Ok(())
+}
 pub(crate) fn persist_reconcile(
     tx: &Transaction<'_>,
     c: &ReconcileClaim,
@@ -176,6 +195,22 @@ pub(crate) fn persist_reconcile(
     fields.insert("attempt_id".into(), json!(d.draft));
     fields.insert("channel".into(), json!(d.source));
     let encoded = serde_json::to_string(&evidence).map_err(|_| PrepareTextError::Changed)?;
+    // A GET with no exact match while the original provider call is still
+    // active cannot rewrite its immutable evidence or scheduled fence.
+    // The audit is durable; the original persisted claim remains eligible
+    // for its own eventual positive receipt or unknown transition.
+    if receipt.is_none() && c.status == "sending" && c.state == "claimed" {
+        if !exact_claim(tx, d)? {
+            return Err(PrepareTextError::Changed);
+        }
+        record_reconcile_audit(tx, c, &c.status, &c.state, "unknown", reason, &encoded, now)?;
+        if !exact_claim(tx, d)? {
+            return Err(PrepareTextError::Changed);
+        }
+        return Ok(
+            json!({"ok":true,"resolution":"unknown","draft_id":d.draft,"status":c.status,"reason":reason,"retry_allowed":false,"evidence":{"attempt_id":d.draft,"channel":d.source}}),
+        );
+    }
     let (status, state, resolution) = if receipt.is_some() {
         ("approved", "delivered", "delivered")
     } else {
@@ -209,10 +244,16 @@ pub(crate) fn persist_reconcile(
     {
         return Err(PrepareTextError::Changed);
     }
-    if tx.execute("INSERT INTO main.draft_delivery_reconciliation_events(user_id,draft_id,checked_at,automatic,previous_status,previous_delivery_state,new_status,new_delivery_state,resolution,reason,evidence_json) VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10)",params![d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded])?!=1{return Err(PrepareTextError::Changed);}
-    let event = tx.last_insert_rowid();
-    let audited:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.draft_delivery_reconciliation_events WHERE event_id=?1 AND user_id=?2 AND draft_id=?3 AND checked_at=?4 AND automatic=0 AND previous_status=?5 AND previous_delivery_state=?6 AND new_status=?7 AND new_delivery_state=?8 AND resolution=?9 AND reason=?10 AND evidence_json=?11)",params![event,d.owner,d.draft,now,c.status,c.state,status,state,resolution,reason,encoded],|r|r.get(0))?;
-    if !audited {
+    record_reconcile_audit(tx, c, status, state, resolution, reason, &encoded, now)?;
+    // Audit insertion is itself a write boundary; recheck the selected
+    // conversation and receipt after it, not just before it.
+    let final_match:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.drafts d JOIN main.conversations c ON d.user_id=c.user_id AND d.conversation_id=c.id
+      WHERE d.user_id=?1 AND d.id=?2 AND d.conversation_id=?3 AND d.body=?4 AND d.status=?5 AND d.delivery_state=?6
+      AND d.delivery_attempt_generation=?7 AND d.delivery_evidence_json=?8 AND d.delivery_last_checked_at=?9 AND d.delivery_reason=?10
+      AND d.outbox_receipt IS ?11 AND d.approved_at IS ?12 AND d.sending_at IS ?13 AND d.delivery_next_check_at IS NULL
+      AND d.schedule_date IS NULL AND c.source=?14 AND c.account_ref=?15 AND c.peer_id=?16 AND c.route_id=?17)",
+      params![d.owner,d.draft,d.chat,d.body,status,state,d.generation,encoded,now,reason,observed.2,observed.7,observed.8,d.source,d.account,d.peer,d.route],|r|r.get(0))?;
+    if !final_match {
         return Err(PrepareTextError::Changed);
     }
     Ok(if let Some(receipt) = receipt {
