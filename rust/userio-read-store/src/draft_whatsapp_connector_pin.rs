@@ -118,6 +118,28 @@ pub(crate) fn pin_whatsapp_connector_attempt(
     body: &str,
 ) -> Result<(), WhatsappPinError> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    pin_whatsapp_connector_attempt_in_transaction(
+        &tx,
+        owner,
+        draft_id,
+        account_ref,
+        peer_id,
+        generation,
+        body,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn pin_whatsapp_connector_attempt_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    draft_id: &str,
+    account_ref: &str,
+    peer_id: &str,
+    generation: i64,
+    body: &str,
+) -> Result<(), WhatsappPinError> {
     let previous = scoped(
         read_exact(&tx, owner, draft_id)?.ok_or(WhatsappPinError::ChangedClaim)?,
         account_ref,
@@ -150,7 +172,6 @@ pub(crate) fn pin_whatsapp_connector_attempt(
     if observed.as_deref() != Some(encoded.as_str()) {
         return Err(WhatsappPinError::ChangedClaim);
     }
-    tx.commit()?;
     Ok(())
 }
 

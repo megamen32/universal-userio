@@ -12,7 +12,6 @@ use crate::{
     AdmittedOwner, ReadStore,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde_json::Value;
 use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,15 +148,15 @@ fn checked_send(db: &Connection, owner: &str) -> Result<(), PrimaryWriteError> {
     Ok(())
 }
 
-pub(crate) fn execute_stored_write<E>(
+pub(crate) fn execute_stored_write<T, E>(
     connection: &mut Connection,
     bearer: &str,
     read_outer: &VerifiedStoredToken<'_>,
     read_inner: &VerifiedStoredToken<'_>,
     operation: PrimaryWriteOperation,
     mut clock: impl FnMut() -> f64,
-    effect: impl FnOnce(&Transaction<'_>, &AdmittedOwner<'_>, f64) -> Result<Value, E>,
-) -> Result<Value, E>
+    effect: impl FnOnce(&Transaction<'_>, &AdmittedOwner<'_>, f64) -> Result<T, E>,
+) -> Result<T, E>
 where
     E: From<PrimaryWriteError> + From<rusqlite::Error>,
 {
@@ -194,7 +193,7 @@ where
     Ok(result)
 }
 
-pub(crate) fn execute_configured_write<E>(
+pub(crate) fn execute_configured_write<T, E>(
     connection: &mut Connection,
     policy: &SelectedAuthStartup,
     authorization: &str,
@@ -203,8 +202,8 @@ pub(crate) fn execute_configured_write<E>(
     read_inner: &VerifiedConfiguredOwner<'_>,
     operation: PrimaryWriteOperation,
     mut clock: impl FnMut() -> f64,
-    effect: impl FnOnce(&Transaction<'_>, &AdmittedOwner<'_>, f64) -> Result<Value, E>,
-) -> Result<Value, E>
+    effect: impl FnOnce(&Transaction<'_>, &AdmittedOwner<'_>, f64) -> Result<T, E>,
+) -> Result<T, E>
 where
     E: From<PrimaryWriteError> + From<rusqlite::Error>,
 {

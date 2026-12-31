@@ -292,7 +292,7 @@ fn has_table(tx: &Connection, name: &str) -> Result<bool, PrepareTextError> {
         .is_some())
 }
 
-fn ensure_plain_readback(
+pub(crate) fn ensure_plain_readback(
     tx: &Connection,
     owner: &AdmittedOwner<'_>,
     draft_id: &str,

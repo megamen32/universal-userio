@@ -19,7 +19,7 @@ semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/
 sms-native-provider-config = ["dep:userio-provider-http"]
 raw-http-transport = ["dep:httparse"]
 
-whatsapp-native-draft-send = ["dep:userio-provider-http"]
+whatsapp-native-draft-send = ["dep:userio-provider-http", "dep:url"]
 
 [dependencies]
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"], optional = true }

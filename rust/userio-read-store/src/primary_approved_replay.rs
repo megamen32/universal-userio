@@ -17,9 +17,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
 pub(crate) struct ApprovedReplayRequest<'a> {
-    draft_id: &'a str,
-    body: &'a str,
-    chat: &'a str,
+    pub(crate) draft_id: &'a str,
+    pub(crate) body: &'a str,
+    pub(crate) chat: &'a str,
 }
 
 fn python_space(c: char) -> bool {

@@ -31,6 +31,8 @@ pub(crate) struct SelectedAuthStartup {
     proxy: String,
     visitors: AutoAccountHosts,
     inbound: InboundStartupSelection,
+    #[cfg(feature = "whatsapp-native-draft-send")]
+    whatsapp: Option<WhatsappStartup>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -56,7 +58,100 @@ impl EmptyInboundRegistrationWitness<'_> {
     }
 }
 
+#[cfg(feature = "whatsapp-native-draft-send")]
+struct WhatsappStartup {
+    base: String,
+    owner: String,
+    account: String,
+}
+
+/// Exact immutable selected local registry/bridge. No raw bearer/config
+/// accessor or caller-supplied endpoint; only original scoped effects.
+#[cfg(feature = "whatsapp-native-draft-send")]
+pub(crate) struct SelectedWhatsappBridge<'a> {
+    selected: &'a WhatsappStartup,
+    token: &'a str,
+}
+#[cfg(feature = "whatsapp-native-draft-send")]
+impl SelectedWhatsappBridge<'_> {
+    pub(crate) fn accepts(&self, owner: &str, account: &str) -> bool {
+        self.selected.owner == owner && self.selected.account == account
+    }
+    pub(crate) fn send_once(&self, scope: [&str; 4], text: &str) -> Result<String, ()> {
+        if !self.accepts(scope[1], scope[2]) {
+            return Err(());
+        }
+        userio_provider_http::whatsapp_text_send::send_original_text(
+            &self.selected.base,
+            self.token,
+            std::time::Duration::from_secs(30),
+            scope,
+            text,
+        )
+        .map_err(|_| ())
+    }
+    pub(crate) fn read_original(&self, scope: [&str; 4]) -> Result<Option<serde_json::Value>, ()> {
+        if !self.accepts(scope[1], scope[2]) {
+            return Err(());
+        }
+        userio_provider_http::whatsapp_original_status::read_original_status(
+            &self.selected.base,
+            self.token,
+            std::time::Duration::from_secs(30),
+            scope,
+        )
+        .map_err(|_| ())
+    }
+}
+
+#[cfg(feature = "whatsapp-native-draft-send")]
+fn select_whatsapp_startup(registry: &str, bridge: &str, demo: &str) -> Option<WhatsappStartup> {
+    // Narrow actual existing registry branch only, never infer a fallback
+    // account. Other/multiple registrations (or demo routing) retain legacy.
+    if !demo.trim().is_empty() {
+        return None;
+    }
+    let entries: Vec<serde_json::Value> = serde_json::from_str(registry).ok()?;
+    if entries.len() != 1 {
+        return None;
+    }
+    let entry = entries.first()?.as_object()?;
+    if entry.len() != 3 || entry.get("adapter")?.as_str()? != "whatsapp-reply" {
+        return None;
+    }
+    let owner = entry.get("user_id")?.as_str()?.to_owned();
+    let account = entry.get("account_ref")?.as_str()?.to_owned();
+    if owner.is_empty() || account.is_empty() {
+        return None;
+    }
+    let base = bridge.trim().trim_end_matches('/').to_owned();
+    let url = url::Url::parse(&base).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return None;
+    }
+    Some(WhatsappStartup {
+        base,
+        owner,
+        account,
+    })
+}
+
 impl SelectedAuthStartup {
+    #[cfg(feature = "whatsapp-native-draft-send")]
+    pub(crate) fn selected_whatsapp_bridge(&self) -> Option<SelectedWhatsappBridge<'_>> {
+        Some(SelectedWhatsappBridge {
+            selected: self.whatsapp.as_ref()?,
+            token: &self.service,
+        })
+    }
+
     pub(crate) fn match_service(
         &self,
         authorization: &str,
@@ -93,7 +188,23 @@ impl SelectedAuthStartup {
 /// Read only the four established names, never enumerate the environment.
 pub(crate) fn select_current_process_auth_startup() -> Result<SelectedAuthStartup, AuthStartupError>
 {
-    select_auth_startup(|name| Ok(std::env::var_os(name)))
+    let mut selected = select_auth_startup(|name| Ok(std::env::var_os(name)))?;
+    #[cfg(feature = "whatsapp-native-draft-send")]
+    {
+        if std::env::var("USERIO_API_TOKEN").ok().as_deref() == Some(selected.service.as_str())
+            && !selected.service.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+        {
+            let registry = std::env::var("USERIO_CONNECTORS_V1").unwrap_or_default();
+            let bridge = std::env::var("USERIO_WHATSAPP_BRIDGE_URL").unwrap_or_default();
+            let demo = std::env::var_os("USERIO_AIRLOCK_DEMO_USER_ID")
+                .map(|v| v.into_string().ok())
+                .unwrap_or_else(|| Some(String::new()));
+            if let Some(demo) = demo {
+                selected.whatsapp = select_whatsapp_startup(&registry, &bridge, &demo);
+            }
+        }
+    }
+    Ok(selected)
 }
 
 fn text(value: Option<OsString>) -> Result<Option<String>, AuthStartupError> {
@@ -145,7 +256,24 @@ fn select_auth_startup(
         proxy,
         visitors,
         inbound,
+        #[cfg(feature = "whatsapp-native-draft-send")]
+        whatsapp: None,
     })
+}
+
+#[cfg(all(test, feature = "whatsapp-native-draft-send"))]
+pub(crate) fn fictional_whatsapp_auth_startup(
+    service: &str,
+    base: &str,
+    owner: &str,
+    account: &str,
+) -> Result<SelectedAuthStartup, AuthStartupError> {
+    let mut selected = fictional_auth_startup(service, "")?;
+    let registry =
+        serde_json::json!([{"user_id":owner,"account_ref":account,"adapter":"whatsapp-reply"}])
+            .to_string();
+    selected.whatsapp = select_whatsapp_startup(&registry, base, "");
+    Ok(selected)
 }
 
 #[cfg(test)]
