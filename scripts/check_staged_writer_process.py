@@ -86,8 +86,91 @@ def check(binary: Path) -> None:
         assert durable.is_file() and durable.stat().st_mode & 0o777 == 0o600
         assert json.loads(durable.read_text())["binary_sha256"] == binary_digest
 
+def check_activated_primary(binary: Path) -> None:
+    import http.client
+    import selectors
+    import time
+    with tempfile.TemporaryDirectory(prefix="userio-activated-stage-") as raw:
+        root = Path(raw).resolve()
+        source, stage, evidence = [root / n for n in ("source", "stage", "evidence")]
+        for directory in (source, stage, evidence):
+            directory.mkdir(mode=0o700)
+        backup = source / "closed-backup.sqlite3"
+        with sqlite3.connect(backup) as db:
+            db.executescript("""
+            CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+                password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+                role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,auth_kind TEXT NOT NULL DEFAULT 'password');
+            CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
+                created_at REAL NOT NULL,revoked_at REAL,kind TEXT NOT NULL DEFAULT 'personal',
+                token_type TEXT NOT NULL DEFAULT 'access',expires_at REAL,oauth_client_id TEXT,scope TEXT);
+            CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,
+                PRIMARY KEY(user_id,key));
+            INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+            INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
+            INSERT INTO user_preferences VALUES('fictional-owner','capability:read','1',1);
+            """)
+            for identifier, token, scope in (("fixture-full","fictional-personal","full_access"), ("fixture-read","fictional-readonly","read_only")):
+                db.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,expires_at,scope) VALUES(?,'fictional-owner',?,1,4102444800,?)",
+                           (identifier, hashlib.sha256(token.encode()).digest(), scope))
+        db.close()
+        backup.chmod(0o600)
+        digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+        process = subprocess.Popen([str(binary), "--serve-staged-writer", str(backup), digest, str(stage), str(evidence), "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, "USERIO_API_TOKEN":"fictional-stage-service", "USERIO_INBOUND_CONNECTORS":"[]",
+                 "USERIO_DB_PATH":str(root / "must-not-open.sqlite3")})
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                assert selector.select(30), "no staged listener"
+                line = process.stdout.readline().decode().strip()
+            assert line.startswith("USERIO_NATIVE_LISTEN=127.0.0.1:"), (line, process.poll())
+            port = int(line.rsplit(":",1)[1])
+            def request(auth, name, args, expected):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    c.request("POST","/mcp",json.dumps({"jsonrpc":"2.0","id":9,"method":"tools/call",
+                        "params":{"name":name,"arguments":args}}),
+                        {"Authorization":"Bearer "+auth,"Accept":"application/json","Content-Type":"application/json","Sec-Fetch-Site":"same-origin"})
+                    reply=c.getresponse()
+                    body=json.loads(reply.read())
+                    assert reply.status == expected, (reply.status,body)
+                    return body
+                finally: c.close()
+            def triage(auth, args):
+                return request(auth,"userio.workspace.triage.set",args,200)["result"]["structuredContent"]
+            def read(auth):
+                return request(auth,"userio.workspace.triage.get",{},200)["result"]["structuredContent"]
+            assert triage("fictional-stage-service",{"enabled":False})["ok"] is True
+            assert read("fictional-stage-service")["settings"]["enabled"] is False
+            assert triage("fictional-personal",{"threshold":0.55})["ok"] is True
+            assert read("fictional-personal")["settings"]["threshold"] == 0.55
+            request("fictional-readonly","userio.workspace.triage.set",{"enabled":True},503)
+            request("fictional-wrong","userio.workspace.triage.set",{"enabled":True},503)
+            health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+            health.request("GET","/readyz")
+            assert health.getresponse().status == 503
+            health.close()
+        finally:
+            process.terminate()
+            try: _, err = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill(); _, err=process.communicate()
+        assert process.returncode == 0, err.decode(errors="replace")
+        candidate=stage / "native-writer-restore.sqlite3"
+        with sqlite3.connect(f"{candidate.as_uri()}?mode=ro",uri=True) as db:
+            assert db.execute("SELECT enabled,threshold FROM workspace_triage_settings WHERE user_id='fictional-owner'").fetchone()==(0,0.55)
+            assert db.execute("PRAGMA user_version").fetchone()==(1,)
+        db.close()
+        assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
+        assert not (root/"must-not-open.sqlite3").exists()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, type=Path)
-    check(parser.parse_args().binary.resolve())
+    binary=parser.parse_args().binary.resolve()
+    check(binary)
+    check_activated_primary(binary)
