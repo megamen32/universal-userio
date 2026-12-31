@@ -123,6 +123,9 @@ impl BoundProviderTlsContext<'_, '_, '_, '_, '_, '_, '_> {
     }
 }
 
+#[path = "semantic_provider_http_agents.rs"]
+mod provider_http_agents;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::super::super::super::super::tests::{

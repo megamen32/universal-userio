@@ -51,6 +51,21 @@ pub enum EndpointScheme {
     Https,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SemanticHttpOperation {
+    QdrantSearch,
+    Embedding,
+}
+
+impl SemanticHttpOperation {
+    pub(crate) fn response_limit(self) -> usize {
+        match self {
+            Self::QdrantSearch => QDRANT_RESPONSE_LIMIT,
+            Self::Embedding => EMBEDDING_RESPONSE_LIMIT,
+        }
+    }
+}
+
 /// Endpoint syntax only, never trusted origin/connection/TLS evidence. No
 /// Debug/Display or public URL getter. Legacy supports HTTP and HTTPS; a future
 /// actual provider transport must independently prove the selected host, TLS
@@ -60,6 +75,7 @@ pub struct UntrustedSemanticEndpoint {
     exact_target: String,
     scheme: EndpointScheme,
     timeout_seconds: u64,
+    operation: SemanticHttpOperation,
 }
 
 impl UntrustedSemanticEndpoint {
@@ -68,6 +84,9 @@ impl UntrustedSemanticEndpoint {
     }
     pub fn timeout_seconds(&self) -> u64 {
         self.timeout_seconds
+    }
+    pub(crate) fn operation(&self) -> SemanticHttpOperation {
+        self.operation
     }
     // Reserved for a future actual trusted provider transport in this crate.
     // The value remains untrusted shape; no public operation is attached.
@@ -83,6 +102,7 @@ fn python_strip(value: &str) -> &str {
 fn checked_endpoint(
     raw: String,
     timeout_seconds: u64,
+    operation: SemanticHttpOperation,
 ) -> Result<UntrustedSemanticEndpoint, SemanticHttpShapeError> {
     use SemanticHttpShapeError::InvalidEndpoint;
     // Refuse ambiguous transformations, userinfo, query, fragment and
@@ -120,6 +140,7 @@ fn checked_endpoint(
         exact_target: raw,
         scheme,
         timeout_seconds,
+        operation,
     })
 }
 
@@ -142,6 +163,7 @@ pub fn qdrant_search_endpoint(
     checked_endpoint(
         format!("{base}/collections/{collection}/points/search"),
         QDRANT_SEARCH_TIMEOUT_SECONDS,
+        SemanticHttpOperation::QdrantSearch,
     )
 }
 
@@ -169,7 +191,11 @@ pub fn embedding_endpoint(
     } else {
         format!("{base}/v1/embeddings")
     };
-    checked_endpoint(target, embedding_timeout_seconds(selected_timeout))
+    checked_endpoint(
+        target,
+        embedding_timeout_seconds(selected_timeout),
+        SemanticHttpOperation::Embedding,
+    )
 }
 
 fn read_bounded(

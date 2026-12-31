@@ -10,3 +10,6 @@ pub mod semantic_endpoint_contract;
 
 #[cfg(feature = "semantic-custom-ca")]
 pub mod semantic_tls_contract;
+
+#[cfg(feature = "semantic-custom-ca")]
+pub mod semantic_http_agent;
