@@ -174,6 +174,23 @@ class QuestionCallRoute:
             for attempt_id in self.store.due():
                 self.dial(attempt_id)
 
+    def close_unservable(self):
+        """Finish waiting attempts that can no longer be dialled; never dials.
+
+        Used when the route is enabled but its configuration is incomplete:
+        an attempt of another store generation, or past not_after, must still
+        reach a terminal state instead of staying "admitted" forever.
+        """
+        with self._drain:
+            now = self.clock()
+            for attempt_id in self.store.due():
+                row = self.store.get(attempt_id)
+                reason = ('store_generation_changed' if row['store_generation'] != self.config.store_generation
+                          else 'not_after_passed' if now >= row['not_after'] else '')
+                if reason:
+                    self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'),
+                                      reason, frm=('admitted',))
+
     def dial(self, attempt_id) -> dict:
         row = self.store.get(attempt_id)
         if row is None:

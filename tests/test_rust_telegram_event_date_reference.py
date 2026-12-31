@@ -74,9 +74,12 @@ def message_reference():
     branch=next(n for n in event.body if isinstance(n,ast.If) and isinstance(n.test,ast.Compare)
                 and isinstance(n.test.left,ast.Name) and n.test.left.id=="kind"
                 and isinstance(n.test.comparators[0],ast.Constant) and n.test.comparators[0].value=="new_message")
-    end=next(i for i,n in enumerate(branch.body) if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call)
-             and isinstance(n.value.func,ast.Attribute) and n.value.func.attr=="update")
-    code=compile(ast.Module(body=branch.body[:end],type_ignores=[]),"<legacy new-message metadata>","exec")
+    # Capture the completed metadata envelope before any store interaction.
+    # Incoming voice events now branch before ingestion, so result.update is
+    # no longer the boundary of this pure legacy reference.
+    end=next(i for i,n in enumerate(branch.body) if isinstance(n,ast.Assign)
+             and any(isinstance(t,ast.Name) and t.id=="envelope" for t in n.targets))
+    code=compile(ast.Module(body=branch.body[:end+1],type_ignores=[]),"<legacy new-message metadata>","exec")
     prefix=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_ingest_locked")
     stop=next(i for i,n in enumerate(prefix.body) if isinstance(n,ast.Assign)
               and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="owned")

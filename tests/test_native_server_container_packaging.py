@@ -73,6 +73,10 @@ def test_native_server_inactive_image_artifact_and_selector():
         assert select_image_targets.select([path]) == expected
     for path in NOT_COPIED:
         assert not runtime_release.native_server_source(path)
+    assert 'COPY --chmod=0755 scripts/userio_hermes_dispatcher.py /opt/userio-migration-deps/userio_hermes_dispatcher.py' in backend
+    assert 'COPY --chmod=u=rwX,go=rX scripts/userio_hermes_dispatcher_lib/ /opt/userio-migration-deps/userio_hermes_dispatcher_lib/' in backend
+    for path in ('scripts/userio_hermes_dispatcher.py', 'scripts/userio_hermes_dispatcher_lib/common.py'):
+        assert select_image_targets.select([path]) == ('backend', 'voice', 'portable-voice')
     assert "rust/userio-native-server/target" in (ROOT / ".dockerignore").read_text().splitlines()
     for path, digest in select_image_targets.REVIEWED.items():
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
@@ -287,8 +291,7 @@ def test_marker_gates_historical_manifest_context_and_source_hash_order(tmp_path
     for relative in (*runtime_release._REQUIRED_PATHS, CORE_MARKER, *SOURCES, *NOT_COPIED):
         write(root, relative)
     before = commit(root, "source exists but not packaged")
-    with patch.object(container_release, "ROOT", root), patch.object(
-            container_release, "_dispatcher_input", lambda: (b"fictional dispatcher", "fixture-sha")), patch.dict(
+    with patch.object(container_release, "ROOT", root), patch.dict(
             sys.modules, {"runtime_release": runtime_release}):
         old = runtime_release.build_manifest(root, revision=before, container_native=True)
         old_paths = container_release.backend_recovery_hash_paths(before, {})

@@ -93,3 +93,10 @@ def test_a_broken_file_reaches_nobody(world, change):  # noqa: F811
         kind='draft', conversation_id='room', peer_ref='42', text=TEXT, reply_to=None, attachments=files)))
     assert not answer['ok'] and answer['error']['effect'] == 'none'
     assert host.sent == []
+
+
+def test_session_host_has_media_download_operation():
+    from pathlib import Path
+    account = (Path(__file__).parent / 'src' / 'account.rs').read_text()
+    assert '"download"' in account
+    assert '"download_media"' in account

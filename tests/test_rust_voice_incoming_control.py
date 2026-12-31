@@ -49,7 +49,7 @@ class NativeIncomingControl(unittest.IsolatedAsyncioTestCase):
             denied = await self.accept(controller, wrong)
             self.assertFalse(denied["ok"])
             self.assertIn("incoming socket", denied["error"])
-            incoming.assert_called_once_with("decoded-fixture-caller")
+            incoming.assert_called_once_with("decoded-fixture-caller", host_route_admitted=True)
             outbound.assert_not_awaited()
             matrix.assert_not_awaited()
         self.assertEqual(seen, [good, wrong])

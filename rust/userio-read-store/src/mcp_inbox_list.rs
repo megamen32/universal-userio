@@ -113,6 +113,7 @@ fn prepare_inbox(arguments: &Value) -> Result<InboxSelection, InboxError> {
                         | "sms"
                         | "chatgpt"
                         | "max"
+                        | "yandex"
                         | "dion"
                 ) {
                     return Err(Unsupported);

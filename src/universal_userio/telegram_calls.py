@@ -14,11 +14,11 @@ import uuid
 from .contracts import InboxMessage
 from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 from .matrix_calls import _close_claim, _generation_proof, _read_claim, _sync_claim
+from .telegram_call_relay import DEFAULT_CONTROL_SOCKET, PREFIX
 from .telegram_terminal_receipt import (DISCARD_RECEIPT, relay_call_peer,
                                         validated_discard, terminal_missed_proof)
 
 ROOT = Path('/var/lib/universal-userio/telegram-calls')
-PREFIX = '/userio/telegram/calls/'
 _NOTICEPLACE_SCOPE_AUTHORITY = object()
 FENCE_MARKER = '.noticeplace-telegram-generation'
 FENCE_CLOSE_TYPE = 'noticeplace-telegram-close-fenced-v1'
@@ -263,14 +263,13 @@ class TelegramCalls:
             if folder.exists():
                 raise ValueError('call request conflict')
             account = self._account(user_id, account_ref)
-            provider = self.service.messenger_providers.get(account_ref)
+            provider = getattr(self.service, 'telegram_call_relays', {}).get(account_ref)
             if not account or not provider or provider.authorized_user!=user_id:
                 raise PermissionError('existing account-bound Telegram relay required')
             if self.active: raise RuntimeError('a Telegram call is already active')
-            # A fresh read verifies the existing sender; it never creates a client.
-            provider._capabilities()
-            if provider.account_ref!=account_ref or provider.sender_id!=account_ref.split(':',1)[1]:
+            if provider.account_ref != account_ref:
                 raise ValueError('relay caller identity changed')
+            provider.verify(target)
             if _fence_generation is not None:
                 self.validate_generation(_fence_generation, proof)
             else:
@@ -346,7 +345,8 @@ class TelegramCalls:
             await asyncio.to_thread(provider._request,'POST',PREFIX+'start',{
                 'admission_id':record['admission_id'],'account_id':record['account_ref'],
                 'recipient_id':record['target'],'purpose':record['purpose']})
-            reader,writer=await asyncio.open_unix_connection('/run/agentcall/control.sock',limit=65536)
+            reader,writer=await asyncio.open_unix_connection(
+                getattr(provider, 'control_socket', DEFAULT_CONTROL_SOCKET), limit=65536)
             call={'admission_id':record['admission_id'],'user_id':record['target'],
                   'agent_context':record.get('agent_context', {}),
                   'history_account_ref':record['account_ref'],'peer_label':'Собеседник',

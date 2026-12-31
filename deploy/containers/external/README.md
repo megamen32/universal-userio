@@ -1,10 +1,14 @@
 # Site add-ons
 
-Empty in the public repository, and the images build and work without it.
+The public dispatcher source and its sibling package live under
+`scripts/userio_hermes_dispatcher.py` and `scripts/userio_hermes_dispatcher_lib/`.
+The release context copies these exact pinned public Git objects into this
+layout; the backend image also copies the public sources directly. The
+standalone entry remains at `/opt/userio-migration-deps/userio_hermes_dispatcher.py`.
+No external private repository is required by the public build. Runtime
+credentials and optional installation-specific configuration remain outside
+Git and build inputs.
 
-`scripts/container_release.py context` puts private add-ons of one installation
-here inside its release context. The Dockerfile copies them when they exist:
-
-- `userio_hermes_dispatcher.py`: automatic triage of one owner.
-- `agentcall_secretary_voice.py`: adapter to an external Secretary voice API.
-  UserIO loads it only when `EXMANAGER_VOICE_URL` or its configuration file is set.
+An optional installation-specific Secretary voice adapter may be provided by
+its operator at runtime; it is not part of the public dispatcher package.
+UserIO loads it only when its explicit voice configuration is set.

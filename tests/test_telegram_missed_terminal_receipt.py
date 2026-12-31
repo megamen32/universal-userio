@@ -151,7 +151,7 @@ def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_cal
     if mode=='sync_failure':
         monkeypatch.setattr(telegram_calls, '_sync_claim', Mock(side_effect=OSError('synthetic fsync failure')))
     service._telegram_calls = telegram_calls.TelegramCalls(service, root)
-    service.messenger_providers = {}
+    service.telegram_call_relays = {}
     result = fenced(service)
     assert result['call_id'] == call_id and result['request_id'] == request_id
     assert result['store_generation'] == GEN
