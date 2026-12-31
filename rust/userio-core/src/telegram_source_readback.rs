@@ -102,6 +102,15 @@ pub(crate) fn observe<'a>(
     if scope.contains(&Equality::Unavailable) {
         return Observation::ScopeUnavailable;
     }
+    match structural_refusal(target, page) {
+        Some(reason) => Observation::Refused(reason),
+        None => Observation::NoRefusalObserved,
+    }
+}
+
+/// The exact first-row structure refusal, not receipt scope or authority.
+/// The existing scoped observer above still requires all evidence first.
+fn structural_refusal(target: &Target<'_>, page: &Value) -> Option<Refusal> {
     // Never use a later row: the bounded page starts below the requested
     // reference, so a deleted message may yield an older first row.
     let Some(row) = page
@@ -110,17 +119,17 @@ pub(crate) fn observe<'a>(
         .and_then(|rows| rows.first())
         .and_then(Value::as_object)
     else {
-        return Observation::Refused(Refusal::ProviderSourceNotFound);
+        return Some(Refusal::ProviderSourceNotFound);
     };
     if row.get("message_ref").and_then(Value::as_str) != Some(target.message)
         || row.get("service").is_some_and(truthy)
     {
-        return Observation::Refused(Refusal::ProviderSourceNotFound);
+        return Some(Refusal::ProviderSourceNotFound);
     }
     if row.get("peer_ref").and_then(Value::as_str) != Some(target.peer)
         || row.get("outgoing").and_then(Value::as_bool).is_none()
     {
-        return Observation::Refused(Refusal::ProviderSourceMismatch);
+        return Some(Refusal::ProviderSourceMismatch);
     }
     // Content is not projected, retained, or returned: only the legacy
     // normalized nonempty text shape is observed on the existing receipt.
@@ -129,10 +138,13 @@ pub(crate) fn observe<'a>(
         .and_then(Value::as_str)
         .is_some_and(|v| !python_trim(v).is_empty())
     {
-        return Observation::Refused(Refusal::ProviderSourceHasNoText);
+        return Some(Refusal::ProviderSourceHasNoText);
     }
-    Observation::NoRefusalObserved
+    None
 }
+
+#[path = "telegram_registry_response.rs"]
+pub(crate) mod registry_response;
 
 #[path = "telegram_source_request_bound.rs"]
 pub(crate) mod request_bound;
