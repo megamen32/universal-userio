@@ -1,8 +1,9 @@
 //! Existing owner feedback UPDATE source only. The real authenticated writer
 //! must recheck the owner, send gate, principal-derived actor and completed
 //! record in its transaction and require exactly one changed row.
-//! No feedback readback, draft expiry/body, worker, ignore_chat continuation,
-//! actual write, grant, or success receipt is produced.
+//! This pure proposal itself produces no write or receipt. Its separate
+//! private store effect verifies feedback metadata only, not the full legacy
+//! triage projection, draft expiry/body, or ignore_chat policy continuation.
 use crate::AdmittedOwner;
 use serde_json::Value;
 
@@ -128,3 +129,6 @@ pub(crate) fn propose(
         pending,
     })
 }
+
+#[path = "workspace_triage_feedback_store.rs"]
+pub(crate) mod store;
