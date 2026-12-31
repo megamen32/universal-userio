@@ -158,51 +158,9 @@ fn account_current(
     }
     Ok(())
 }
-fn conversation(
-    db: &Connection,
-    owner: &str,
-    account: SelectedIngressAccount<'_>,
-    peer: &str,
-) -> Result<String, InboundWriteError> {
-    use InboundWriteError::{Scope, Unsupported};
-    let (query,key)=match account{
-        SelectedIngressAccount::Max{..}=>("SELECT id,conversation_kind,peer_id FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND account_ref=?3 COLLATE BINARY AND peer_id=?4 COLLATE BINARY LIMIT 2",peer.to_owned()),
-        SelectedIngressAccount::Gmail{..}=>{
-            // Modern IMAP's stored peer_id is commonly empty: the native
-            // key is exact mailbox source + ASCII sender casefold, not a
-            // cross-account alias or an invented provider peer.
-            if !peer.is_ascii() || userio_core::native_himalaya_sender::canonical_sender_address(peer).ok().flatten().as_deref()!=Some(peer){return Err(Unsupported)}
-            let folded=peer.to_ascii_lowercase();
-            let key=userio_core::peer_identity::conversation_key(userio_core::peer_identity::PeerLexemes{
-                source:account.source(),account_ref:account.account_ref(),peer_id:"",sender:peer,sender_folded:&folded,telegram_numeric_peer:false,native_sms:false,
-            });
-            ("SELECT id,conversation_kind,peer_id FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND account_ref=?3 COLLATE BINARY AND conversation_key=?4 COLLATE BINARY LIMIT 2",key)
-        }
-    };
-    let mut statement = db.prepare(query)?;
-    let mut rows = statement.query(params![owner, account.source(), account.account_ref(), key])?;
-    let row = rows.next()?.ok_or(Unsupported)?;
-    let id: String = row.get(0)?;
-    let kind: String = row.get(1)?;
-    let actual_peer: String = row.get(2)?;
-    let peer_matches = match account {
-        SelectedIngressAccount::Max { .. } => actual_peer == peer,
-        SelectedIngressAccount::Gmail { .. } => {
-            actual_peer.is_empty()
-                || actual_peer == peer
-                || actual_peer == peer.to_ascii_lowercase()
-        }
-    };
-    if id.is_empty()
-        || !matches!(kind.as_str(), "direct" | "group" | "channel")
-        || (matches!(account, SelectedIngressAccount::Gmail { .. }) && kind != "direct")
-        || !peer_matches
-        || rows.next()?.is_some()
-    {
-        return Err(Scope);
-    }
-    Ok(id)
-}
+#[path = "configured_inbound_conversation.rs"]
+mod selected_conversation;
+use selected_conversation::{conversation, ensure_first_contact};
 #[derive(Clone, PartialEq)]
 struct MessageState {
     conversation: String,

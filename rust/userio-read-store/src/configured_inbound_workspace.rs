@@ -13,7 +13,7 @@ pub(super) struct ConversationState {
     peer: String,
     key: String,
     route: String,
-    identity: String,
+    identity: Option<String>,
     mode: String,
 }
 pub(super) fn conversation_state(

@@ -1,5 +1,5 @@
-//! Complete ordinary text-only selected ingress page. Existing exact
-//! conversations only; attachment-bearing or stale MAX attachment rows need
+//! Complete ordinary text-only selected ingress page. Exact existing or
+//! first-contact conversations; attachment-bearing or stale MAX rows need
 //! their separate canonical provider effect and never advance this cursor.
 use super::*;
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ pub(in crate::configured_owner_principal) struct CompleteTextIngressRow<'a> {
     pub(in crate::configured_owner_principal) message: InboundMessageRow<'a>,
     pub(in crate::configured_owner_principal) sender_name: &'a str,
     pub(in crate::configured_owner_principal) conversation_title: &'a str,
+    pub(in crate::configured_owner_principal) conversation_kind: &'a str,
 }
 /// Staged all ordinary text effects and cursor CAS in the same savepoint.
 /// Durable completion additionally requires the actual active writer's commit
@@ -126,12 +127,12 @@ fn stage_complete_text_rows(
         if matches!(account, SelectedIngressAccount::Max { .. }) && prior_attachments != 0 {
             return Err(Unsupported);
         }
-        let cid = conversation(db, owner, account, msg.peer_id)?;
-        let before = conversation_state(db, owner, &cid)?;
         let now = clock()?;
         if !now.is_finite() {
             return Err(Scope);
         }
+        let cid = ensure_first_contact(db, owner, account, msg, row.conversation_kind, now)?;
+        let before = conversation_state(db, owner, &cid)?;
         let inserted_before = receipt.inserted;
         let outcome = apply_row(
             db,

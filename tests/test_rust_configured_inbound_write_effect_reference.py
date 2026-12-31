@@ -33,5 +33,5 @@ def test_modern_gmail_exact_email_label_and_selected_recheck_inside_savepoint():
     assert body.index("savepoint()")<body.index("after(&phase)")<body.index("phase.commit()")
 
 def test_modern_gmail_conversation_uses_account_sender_key():
-    source=(RUST/"configured_inbound_write.rs").read_text()
-    assert "conversation_key=?4" in source and "canonical_sender_address" in source
+    source=(RUST/"configured_inbound_conversation.rs").read_text()
+    assert "conversation_key=?2" in source and "canonical_sender_address" in source

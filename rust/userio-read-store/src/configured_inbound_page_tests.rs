@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::Connection;
 fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,enabled INTEGER,can_read INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));INSERT INTO provider_accounts VALUES('owner','max:10','max',1,1,'connector:fixture');CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,updated_at REAL,route_id TEXT,identity_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','direct','max:max:10:20','old',1,'route','identity','approve');CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));INSERT INTO user_preferences VALUES('owner','max-personal:max:10:20','1',1);").unwrap();
+    db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,enabled INTEGER,can_read INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));INSERT INTO provider_accounts VALUES('owner','max:10','max',1,1,'connector:fixture');CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,updated_at REAL,route_id TEXT,identity_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','direct','max:max:10:20','old',1,'route','identity','approve');CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));INSERT INTO user_preferences VALUES('owner','max-personal:max:10:20','1',1);").unwrap();
     db
 }
 fn row<'a>(id: &'a str, reconciliation: bool) -> CompleteTextIngressRow<'a> {
@@ -24,6 +24,7 @@ fn row<'a>(id: &'a str, reconciliation: bool) -> CompleteTextIngressRow<'a> {
         },
         sender_name: "",
         conversation_title: "",
+        conversation_kind: "direct",
     }
 }
 fn account() -> SelectedIngressAccount<'static> {
@@ -185,5 +186,78 @@ fn actual_ordinary_body_placeholder_reconciliation_and_edit_readback() {
             .unwrap(),
         30.0
     );
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_first_contact_creates_exact_policy_and_replays_same_conversation() {
+    let mut db = fixture();
+    db.execute_batch("DELETE FROM conversations;INSERT INTO identities VALUES('owner','max','sender','identity-1');INSERT INTO reply_rules VALUES('owner','identity-1','max','stored-route','suggest');").unwrap();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(10.0)).unwrap();
+    let actual: (String, String, Option<String>, String) = tx
+        .query_row(
+            "SELECT id,route_id,identity_id,response_mode FROM conversations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(actual.0,"conv_fb75bef35181a5d4011d5ad8");
+    assert_eq!(
+        (&actual.1, &actual.2, &actual.3),
+        (
+            &"stored-route".to_owned(),
+            &Some("identity-1".to_owned()),
+            &"suggest".to_owned()
+        )
+    );
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM conversations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        tx.query_row("SELECT id FROM conversations", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        actual.0
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM conversations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn actual_modern_gmail_first_contact_empty_peer_and_refuses_foreign_alias() {
+    let mut db = fixture();
+    db.execute_batch("INSERT INTO provider_accounts VALUES('owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email',1,1,'connector:fixture');").unwrap();
+    let tx = db.transaction().unwrap();
+    let account = SelectedIngressAccount::Gmail {
+        account_ref: "email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        credential_ref: "connector:fixture",
+    };
+    let mut mail = row("email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa:1:2", true);
+    mail.message.peer_id = "Alice@example.test";
+    mail.message.sender = "Alice@example.test";
+    tx.execute(
+        "INSERT INTO contact_address_aliases VALUES('owner','alice@example.test','c')",
+        [],
+    )
+    .unwrap();
+    assert!(stage_complete_text_rows(&tx, "owner", account, &[mail], &mut || Ok(10.0)).is_err());
+    tx.execute("DELETE FROM contact_address_aliases", [])
+        .unwrap();
+    let mut mail = row("email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa:1:2", true);
+    mail.message.peer_id = "Alice@example.test";
+    mail.message.sender = "Alice@example.test";
+    stage_complete_text_rows(&tx, "owner", account, &[mail], &mut || Ok(10.0)).unwrap();
+    assert_eq!(tx.query_row("SELECT route_id,identity_id,peer_id FROM conversations WHERE source='email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?))).unwrap(),("email-read-only".to_owned(),None,String::new()));
     tx.rollback().unwrap();
 }
