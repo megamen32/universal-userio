@@ -25,7 +25,7 @@ def test_existing_pure_planner_reused_behind_retained_owner_observation():
     assert "MissingCompleteWriterSnapshot" in source
     assert "MissingObservedOrderProof" in source
     assert "rusqlite" not in source and "execute(" not in source
-    assert "MissingPostBasePhase::WorkspacePolicyRowsAndMarker" in (READ/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (READ/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def test_existing_fictional_snapshot_key_proposals_never_merge():
     fixture=ROOT/"rust/userio-core/tests/fixtures/historical_workspace_identity_plan.json"

@@ -8,6 +8,7 @@ ORDER=[
  ("ContactNames","migrate_contact_names_schema"),
  ("SecretaryLegacyRebuildOrCurrent","stage_secretary_schema"),
  ("WorkspaceFlags","stage_workspace_event_flags"),
+ ("WorkspacePolicyRows","stage_isolated_workspace_policy"),
  ("MessageReadColumns","stage_message_read_columns"),
  ("MessageOutboxReceipt","stage_message_outbox_receipt"),
  ("UnreadIndex","stage_message_unread_index"),
@@ -30,7 +31,7 @@ def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     assert "self.base.transaction" in text
     assert ".rollback()" in text
     assert "transaction.commit()" not in text
-    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","WorkspacePolicyRowsAndMarker","WorkspaceEventBackfillAndQueueTime","ConversationSummariesMaintenance","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
+    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","ConversationSummariesMaintenance","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
         assert "MissingPostBasePhase::"+gap in text
 
 def test_real_legacy_relative_order():

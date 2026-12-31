@@ -18,7 +18,7 @@ def test_proposal_remains_owner_scoped_and_uncommittable():
         "MissingVerifiedWriterOwner", "MissingPolicyEligibilityProof"):
         assert fragment in text
     assert "rusqlite" not in text and "execute(" not in text and "UPDATE " not in text
-    assert "MissingPostBasePhase::WorkspacePolicyRowsAndMarker" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def legacy_sql():
     source=STORE.read_text().split("def _workspace_policy_migration(self)",1)[1].split("legacy_rows =",1)[0]

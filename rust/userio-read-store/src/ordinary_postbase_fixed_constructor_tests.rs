@@ -34,11 +34,14 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
             ContactNames,
             SecretaryLegacyRebuildOrCurrent,
             WorkspaceFlags,
+            WorkspacePolicyRows,
             MessageReadColumns,
             MessageOutboxReceipt,
             UnreadIndex,
             TelegramState,
+            WorkspaceEventBackfill,
             WorkspaceQueuedAtMetadata,
+            WorkspaceQueueTimeAssignment,
             WorkspaceBatches,
             LexicalStructure,
             SemanticV1,
@@ -186,14 +189,38 @@ fn actual_pending_constructor_writes_workspace_event_marker_and_queue_time_only_
     let pending=pending.stage_postbase_fixed().unwrap();
     assert!(pending.observed().contains(&PostBaseStage::WorkspaceEventBackfill));
     assert!(pending.observed().contains(&PostBaseStage::WorkspaceQueueTimeAssignment));
-    assert!(!pending.missing().contains(&MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime));
-    assert!(pending.missing().contains(&MissingPostBasePhase::WorkspacePolicyRowsAndMarker));
+    assert!(pending.missing().contains(&MissingPostBasePhase::WritableCustody));
     let retained=&pending.additives.base.transaction;
     let observed:(String,i64,f64)=retained.query_row("SELECT message_id,eligible,queued_at FROM workspace_events",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(observed.0,"message");
     assert_eq!(observed.1,1);
     assert!(observed.2.is_finite() && observed.2>0.0);
     assert!(retained.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key='workspace_events_backfilled_v1')",[],|r|r.get::<_,bool>(0)).unwrap());
+    pending.rollback().unwrap();
+    assert!(names(&db).is_empty());
+    assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+}
+
+
+#[test]
+fn actual_pending_constructor_executes_policy_then_event_markers_for_unmigrated_fixture() {
+    let mut db=Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA user_version=7").unwrap();
+    let mut tx=db.transaction().unwrap();
+    stage_auth_schema(&mut tx).unwrap();
+    let pending=stage_ordinary_base(tx).unwrap();
+    pending.transaction.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+         VALUES('fixture-owner','chat','key','route','sms','sender',0);
+         INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at)
+         VALUES('fixture-owner','sms','message','chat','sender','fixture body','incoming',1);"
+    ).unwrap();
+    let pending=pending.stage_additives().unwrap().stage_postbase_fixed().unwrap();
+    let retained=&pending.additives.base.transaction;
+    assert_eq!(retained.query_row("SELECT conversation_kind FROM conversations",[],|r|r.get::<_,String>(0)).unwrap(),"direct");
+    assert_eq!(retained.query_row("SELECT eligible FROM workspace_events",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    assert_eq!(retained.query_row("SELECT COUNT(*) FROM settings WHERE key IN ('workspace_conversation_kind_backfilled_v1','workspace_events_backfilled_v1') AND value='1'",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+    assert!(pending.missing().contains(&MissingPostBasePhase::WritableCustody));
     pending.rollback().unwrap();
     assert!(names(&db).is_empty());
     assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);

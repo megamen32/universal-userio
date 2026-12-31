@@ -21,6 +21,7 @@ use crate::{
         workspace_event_backfill_effect::{
             stage_isolated_workspace_event_backfill, stage_isolated_workspace_queue_time,
         },
+        workspace_policy_effect::{stage_isolated_workspace_policy, WorkspacePolicyEffectError},
         workspace_queued_at_migration::{
             stage_workspace_queued_at_metadata, QueuedAtMetadataStage,
         },
@@ -34,6 +35,7 @@ pub(crate) enum PostBaseStage {
     ContactNames,
     SecretaryLegacyRebuildOrCurrent,
     WorkspaceFlags,
+    WorkspacePolicyRows,
     MessageReadColumns,
     MessageOutboxReceipt,
     UnreadIndex,
@@ -52,8 +54,6 @@ pub(crate) enum PostBaseStage {
 pub(crate) enum MissingPostBasePhase {
     OwnerBootstrapAndLegacyConversion,
     IndexVersionMarker,
-    WorkspacePolicyRowsAndMarker,
-    WorkspaceEventBackfillAndQueueTime,
     ConversationSummariesMaintenance,
     LexicalReadyMarkerAndExistingSchemaProof,
     WritableCustody,
@@ -61,20 +61,6 @@ pub(crate) enum MissingPostBasePhase {
 const MISSING: &[MissingPostBasePhase] = &[
     MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
     MissingPostBasePhase::IndexVersionMarker,
-    MissingPostBasePhase::WorkspacePolicyRowsAndMarker,
-    MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime,
-    MissingPostBasePhase::ConversationSummariesMaintenance,
-    MissingPostBasePhase::LexicalReadyMarkerAndExistingSchemaProof,
-    MissingPostBasePhase::WritableCustody,
-];
-
-// Only the isolated legacy skip branch with an existing policy marker and
-// actual event marker/queue readback can omit that backfill gap. The policy
-// migration itself remains unported, and this is not writer authority.
-const MISSING_AFTER_EVENT_BACKFILL: &[MissingPostBasePhase] = &[
-    MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
-    MissingPostBasePhase::IndexVersionMarker,
-    MissingPostBasePhase::WorkspacePolicyRowsAndMarker,
     MissingPostBasePhase::ConversationSummariesMaintenance,
     MissingPostBasePhase::LexicalReadyMarkerAndExistingSchemaProof,
     MissingPostBasePhase::WritableCustody,
@@ -83,7 +69,7 @@ const MISSING_AFTER_EVENT_BACKFILL: &[MissingPostBasePhase] = &[
 fn stage_fixed_subset(
     tx: &mut Transaction<'_>,
     unchanged_marker: i64,
-) -> Result<(Vec<PostBaseStage>, QueuedAtMetadataStage, bool), OrdinaryBaseObservationError> {
+) -> Result<(Vec<PostBaseStage>, QueuedAtMetadataStage), OrdinaryBaseObservationError> {
     use PostBaseStage::*;
     require_isolated(tx)?;
     let before: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
@@ -103,33 +89,37 @@ fn stage_fixed_subset(
             outcome
         }};
     }
-    // Existing legacy constructor, store.py 293 onward. Existing exact
-    // secretary rebuild now participates in this same isolated transaction.
-    // No global marker, policy classification, eligibility or later backfill.
+    // Existing legacy constructor, store.py 293 onward. Exact secretary
+    // rebuild and workspace policy/event rows participate in this isolated
+    // transaction; no global user_version marker, deployment or write grant.
     fixed!(IndexCleanup, stage_index_overhead_cleanup(tx));
     fixed!(ContactNames, migrate_contact_names_schema(tx));
     fixed!(
         SecretaryLegacyRebuildOrCurrent,
         stage_secretary_schema(tx)
     );
-    fixed!(WorkspaceFlags, stage_workspace_event_flags(tx));
-    // Legacy workspace policy row/marker phase remains absent.
+    let flags = fixed!(WorkspaceFlags, stage_workspace_event_flags(tx));
+    fixed!(WorkspacePolicyRows, stage_isolated_workspace_policy(tx,&flags,|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|value|value.as_secs_f64()).map_err(|_|WorkspacePolicyEffectError::InvalidClock)
+    }));
     fixed!(MessageReadColumns, stage_message_read_columns(tx));
     fixed!(MessageOutboxReceipt, stage_message_outbox_receipt(tx));
     fixed!(UnreadIndex, stage_message_unread_index(tx));
     fixed!(TelegramState, stage_telegram_state_schema(tx));
     // Actual legacy event rows/marker only after the isolated observed
-    // prior policy marker. Fresh policy migration is still missing.
+    // prior policy marker. A missing marker after that phase is an error.
     let backfill = stage_isolated_workspace_event_backfill(tx)
         .map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed(WorkspaceEventBackfill))?;
-    if backfill.completed() {
-        observed.push(WorkspaceEventBackfill);
+    if !backfill.completed() {
+        return Err(OrdinaryBaseObservationError::PostBaseStageFailed(WorkspaceEventBackfill));
     }
+    observed.push(WorkspaceEventBackfill);
     let queued_at = fixed!(
         WorkspaceQueuedAtMetadata,
         stage_workspace_queued_at_metadata(tx)
     );
-    let sampled_at = if backfill.completed() && queued_at.added() {
+    let sampled_at = if queued_at.added() {
         Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed(WorkspaceQueueTimeAssignment))?
             .as_secs_f64())
@@ -138,9 +128,7 @@ fn stage_fixed_subset(
     };
     stage_isolated_workspace_queue_time(tx, &queued_at, backfill, sampled_at)
         .map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed(WorkspaceQueueTimeAssignment))?;
-    if backfill.completed() {
-        observed.push(WorkspaceQueueTimeAssignment);
-    }
+    observed.push(WorkspaceQueueTimeAssignment);
     fixed!(WorkspaceBatches, stage_workspace_batches_base(tx));
     // Summary maintenance remains absent. Fresh lexical structure only,
     // no marker and no prior-registration replacement.
@@ -152,7 +140,7 @@ fn stage_fixed_subset(
     if after != unchanged_marker {
         return Err(OrdinaryBaseObservationError::MarkerChanged);
     }
-    Ok((observed, queued_at, backfill.completed()))
+    Ok((observed, queued_at))
 }
 
 /// Noncommittable pending stage; no SQL executor, raw transaction, readiness
@@ -161,7 +149,6 @@ pub(crate) struct PendingPostBase<'a> {
     additives: PendingOrdinaryAdditives<'a>,
     observed: Vec<PostBaseStage>,
     queued_at: QueuedAtMetadataStage,
-    event_backfill_completed: bool,
 }
 
 #[derive(Debug)]
@@ -178,11 +165,10 @@ impl<'a> PendingOrdinaryAdditives<'a> {
     ) -> Result<PendingPostBase<'a>, OrdinaryBaseObservationError> {
         let marker = self.base.unchanged_marker;
         match stage_fixed_subset(&mut self.base.transaction, marker) {
-            Ok((observed, queued_at, event_backfill_completed)) => Ok(PendingPostBase {
+            Ok((observed, queued_at)) => Ok(PendingPostBase {
                 additives: self,
                 observed,
                 queued_at,
-                event_backfill_completed,
             }),
             Err(error) => {
                 self.base
@@ -200,11 +186,7 @@ impl PendingPostBase<'_> {
         &self.observed
     }
     pub(crate) fn missing(&self) -> &'static [MissingPostBasePhase] {
-        if self.event_backfill_completed {
-            MISSING_AFTER_EVENT_BACKFILL
-        } else {
-            MISSING
-        }
+        MISSING
     }
     pub(crate) fn queued_at_metadata(&self) -> &QueuedAtMetadataStage {
         &self.queued_at

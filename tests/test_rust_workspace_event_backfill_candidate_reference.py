@@ -20,7 +20,7 @@ def test_candidate_source_retains_exact_predicates_without_effects():
         "MissingPolicyEligibilityProof","MissingInsertAndSequenceProof"):
         assert fragment in source
     assert "rusqlite" not in source and "execute(" not in source and "INSERT " not in source
-    assert "MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def legacy_method():
     tree=ast.parse(STORE.read_text())

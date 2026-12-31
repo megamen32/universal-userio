@@ -19,7 +19,7 @@ def test_candidate_only_scope_and_complete_snapshot_blocker():
         "MissingVerifiedWriterOwner","MissingCompleteWriterSnapshot","MissingPolicyEligibilityProof"):
         assert fragment in text
     assert "rusqlite" not in text and "execute(" not in text and "UPDATE " not in text
-    assert "MissingPostBasePhase::WorkspacePolicyRowsAndMarker" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def legacy_sql():
     body=STORE.read_text().split("def _workspace_policy_migration(self)",1)[1]

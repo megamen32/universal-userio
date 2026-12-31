@@ -497,3 +497,5 @@ mod tests {
 pub(crate) mod workspace_queued_at_migration;
 #[path = "workspace_event_backfill_effect.rs"]
 pub(crate) mod workspace_event_backfill_effect;
+#[path = "workspace_policy_effect.rs"]
+pub(crate) mod workspace_policy_effect;

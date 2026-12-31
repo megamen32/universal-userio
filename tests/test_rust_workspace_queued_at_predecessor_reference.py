@@ -21,7 +21,7 @@ def test_actual_pending_metadata_stage_and_global_backfill_stays_blocked():
     assert "BACKFILL_TEMPLATE" not in stage and "ADD_QUEUED_AT" in stage
     body=(RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
     assert body.index("stage_workspace_queued_at_metadata(tx)")<body.index("stage_workspace_batches_base(tx)")
-    assert "MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime" in body
+    assert "MissingPostBasePhase::WritableCustody" in body
     assert "queued_at" in (RUST/"workspace_secretary_base_schema.rs").read_text()
 
 def legacy_block():

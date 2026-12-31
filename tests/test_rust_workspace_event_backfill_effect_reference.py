@@ -33,7 +33,8 @@ def test_selected_ordered_candidate_sql_and_marker_rollback():
 def test_actual_postbase_writes_only_after_policy_marker_and_before_queue_assignment():
     scope=(RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
     assert scope.index("stage_telegram_state_schema(tx)")<scope.index("stage_isolated_workspace_event_backfill(tx)")<scope.index("stage_workspace_queued_at_metadata(tx)")<scope.index("stage_isolated_workspace_queue_time(")
-    assert "MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime" in scope
+    assert "MissingPostBasePhase::WorkspaceEventBackfillAndQueueTime" not in scope
+    assert "MissingPostBasePhase::WritableCustody" in scope
     effect=(RUST/"workspace_event_backfill_effect.rs").read_text()
     assert "workspace_conversation_kind_backfilled_v1" in effect
     assert "workspace_events_backfilled_v1" in effect

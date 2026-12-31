@@ -19,7 +19,7 @@ def test_composition_reuses_actual_proposal_stages_in_order_without_authority():
     for blocker in ("MissingVerifiedWriterOwner","MissingCompleteWriterSnapshot","MissingObservedOrderProof","MissingPolicyEligibilityProof","MissingMarkerProof"):
         assert blocker in source
     assert "rusqlite" not in source and "execute(" not in source
-    assert "MissingPostBasePhase::WorkspacePolicyRowsAndMarker" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def reference():
     return runpy.run_path(str(ROOT/"tests/test_rust_historical_workspace_identity_plan_reference.py"))
