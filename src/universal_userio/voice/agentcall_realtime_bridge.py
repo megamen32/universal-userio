@@ -3877,25 +3877,6 @@ def native_failure_answer(error):
     return f'Сервис вернул ошибку. Сообщение: {_bounded_voice_field(error, 240)}.'
 
 
-class SpeechChunkBudget:
-    """Size ready speech from observed render time and playable audio, not tokens."""
-    def __init__(self):
-        self.characters = 0
-        self.duration = 0.0
-        self.render_seconds = 0.0
-
-    def observe(self, characters, duration, render_seconds):
-        self.characters += characters
-        self.duration += duration
-        self.render_seconds = render_seconds
-
-    def target_chars(self, coverage_seconds):
-        rate = self.characters / max(.001, self.duration)
-        # Enough speech to cover another serial render, growing with audio
-        # already playing/ready. Bounds protect one finite synthesis request.
-        return min(480, max(20, math.ceil(max(self.render_seconds, coverage_seconds) * rate)))
-
-
 async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_up, stop_playback,
                             *, peer_fields, acknowledgement=None, fixed_answer='',caller_timing=None):
     """Finite sentence/TTS pipeline; first PCM does not wait for the model tail."""
@@ -3908,7 +3889,8 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     speech_open = True
     timing = {}
     turn_started=time.monotonic()
-    chunk_budget = SpeechChunkBudget()
+    from universal_userio.voice.agentcall_speech_chunk_budget import create_speech_chunk_budget
+    chunk_budget=create_speech_chunk_budget()
     queued_audio_seconds = 0.0
     current_audio_seconds = 0.0
     playback_end_at = 0.0
@@ -3971,7 +3953,6 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     async def tts():
         nonlocal queued_audio_seconds
         pending_phrase = None
-        first = True
         try:
             while True:
                 phrase = pending_phrase if pending_phrase is not None else await phrases.get()
@@ -3982,7 +3963,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                     continue
                 finished = False
                 is_progress = isinstance(phrase, SpokenProgress)
-                if not first and not is_progress:
+                if chunk_budget.may_coalesce(is_progress):
                     coverage = max(0.0, playback_end_at-time.monotonic()) + current_audio_seconds + queued_audio_seconds
                     target = chunk_budget.target_chars(coverage)
                     while len(phrase) < target and not phrases.empty():
@@ -3990,11 +3971,8 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                         if following is None:
                             finished = True
                             break
-                        if isinstance(following, SpokenProgress):
-                            pending_phrase = following
-                            break
-                        if len(phrase)+1+len(following) > 480:
-                            pending_phrase = following
+                        if not chunk_budget.can_merge(len(phrase),len(following),isinstance(following,SpokenProgress)):
+                            pending_phrase=following
                             break
                         phrase += ' ' + following
                 timing.setdefault('progress_tts' if is_progress else 'first_tts', time.monotonic())
@@ -4014,7 +3992,6 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 queued_audio_seconds += duration
                 await bounded_put(audio, (phrase, pcm, duration), 'assistant audio')
                 content_ready.set()
-                first = False
                 if finished:
                     return
         finally:

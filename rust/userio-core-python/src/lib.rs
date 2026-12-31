@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_speech_chunk_budget_binding;
+use voice_speech_chunk_budget_binding::{voice_speech_chunk_budget,NativeVoiceSpeechChunkBudget};
 mod voice_sdk_prompt_binding;
 use voice_sdk_prompt_binding::voice_sdk_prompt;
 mod voice_sdk_turn_lifecycle_binding;
@@ -1157,6 +1159,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_class::<NativeVoiceSpeechChunkBudget>()?;
+    module.add_function(wrap_pyfunction!(voice_speech_chunk_budget, module)?)?;
     module.add_class::<NativeVoiceSdkTurnLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_sdk_turn_lifecycle, module)?)?;
     module.add_class::<NativeTelegramConnectorRpc>()?;

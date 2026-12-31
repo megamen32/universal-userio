@@ -107,6 +107,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_speech_chunk_budget;
+pub use voice_speech_chunk_budget::VoiceSpeechChunkBudget;
 mod voice_phrase_boundary;
 pub use voice_phrase_boundary::voice_phrase_cut;
 mod voice_sdk_prompt;
