@@ -1063,7 +1063,7 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
     let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
         .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
     primary.with_primary(|_,writer|{writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
-          ('fictional-owner','capability:read','1',0),('fictional-owner','capability:download','1',0)
+          ('fictional-owner','capability:read','1',0),('fictional-owner','capability:download','0',0)
           ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
           INSERT INTO user_search_settings(user_id,enabled,updated_at) VALUES('fictional-owner',0,1);
           INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
@@ -1079,6 +1079,7 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
           ('fictional-owner','sms','ignored','ignored-chat','Ignored Sender','ignored text','incoming',23),
           ('fictional-other','sms','foreign','foreign-chat','Foreign Sender','foreign text','incoming',24);
           INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason) VALUES
+          ('fictional-owner','allowed-chat','allow','fixture allow'),
           ('fictional-owner','ignored-chat','ignore','fixture ignore');
           INSERT INTO workspace_events(user_id,source,message_id,conversation_id,eligible) VALUES
           ('fictional-owner','sms','allowed-msg','allowed-chat',1),
@@ -1089,6 +1090,8 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
     ").unwrap();
         writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES('fixture-company-full','fictional-owner',?1,1,'personal','access','full_access')",
             [crate::private_token_digest::credential_digest("fictional-company-full").as_slice()]).unwrap();
+        writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES('fixture-company-restricted','fictional-owner',?1,1,'personal','access','read_only')",
+            [crate::private_token_digest::credential_digest("fictional-company-restricted").as_slice()]).unwrap();
     }).unwrap();
     let policy=crate::auth_startup_config::fictional_auth_startup("fictional-company-fetch","").unwrap();
     let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
@@ -1124,5 +1127,6 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
         identity("sms","sms:fixture","ignored-chat","allowed-msg"),
         "not-an-id".to_owned()
     ] { assert_eq!(fetch(id).body["result"]["structuredContent"],json!({"ok":false,"error":"not found"})); }
+    assert_ne!(call("fetch",json!({"id":id}),"fictional-company-restricted").body["result"]["structuredContent"]["text"],"actual private fixture text");
     assert_ne!(call("fetch",json!({"id":id}),"fictional-company-fetch").body["result"]["structuredContent"]["text"],"actual private fixture text");
 }

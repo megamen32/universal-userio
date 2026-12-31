@@ -50,6 +50,7 @@ pub(super) enum PrimaryReadTool {
     StoredChannelsList,
     StoredChannelRead,
     ExactCombinedSearch,
+    CompanyFetch,
     LiteralContactResolve,
     AccountsAdd,
     WorkspaceExclusionsList,
@@ -82,6 +83,7 @@ impl PrimaryReadTool {
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
             Some("userio.channels.read") => Ok(Self::StoredChannelRead),
             Some("userio.channels.search") => Ok(Self::ExactCombinedSearch),
+            Some("fetch") => Ok(Self::CompanyFetch),
             Some("userio.contacts.resolve") => Ok(Self::LiteralContactResolve),
             Some("userio.accounts.add") => Ok(Self::AccountsAdd),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
@@ -102,6 +104,7 @@ impl PrimaryReadTool {
             Self::StoredChannelsList => "userio.channels.list",
             Self::StoredChannelRead => "userio.channels.read",
             Self::ExactCombinedSearch => "userio.channels.search",
+            Self::CompanyFetch => "fetch",
             Self::LiteralContactResolve => "userio.contacts.resolve",
             Self::AccountsAdd => "userio.accounts.add",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
@@ -139,6 +142,7 @@ impl PrimaryReadTool {
             Self::StoredChannelRead => "channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
             Self::LiteralContactResolve => "account_ref, identifier",
             Self::AccountsAdd => "provider",
+            Self::CompanyFetch => "id",
             Self::ExactCombinedSearch => "query, search, channel, scope, mode, match_type, conversation_ids, conversation_id, message_id, account_ref, offset, limit, ignored_chats",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
@@ -478,7 +482,7 @@ fn read_primary_body(
                     )
                     .map_err(|_| unavailable())?
                 }
-                PrimaryReadTool::ExactCombinedSearch => return Err(unavailable()),
+                PrimaryReadTool::ExactCombinedSearch | PrimaryReadTool::CompanyFetch => return Err(unavailable()),
                 PrimaryReadTool::AccountsAdd => {
                     let username = match pair {
                         PrimaryPrincipalPair::Stored(_, inner) => inner.metadata().username(),
@@ -825,6 +829,7 @@ fn finish_private_primary_mcp_pending(
             PrimaryReadTool::StoredChannelsList
             | PrimaryReadTool::StoredChannelRead
             | PrimaryReadTool::ExactCombinedSearch
+            | PrimaryReadTool::CompanyFetch
             | PrimaryReadTool::WorkspacePolicyChatsList
             | PrimaryReadTool::StoredInbox
             | PrimaryReadTool::WorkspacePoll,
@@ -843,7 +848,9 @@ fn finish_private_primary_mcp_pending(
                 !s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
                     .is_empty()
             });
-    let body = if matches!(tool, PrimaryReadTool::ExactCombinedSearch) || list_search {
+    let body = if matches!(tool, PrimaryReadTool::CompanyFetch) {
+        company_fetch::fetch(store, search_cache.ok_or_else(unavailable)?, &pair, &arguments)?
+    } else if matches!(tool, PrimaryReadTool::ExactCombinedSearch) || list_search {
         let owner = pair.current_exact_search_owner(store, tool)?;
         let cache = search_cache.ok_or_else(unavailable)?;
         let mut body = super::configured_search_admission::primary_exact_mcp_search(
@@ -905,3 +912,6 @@ mod tests {
         }
     }
 }
+
+#[path = "primary_company_fetch.rs"]
+mod company_fetch;
