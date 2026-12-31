@@ -153,6 +153,135 @@ def test_quiet_history_retry_checks_current_account_admission(scenario,monkeypat
     assert w.poll_once()==0 and len(calls)==1 and len(rows())==1
 
 
+def test_restart_recovers_verified_history_in_quiet_sync(scenario,monkeypatch):
+    from universal_userio.matrix_calls import MatrixCalls
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and len(calls)==1 and rows()==[]
+    receipt_id=call_.receipt_id(account)
+    legacy=MatrixCalls(service,root=root).get(receipt_id,store.default_user_id)
+    assert legacy["answered"] is True and not legacy.get("history_event_written")
+    assert "credential_ref" not in legacy and "history_call_identity" not in legacy
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    monkeypatch.setattr(service,"receive",original)
+    for _ in range(2):
+        restarted=worker()
+        restarted.reader_factory=lambda *_:QuietReader()
+        assert restarted.poll_once()==0 and len(calls)==1 and len(rows())==1
+    assert MatrixCalls(service,root=root).get(receipt_id,store.default_user_id)["history_event_written"] is True
+
+
+def test_restart_history_pending_does_not_cross_owner_or_account(scenario,monkeypatch):
+    from types import SimpleNamespace
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and len(calls)==1 and rows()==[]
+    monkeypatch.setattr(service,"receive",original)
+    other=store.register_user("fixture-other-owner","fictional-test-password")
+    for user,account_id in ((store.default_user_id,"matrix:other-account"),
+                            (other.user_id,account)):
+        store.register_account(account_id=account_id,provider="matrix",display_name="Synthetic control",
+            can_read=True,can_reply=True,credential_ref="connector:synthetic",user_id=user)
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=0 WHERE user_id=? AND id=?",
+                                  (store.default_user_id,account))
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    def restarted():
+        w=worker()
+        w.reader_factory=lambda *_:QuietReader()
+        w.vault=SimpleNamespace(load=lambda *args,**kw: {
+            "homeserver":"https://fixture.invalid","access_token":"synthetic",
+            "matrix_user_id":QA_CALLEE,"device_id":"synthetic"})
+        return w
+
+    assert restarted().poll_once()==0 and len(calls)==1 and rows()==[]
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=1 WHERE user_id=? AND id=?",
+                                  (store.default_user_id,account))
+    assert restarted().poll_once()==0 and len(calls)==1 and len(rows())==1
+
+
+def test_verified_pending_is_durable_before_compatibility_copy(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original_write=mod.write_receipt
+    def fail_copy(*a,**kw):
+        raise OSError("synthetic compatibility copy failure")
+    monkeypatch.setattr(mod,"write_receipt",fail_copy)
+    assert worker().poll_once()==0 and len(calls)==1 and rows()==[]
+    receipt_id=call_.receipt_id(account)
+    assert mod.load_receipt(root,receipt_id) is None
+    monkeypatch.setattr(mod,"write_receipt",original_write)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    restarted=worker()
+    restarted.reader_factory=lambda *_:QuietReader()
+    assert restarted.poll_once()==0 and len(calls)==1 and len(rows())==1
+    assert mod.load_receipt(root,receipt_id)["history_event_written"] is True
+
+
+def test_legacy_receipt_without_durable_binding_not_guessed_on_restart(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and rows()==[]
+    receipt_id=call_.receipt_id(account)
+    record=mod.load_receipt(root,receipt_id)
+    legacy_root=root.parent/"legacy-calls"
+    mod.write_receipt(legacy_root,receipt_id,record)
+    monkeypatch.setattr(service,"receive",original)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    restarted=worker()
+    restarted.call_root=legacy_root
+    restarted.reader_factory=lambda *_:QuietReader()
+    assert restarted.poll_once()==0 and len(calls)==1 and rows()==[]
+    assert mod.load_receipt(legacy_root,receipt_id)==record
+
+
+def test_restart_history_pending_refuses_symlink(scenario,monkeypatch):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    original=service.receive
+    def fail(*a,**kw):
+        raise RuntimeError("synthetic history database failure")
+    monkeypatch.setattr(service,"receive",fail)
+    assert worker().poll_once()==1 and rows()==[]
+    pending=list(root.glob(".matrix-incoming-history-v1/*/*.json"))
+    assert len(pending)==1
+    exact=pending[0].read_bytes()
+    outside=root.parent/"outside.json"
+    outside.write_bytes(exact)
+    pending[0].unlink()
+    pending[0].symlink_to(outside)
+    monkeypatch.setattr(service,"receive",original)
+
+    class QuietReader:
+        def poll(self,cursor): return [],"quiet"
+
+    restarted=worker()
+    restarted.reader_factory=lambda *_:QuietReader()
+    assert restarted.poll_once()==0 and len(calls)==1 and rows()==[]
+    assert outside.read_bytes()==exact
+    assert pending[0].is_symlink()
+
+
 def test_unverified_receipt_never_projects_or_reanswers(scenario):
     mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
     valid[0]=False
