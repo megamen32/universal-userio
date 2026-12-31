@@ -350,6 +350,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/workspace_triage_feedback_proposal.rs',
+    'rust/userio-read-store/src/workspace_triage_feedback_update.sql',
     'rust/userio-read-store/src/webhook_status_read.rs',
     'rust/userio-read-store/src/webhook_status_read.sql',
     'rust/userio-read-store/src/webhook_status_read_tests.rs',
