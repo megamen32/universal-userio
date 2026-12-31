@@ -350,6 +350,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/hybrid_exact_selection.rs',
     'rust/userio-read-store/src/bounded_context_descriptor_producer.rs',
     'rust/userio-read-store/src/bounded_context_descriptor_producer_tests.rs',
     'rust/userio-read-store/src/configured_telegram_registry_token.rs',
