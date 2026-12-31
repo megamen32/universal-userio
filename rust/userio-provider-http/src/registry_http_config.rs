@@ -185,6 +185,9 @@ impl CheckedHttpConfig<'_> {
     }
 }
 
+#[path = "registry_http_process_source.rs"]
+mod process_source;
+
 #[cfg(test)]
 #[path = "registry_http_config_tests.rs"]
 mod tests;

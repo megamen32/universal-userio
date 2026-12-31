@@ -142,6 +142,49 @@ pub(crate) fn plan<'a>(
     Ok(groups)
 }
 
+fn error_code(error: ConfigError) -> &'static str {
+    match error {
+        ConfigError::InvalidConfiguration => "invalid connector configuration",
+        ConfigError::InvalidHttpDownloadPolicy => "invalid_http_download_policy",
+        ConfigError::MissingUserId => "missing_user_id",
+        ConfigError::MissingAccountRef => "missing_account_ref",
+    }
+}
+
+/// Pure nonsecret cross-crate shape check. It returns no configured account,
+/// endpoint, path, credential, executable config or permission.
+pub fn validate_registry_config_shape(
+    entries: &Value,
+    declared_local_adapters: &[&str],
+) -> Result<(), &'static str> {
+    plan(entries, declared_local_adapters)
+        .map(|_| ())
+        .map_err(error_code)
+}
+
+/// Pure exact-entry HTTP limit lookup for the caller's already retained
+/// configuration snapshot and scoped owner/account/index. No raw fields or
+/// account identity are returned. This is not a verified binding or grant.
+pub fn exact_registry_http_entry_limits(
+    entries: &Value,
+    declared_local_adapters: &[&str],
+    owner: &str,
+    account: &str,
+    slot: usize,
+) -> Result<Option<(u64, u64)>, &'static str> {
+    let groups = plan(entries, declared_local_adapters).map_err(error_code)?;
+    Ok(groups
+        .iter()
+        .find(|g| g.owner_ref == owner && g.account_ref == account)
+        .and_then(|g| {
+            g.entries.iter().find(|e| {
+                e.input_slot == slot
+                    && matches!(e.kind, EntryKind::HttpShapeRequiresConstructorValidation)
+            })
+        })
+        .map(|e| (e.limits.max_bytes, e.limits.max_index)))
+}
+
 #[cfg(test)]
 #[path = "connector_registry_config_metadata_tests.rs"]
 mod tests;
