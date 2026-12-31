@@ -349,9 +349,32 @@ fn copy_snapshot_into(
 }
 
 fn check_snapshot_integrity(copy: &Connection) -> Result<(), SnapshotError> {
+    // Every retained snapshot is of main only. Reject foreign databases and
+    // user-defined TEMP objects instead of silently omitting their checks.
+    let foreign: bool = copy
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main','temp') OR (name='temp' AND file<>''))",
+            [], |row| row.get(0),
+        )
+        .map_err(|_| SnapshotError::Storage)?;
+    let has_temp: bool = copy
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp')",
+            [], |row| row.get(0),
+        )
+        .map_err(|_| SnapshotError::Storage)?;
+    if foreign || (has_temp && copy.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)",
+        [], |row| row.get::<_, bool>(0),
+    ).map_err(|_| SnapshotError::Storage)?) {
+        return Err(SnapshotError::UnsafeSource);
+    }
     {
+        // Unqualified quick_check initializes SQLite's TEMP database even
+        // on an isolated anonymous copy; main.quick_check checks the copied
+        // database without changing the constructor's isolation evidence.
         let mut statement = copy
-            .prepare("PRAGMA quick_check")
+            .prepare("PRAGMA main.quick_check")
             .map_err(|_| SnapshotError::Storage)?;
         let mut rows = statement.query([]).map_err(|_| SnapshotError::Storage)?;
         let first = rows

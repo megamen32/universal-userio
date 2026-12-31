@@ -146,3 +146,31 @@ fn actual_snapshot_preserves_nondefault_page_size_across_multiple_steps() {
         196608
     );
 }
+
+#[test]
+fn actual_main_snapshot_integrity_preserves_isolation_and_refuses_other_schemas() {
+    fn schemas(db: &Connection) -> Vec<String> {
+        let mut query = db.prepare("PRAGMA database_list").unwrap();
+        let rows = query.query_map([], |row| row.get::<_, String>(1)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+    let main = Connection::open_in_memory().unwrap();
+    main.execute_batch("CREATE TABLE fixture(value INTEGER CHECK(value > 0)); INSERT INTO fixture VALUES(1);").unwrap();
+    assert_eq!(schemas(&main), ["main"]);
+    check_snapshot_integrity(&main).unwrap();
+    assert_eq!(schemas(&main), ["main"]);
+
+    main.execute_batch("PRAGMA ignore_check_constraints=ON; INSERT INTO fixture VALUES(-1); PRAGMA ignore_check_constraints=OFF;").unwrap();
+    assert!(matches!(check_snapshot_integrity(&main), Err(SnapshotError::InvalidSnapshot)));
+
+    let internal_temp = Connection::open_in_memory().unwrap();
+    internal_temp.execute_batch("CREATE TABLE fixture(value INTEGER); ALTER TABLE fixture RENAME TO renamed;").unwrap();
+    assert_eq!(schemas(&internal_temp), ["main", "temp"]);
+    check_snapshot_integrity(&internal_temp).unwrap();
+    internal_temp.execute_batch("CREATE TEMP TABLE fixture(value INTEGER)").unwrap();
+    assert!(matches!(check_snapshot_integrity(&internal_temp), Err(SnapshotError::UnsafeSource)));
+
+    let attached = Connection::open_in_memory().unwrap();
+    attached.execute_batch("CREATE TABLE fixture(value INTEGER); ATTACH DATABASE ':memory:' AS unrelated;").unwrap();
+    assert!(matches!(check_snapshot_integrity(&attached), Err(SnapshotError::UnsafeSource)));
+}
