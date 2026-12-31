@@ -20,6 +20,11 @@ use userio_provider_http::{
     semantic_http_agent::decode_semantic_http_response,
 };
 
+// Candidate has no caller and cannot replace the default guarded path.
+#[cfg(all(feature = "semantic-qdrant-keyed-reqwest", target_os = "linux"))]
+#[path = "semantic_provider_qdrant_keyed_candidate.rs"]
+mod keyed_candidate;
+
 const API_KEY_HEADER: &str = "api-key";
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -118,6 +118,36 @@ impl ConfiguredCaTlsContext {
     }
 }
 
+/// Non-executable builder transformation for the optional Linux candidate.
+#[cfg(all(feature = "semantic-qdrant-keyed-reqwest", target_os = "linux"))]
+pub enum KeyedHttpsTrust<'a> {
+    DefaultAbsentCa,
+    Configured(&'a ConfiguredCaTlsContext),
+}
+
+/// Exact same pinned rustls provider/roots; configured CA never merges default
+/// roots. No client construction, network, token or endpoint is accepted.
+#[cfg(all(feature = "semantic-qdrant-keyed-reqwest", target_os = "linux"))]
+pub fn configure_keyed_reqwest_tls(
+    builder: reqwest::blocking::ClientBuilder,
+    trust: KeyedHttpsTrust<'_>,
+) -> Result<reqwest::blocking::ClientBuilder, SemanticTlsConfigError> {
+    let config = match trust {
+        KeyedHttpsTrust::Configured(context) => (*context.config).clone(),
+        KeyedHttpsTrust::DefaultAbsentCa => {
+            let roots = RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|_| SemanticTlsConfigError::InvalidContext)?
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        }
+    };
+    Ok(builder.tls_backend_preconfigured(config))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +163,25 @@ mod tests {
         assert_eq!(configured_ca_tls_context(&two).unwrap().anchor_count, 2);
         // Builder configuration only, no build(), call() or handshake.
         let _configured = context.apply_to_ureq_builder(ureq::AgentBuilder::new());
+    }
+
+    #[cfg(all(feature = "semantic-qdrant-keyed-reqwest", target_os = "linux"))]
+    #[test]
+    fn optional_candidate_accepts_only_selected_opaque_trust_as_builder() {
+        let configured = configured_ca_tls_context(CA).unwrap();
+        assert_eq!(configured.anchor_count, 1);
+        assert!(configure_keyed_reqwest_tls(
+            reqwest::blocking::Client::builder(),
+            KeyedHttpsTrust::Configured(&configured),
+        )
+        .is_ok());
+        assert!(configure_keyed_reqwest_tls(
+            reqwest::blocking::Client::builder(),
+            KeyedHttpsTrust::DefaultAbsentCa,
+        )
+        .is_ok());
+        assert_eq!(configured.anchor_count, 1);
+        // No Client::build(), network or TLS handshake.
     }
 
     #[test]
