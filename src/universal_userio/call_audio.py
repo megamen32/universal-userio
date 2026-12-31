@@ -47,6 +47,7 @@ def _track_pcm_bytes(path, manifest_rate=None):
         raise CoreBindingError() from None
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        held_directory = os.fstat(directory)
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, 'rb', buffering=0) as stream:
             before = os.fstat(stream.fileno())
@@ -82,7 +83,11 @@ def _track_pcm_bytes(path, manifest_rate=None):
                     raise CoreBindingError()
             after = os.fstat(stream.fileno())
             named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            visible_directory = path.parent.stat(follow_symlinks=False)
             if (pcm_bytes is None or before.st_size != 44 + pcm_bytes
+                    or not stat.S_ISDIR(visible_directory.st_mode)
+                    or (held_directory.st_dev, held_directory.st_ino)
+                    != (visible_directory.st_dev, visible_directory.st_ino)
                     or not stat.S_ISREG(named.st_mode)
                     or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
                     != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)

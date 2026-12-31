@@ -90,6 +90,68 @@ class ArchiveTrackCore(unittest.TestCase):
                                 dict(common, manifest_rate=8000),
                                 dict(common, manifest_rate=8000)])
 
+    def test_selected_decode_refuses_directory_replaced_during_read(self):
+        old = self.root / "retained-fixture"
+        def evaluate(raw):
+            request = json.loads(raw)
+            self.folder.rename(old)
+            self.folder.mkdir()
+            # A different directory, same ordinary file size. The held fd
+            # alone cannot prove the path still publishes that receipt.
+            (self.folder / "caller.wav").write_bytes((old / "caller.wav").read_bytes())
+            return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                               "result":{"valid":True,"frames":40,"pcm_bytes":80}}).encode()
+        with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluate):
+            self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
+
+    def test_actual_capture_writer_canonical_for_all_supported_rates_and_partial(self):
+        import struct
+        from universal_userio.voice.agentcall_recording import CallRecorder
+        native = importlib.import_module("_userio_core").evaluate if os.environ.get(
+            "USERIO_TEST_NATIVE_CORE") == "1" else None
+        for rate in (8000, 12000, 16000, 24000, 32000, 44100, 48000):
+            for state in ("empty", "complete", "partial"):
+                with self.subTest(rate=rate, state=state):
+                    call_id = str(uuid.uuid4())
+                    rec = CallRecorder(call_id, "incoming",
+                                       {"accountRef":"fixture-account","peerRef":"fixture-peer"},
+                                       self.root, clock=lambda: 0.0, sample_rate=rate)
+                    if state != "empty":
+                        rec.incoming(b"\x01\x02" * 4)
+                        rec.outgoing(b"\x03\x04" * 4)
+                    if state == "partial":
+                        rec.fail("fixture")
+                    manifest = json.loads(rec.finish().read_text())
+                    self.assertEqual(manifest["complete"], state != "partial")
+                    frames = 0 if state == "empty" else 4
+                    size = 44 + 2 * frames
+                    canonical = struct.pack("<4sI4s4sIHHIIHH4sI",
+                        b"RIFF",size-8,b"WAVE",b"fmt ",16,1,1,rate,rate*2,2,16,b"data",frames*2)
+                    for track in ("caller", "assistant"):
+                        path = rec.path / (track + ".wav")
+                        with path.open("rb") as stream:
+                            self.assertEqual(stream.read(44), canonical)
+                        self.assertEqual(path.stat().st_size, size)
+                    seen = []
+                    def evaluate(raw):
+                        request = json.loads(raw)
+                        self.assertEqual(request["operation"], "archive.decode_wav_header")
+                        data = request["input"]
+                        self.assertEqual(bytes(data["header"]), canonical)
+                        self.assertEqual(data["initial_file_bytes"], size)
+                        seen.append(data["manifest_rate"])
+                        if native:
+                            return native(raw)
+                        return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                                           "result":{"valid":True,"frames":frames,"pcm_bytes":2*frames}}).encode()
+                    with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluate):
+                        self.assertEqual(call_audio.recorded_track_bytes(call_id, root=self.root), 2*frames)
+                        result = call_audio.recording(self.conversation,
+                            dict(self.message,sender=call_id), self.root)
+                        self.assertEqual(result["complete"], state != "partial")
+                        self.assertEqual(result["duration"], frames/rate)
+                    self.assertEqual(seen, [None, rate, rate])
+
     def test_selected_core_denial_or_bad_response_never_falls_back(self):
         def response(raw, result):
             request = json.loads(raw)

@@ -56,8 +56,12 @@ pub(crate) fn evaluate(input: &Value) -> Option<Value> {
     Some(json!({"valid":true,"frames":frames,"pcm_bytes":pcm_bytes}))
 }
 
-/// Decode the canonical 44-byte mono PCM16 WAV emitted by the archive writer.
-/// Unsupported chunk layouts refuse; explicit legacy Python rollback is separate.
+/// Decode the canonical 44-byte mono PCM16 WAV emitted by
+/// voice/agentcall_recording.py CallRecorder, including closed partial tracks.
+/// Archive ingress and handover copy these bytes without transcoding. The
+/// legacy reader's exact 44 + frames*2 extent already excludes well-formed
+/// additional RIFF chunks. Misdeclared RIFF/data size, byte rate and block
+/// alignment now refuse; explicit legacy Python rollback is separate.
 /// The caller owns an already selected fd and verifies unchanged file extent.
 pub(crate) fn decode_header(input: &Value) -> Option<Value> {
     if !keys(input, &["header", "initial_file_bytes", "manifest_rate"]) {
