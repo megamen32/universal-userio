@@ -1561,6 +1561,7 @@ dependencies = [
 name = "userio-max-adapter"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "rmp",
  "rustls",
  "serde_json",

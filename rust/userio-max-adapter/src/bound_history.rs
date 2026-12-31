@@ -3,6 +3,10 @@
 //! network constructor, arbitrary operation or provider write.
 use crate::{read_chat, read_message, truthy, ReadError, ReadTransport};
 use serde_json::Value;
+#[path = "messenger_history_page.rs"]
+mod messenger_history_page;
+use messenger_history_page::RefreshPagePlan;
+pub use messenger_history_page::{RawMaxRefreshPage, RefreshPageError};
 
 /// Supplied only by the existing admitted client. Own sender identity is the
 /// already established display context, not a read permission or token.
@@ -18,6 +22,7 @@ pub struct ExistingHistoryScope {
 pub struct FixedHistoryRead {
     peer: String,
     backward: i64,
+    before: Option<i64>,
 }
 
 impl FixedHistoryRead {
@@ -30,10 +35,10 @@ impl FixedHistoryRead {
     pub fn forward(&self) -> i64 {
         0
     }
-    /// Existing client owns its current marker/clock with this absent bound.
-    /// No marker is fabricated from response or caller input here.
+    /// SDK reads retain the absent bound. Interactive continuation uses
+    /// only the exact cursor verified against the admitted read scope.
     pub fn before(&self) -> Option<i64> {
-        None
+        self.before
     }
 }
 
@@ -67,6 +72,34 @@ impl<'a, C: ExistingMaxHistoryClient> MaxBoundHistory<'a, C> {
         }
         Some(Self { client, scope })
     }
+
+    fn read_fixed(
+        &mut self,
+        peer: &str,
+        backward: i64,
+        before: Option<i64>,
+    ) -> Result<Vec<Value>, BoundHistoryError<C::Error>> {
+        if peer != self.scope.peer.as_str() {
+            return Err(BoundHistoryError::ScopeMismatch);
+        }
+        match self.client.admitted_history_scope() {
+            None => return Err(BoundHistoryError::Unbound),
+            Some(current) if current != &self.scope => {
+                return Err(BoundHistoryError::ScopeMismatch)
+            }
+            Some(_) => {}
+        }
+        let request = FixedHistoryRead {
+            peer: self.scope.peer.clone(),
+            backward: backward.clamp(1, 100),
+            before,
+        };
+        let payload = self
+            .client
+            .ordinary_history(&request)
+            .map_err(BoundHistoryError::Transport)?;
+        rows_from_payload(payload)
+    }
 }
 
 /// Match existing MaxClient.history's payload-or-empty behavior, including
@@ -89,27 +122,8 @@ fn rows_from_payload<E>(payload: Value) -> Result<Vec<Value>, BoundHistoryError<
 impl<C: ExistingMaxHistoryClient> ReadTransport for MaxBoundHistory<'_, C> {
     type Error = BoundHistoryError<C::Error>;
     fn history(&mut self, peer: &str, backward: i64) -> Result<Vec<Value>, Self::Error> {
-        // Recheck the existing bound peer and display identity before the
-        // effect. Neither the requested peer nor response creates authority.
-        if peer != self.scope.peer.as_str() {
-            return Err(BoundHistoryError::ScopeMismatch);
-        }
-        match self.client.admitted_history_scope() {
-            None => return Err(BoundHistoryError::Unbound),
-            Some(current) if current != &self.scope => {
-                return Err(BoundHistoryError::ScopeMismatch)
-            }
-            Some(_) => {}
-        }
-        let request = FixedHistoryRead {
-            peer: self.scope.peer.clone(),
-            backward: backward.clamp(1, 100),
-        };
-        let payload = self
-            .client
-            .ordinary_history(&request)
-            .map_err(BoundHistoryError::Transport)?;
-        rows_from_payload(payload)
+        // Original SDK path preserves the absent timestamp bound.
+        self.read_fixed(peer, backward, None)
     }
 }
 
@@ -133,4 +147,35 @@ pub fn read_bound_message<C: ExistingMaxHistoryClient>(
         .ok_or(ReadError::Transport(BoundHistoryError::Unbound))?;
     let scope = adapter.scope.clone();
     read_message(&mut adapter, &scope.peer, id, &scope.own_sender)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundRefreshError<E> {
+    Bound(BoundHistoryError<E>),
+    Page(RefreshPageError),
+}
+
+/// One existing client read for Messenger.history.refresh. The expected
+/// scope and conversation are supplied by the already-admitted caller, not
+/// the cursor or a public request DTO. Wrong account/provider display
+/// identity/peer or rebind is rejected before the existing read. No factory
+/// or additional grant is introduced; raw rows still need projection.
+pub fn read_bound_messenger_page<C: ExistingMaxHistoryClient>(
+    client: Option<&mut C>,
+    expected_scope: &ExistingHistoryScope,
+    conversation: &str,
+    limit: i64,
+    cursor: &str,
+) -> Result<RawMaxRefreshPage, BoundRefreshError<C::Error>> {
+    let mut adapter = MaxBoundHistory::from_existing(client)
+        .ok_or(BoundRefreshError::Bound(BoundHistoryError::Unbound))?;
+    if &adapter.scope != expected_scope {
+        return Err(BoundRefreshError::Bound(BoundHistoryError::ScopeMismatch));
+    }
+    let plan = RefreshPagePlan::prepare(expected_scope, conversation, limit, cursor)
+        .map_err(BoundRefreshError::Page)?;
+    let rows = adapter
+        .read_fixed(&expected_scope.peer, plan.backward(), plan.before())
+        .map_err(BoundRefreshError::Bound)?;
+    plan.finish(rows).map_err(BoundRefreshError::Page)
 }

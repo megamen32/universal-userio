@@ -74,3 +74,36 @@ def test_existing_errors_no_retry_and_all_matching_rows_before_slice():
     with pytest.raises(AttributeError):
         asyncio.run(MaxChannel(client).read_chat("42"))
     assert len(client.calls)==1
+
+def test_actual_max_messenger_history_page_reference():
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from universal_userio.messenger_max import MaxMessengerProvider
+    root=Path(__file__).resolve().parents[1]
+    fixture=json.loads((root/"rust/userio-max-adapter/tests/fixtures/max_messenger_history_page.json").read_text())
+    for case in fixture["cases"]:
+        class Client:
+            profile={"profile":{"contact":{"id":"fixture-self"}}}
+            def __init__(self):self.calls=[]
+            def history(self,peer,*,backward,before):
+                self.calls.append([peer,backward,before])
+                pairs=case.get("pairs")
+                if pairs is None:
+                    pairs=[(f"fixture-{i}",1000+i) for i in range(case["generated_count"])]
+                return [{"id":ident,"time":stamp,"text":"fixture","sender":"fixture-self"} for ident,stamp in pairs]
+        client=Client()
+        p=MaxMessengerProvider(SimpleNamespace(max_client=client,max_user_id="fixture-owner"))
+        scope=case["scope"]
+        p.account_ref=scope["account_ref"]
+        call=lambda:p.history(peer_id=scope["peer_id"],conversation_id=scope["conversation_id"],
+                              limit=case["limit"],cursor=case["cursor"])
+        if not case["valid"]:
+            with pytest.raises(ValueError):call()
+            assert not client.calls
+            continue
+        page=call()
+        assert client.calls==[case["expected"]["request"]]
+        assert [m["source"]["provider_message_id"] for m in page["messages"]]==case["expected"]["ids"]
+        assert page["next_cursor"]==case["expected"]["next_cursor"]
+        assert page["page_limit"]==case["expected"]["page_limit"] and page["partial"] and not page["more_stored"]
