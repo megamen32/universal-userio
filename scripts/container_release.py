@@ -332,6 +332,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_catalog_observation_tests.rs',
     'rust/userio-read-store/src/ordinary_base_order_observation.rs',
     'rust/userio-read-store/src/ordinary_base_order_observation_tests.rs',
+    'rust/userio-read-store/src/message_outbox_receipt_schema.rs',
+    'rust/userio-read-store/src/message_outbox_receipt_schema_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
     'rust/userio-read-store/src/search_routing.rs',
     'rust/userio-read-store/src/secretary_store_get.sql',
