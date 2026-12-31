@@ -68,6 +68,15 @@ fn raw_analysis_policy_response(reply: NativeReadReply) -> Vec<u8> {
     }
 }
 
+/// The context reply is the ordered bytes from its one verified store read;
+/// do not parse or serialize it a second time through a generic Value.
+fn raw_context_wire_response(reply: Result<Vec<u8>, NativeReadReply>) -> Vec<u8> {
+    match reply {
+        Ok(bytes) => frame_raw_response(200, "OK", "application/json; charset=utf-8", bytes, false),
+        Err(reply) => raw_response(reply_from_read(reply), false),
+    }
+}
+
 fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>) -> Vec<u8> {
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
@@ -87,6 +96,16 @@ fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>)
         (200 | 403 | 404, Some(body)) => (body, "application/json; charset=utf-8"),
         _ => (body.to_string().into_bytes(), "application/json"),
     };
+    frame_raw_response(status, reason, content_type, body, allow_get)
+}
+
+fn frame_raw_response(
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: Vec<u8>,
+    allow_get: bool,
+) -> Vec<u8> {
     let allow = if status == 405 {
         if allow_get {
             "Allow: GET\r\n"
@@ -113,24 +132,28 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
-            let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz");
-            let fallback = userio_native_server::route(request.method(), request.raw_target());
-            let is_runtime_get = request.method() == "GET"
-                && request.raw_target().split('?').next() == Some("/v1/runtime");
-            let is_analysis_policy_get = request.method() == "GET"
-                && request.raw_target().split('?').next().is_some_and(|path| {
-                    path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
-                });
-            let is_capability_preferences_get =
-                request.method() == "GET" && request.raw_target() == "/v1/preferences/capabilities";
-            match runtime.serve_dispatch_received(request) {
-                Some(reply) if is_runtime_get => raw_runtime_response(reply),
-                Some(reply) if is_analysis_policy_get => raw_analysis_policy_response(reply),
-                Some(reply) if is_capability_preferences_get => {
-                    raw_capability_preferences_response(reply)
+            if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
+                raw_context_wire_response(runtime.serve_context_wire_received(request))
+            } else {
+                let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz");
+                let fallback = userio_native_server::route(request.method(), request.raw_target());
+                let is_runtime_get = request.method() == "GET"
+                    && request.raw_target().split('?').next() == Some("/v1/runtime");
+                let is_analysis_policy_get = request.method() == "GET"
+                    && request.raw_target().split('?').next().is_some_and(|path| {
+                        path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
+                    });
+                let is_capability_preferences_get = request.method() == "GET"
+                    && request.raw_target() == "/v1/preferences/capabilities";
+                match runtime.serve_dispatch_received(request) {
+                    Some(reply) if is_runtime_get => raw_runtime_response(reply),
+                    Some(reply) if is_analysis_policy_get => raw_analysis_policy_response(reply),
+                    Some(reply) if is_capability_preferences_get => {
+                        raw_capability_preferences_response(reply)
+                    }
+                    Some(reply) => raw_response(reply_from_read(reply), allow_get),
+                    None => raw_response(fallback, allow_get),
                 }
-                Some(reply) => raw_response(reply_from_read(reply), allow_get),
-                None => raw_response(fallback, allow_get),
             }
         }
         Err(reply) => raw_response(reply_from_read(reply), false),
@@ -335,6 +358,36 @@ mod tests {
         let text = std::str::from_utf8(&response).unwrap();
         assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
         assert!(!text.contains("foreign"));
+    }
+
+    #[test]
+    fn raw_context_wire_is_sent_directly_with_secure_length_and_refusal() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../userio-read-store/tests/fixtures/owner_context_wire.json"
+        ))
+        .unwrap();
+        let expected = fixture[0]["body"].as_str().unwrap();
+        let response = raw_context_wire_response(Ok(expected.as_bytes().to_vec()));
+        let text = std::str::from_utf8(&response).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK"));
+        assert!(head.contains("\r\nContent-Type: application/json; charset=utf-8"));
+        assert!(head.contains("\r\nCache-Control: no-store"));
+        assert!(head.contains("\r\nX-Content-Type-Options: nosniff"));
+        assert!(head.contains(&format!("\r\nContent-Length: {}", body.len())));
+        assert_eq!(body, expected);
+        let denied = NativeReadReply {
+            status: 403,
+            body: serde_json::json!({"error":"forbidden"}),
+        };
+        let generic = raw_response(
+            Reply {
+                status: 403,
+                body: denied.body.clone(),
+            },
+            false,
+        );
+        assert_eq!(raw_context_wire_response(Err(denied)), generic);
     }
 
     #[test]

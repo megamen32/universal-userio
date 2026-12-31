@@ -167,7 +167,7 @@ fn verified_raw_request<'a, 'r, 't>(
     Ok((admission, parsed))
 }
 
-fn serve_verified_context_wire<'a, 'r>(
+pub(crate) fn serve_verified_context_wire<'a, 'r>(
     method: &str,
     raw_target: &str,
     fact: VerifiedRawReadFact<'a, 'r>,

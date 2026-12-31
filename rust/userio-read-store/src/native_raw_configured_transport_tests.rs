@@ -2007,3 +2007,100 @@ fn actual_primary_inbox_max_exact_receipt_link_and_mirror_refusal() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
 }
+
+#[test]
+fn actual_raw_context_wire_keeps_same_owned_snapshot_order_or_refuses() {
+    use std::ffi::OsString;
+    fn context_request<'a>(
+        transport: &'a NativeConfiguredMetadataTransport,
+        headers: &str,
+    ) -> NativeConfiguredDispatchRequest<'a, 'static> {
+        let parsed = request(transport, "GET", "/v1/preferences/context", headers).unwrap();
+        NativeConfiguredDispatchRequest {
+            transport: parsed.transport,
+            request: RawDispatch::Metadata(parsed.head),
+        }
+    }
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/owner_context_wire.json")).unwrap();
+    let case = &fixtures[0];
+    let f = Fixture::new();
+    let path = configured_fixture(&f, "context-exact-wire.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO user_preferences VALUES (?1,'summary_cache_channels',?2,0)",
+        rusqlite::params![
+            "fictional-configured-owner",
+            r#"{"z":true,"gmail":true,"я":false,"telegram":false,"a":true}"#
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO user_preferences VALUES (?1,'summary_cache_conversation_kinds',?2,0)",
+        rusqlite::params![
+            "fictional-configured-owner",
+            r#"{"😀":true,"group":true,"escaped\u0020key":false,"direct":false}"#
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO user_preferences VALUES (?1,'summary_cache_channels',?2,0)",
+        rusqlite::params!["fictional-other-owner", r#"{"foreign":true}"#],
+    )
+    .unwrap();
+    drop(db);
+    let read = select_startup(|name| match name {
+        "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+        "USERIO_RELEASE_FILE" => None,
+        "USERIO_AI_MODEL" => Some(OsString::from(case["text_model"].as_str().unwrap())),
+        "USERIO_AI_IMAGE_MODEL" => Some(OsString::from(case["image_model"].as_str().unwrap())),
+        _ => panic!("unexpected fictional selector"),
+    })
+    .unwrap();
+    let auth = fictional_auth_startup("fictional-native-raw", "").unwrap();
+    let runtime = fictional_pair(read, auth)
+        .unwrap()
+        .open_combined_read_runtime()
+        .unwrap();
+    let transport = NativeConfiguredMetadataTransport { runtime };
+    let good = format!("Authorization: {AUTH}\r\n");
+    let before = fs::read(&path).unwrap();
+    let wire = transport
+        .serve_context_wire_received(context_request(&transport, &good))
+        .unwrap();
+    assert_eq!(wire, case["body"].as_str().unwrap().as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+        assert_eq!(
+            transport
+                .serve_context_wire_received(context_request(&transport, headers))
+                .unwrap_err()
+                .status,
+            503
+        );
+    }
+    let f2 = Fixture::new();
+    let (other, _) = fixture(&f2);
+    assert_eq!(
+        other
+            .serve_context_wire_received(context_request(&transport, &good))
+            .unwrap_err()
+            .status,
+        403
+    );
+    for raw in [r#"{"z":true,"\u007a":false}"#, r#"{"z":null}"#, "{"] {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("UPDATE user_preferences SET value=?1 WHERE user_id='fictional-configured-owner' AND key='summary_cache_channels'",[raw]).unwrap();
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        let refusal = transport
+            .serve_context_wire_received(context_request(&transport, &good))
+            .unwrap_err();
+        assert_eq!(refusal.status, 500);
+        assert_eq!(
+            refusal.body,
+            json!({"error":"context preferences unavailable"})
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}

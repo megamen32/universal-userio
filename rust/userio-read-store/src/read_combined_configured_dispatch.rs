@@ -22,6 +22,27 @@ impl PrivateCombinedReadRuntime {
         self.serve_private_configured_request_at(method, raw_target, headers, elapsed.as_secs_f64())
     }
 
+    /// Exact context wire only, using the same actual selected auth and clock.
+    pub(in super::super::super) fn serve_private_configured_context_wire(
+        &self,
+        method: &str,
+        raw_target: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, NativeReadReply> {
+        let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return Err(unavailable());
+        };
+        let (runtime, policy) = self.retained_pair();
+        let bound = runtime.verify_private_configured_metadata(
+            policy,
+            method,
+            raw_target,
+            headers,
+            elapsed.as_secs_f64(),
+        )?;
+        runtime.serve_private_configured_context_wire(bound)
+    }
+
     fn serve_private_configured_request_at(
         &self,
         method: &str,

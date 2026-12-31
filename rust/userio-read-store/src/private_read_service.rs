@@ -63,6 +63,14 @@ impl PrivateReadService {
         self.opened.dependency_state()
     }
 
+    /// One exact typed context response on this retained opened store.
+    /// The verified raw adapter still consumes and checks its immutable fact.
+    pub(crate) fn serve_context_wire<'a, 'r>(
+        &self, method: &str, raw_target: &str, fact: VerifiedRawReadFact<'a, 'r>,
+    ) -> Result<Vec<u8>, OwnerGetReply> {
+        crate::verified_raw_read::serve_verified_context_wire(method, raw_target, fact, Some(&self.opened))
+    }
+
     pub(crate) fn serve<'a, 'r, L, P>(
         &self,
         method: &str,

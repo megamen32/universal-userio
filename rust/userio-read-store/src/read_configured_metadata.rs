@@ -254,6 +254,18 @@ fn current_capabilities<'store>(
     })
 }
 
+/// Only the exact context receiver requests the existing ordered wire effect.
+/// Other configured metadata callers retain their original Value response.
+enum ConfiguredMetadataResult {
+    Value(NativeReadReply),
+    ContextWire(Vec<u8>),
+}
+impl From<NativeReadReply> for ConfiguredMetadataResult {
+    fn from(reply: NativeReadReply) -> Self {
+        Self::Value(reply)
+    }
+}
+
 impl NativeReadRuntimeHandle {
     pub(super) fn verify_private_configured_metadata<'s, 'r>(
         &'s self,
@@ -346,15 +358,33 @@ impl NativeReadRuntimeHandle {
         &self,
         bound: BoundConfiguredMetadata<'_, '_>,
     ) -> NativeReadReply {
-        match self.finish_private_configured_metadata(bound) {
-            Ok(reply) | Err(reply) => reply,
+        match self.finish_private_configured_metadata(bound, false) {
+            Ok(ConfiguredMetadataResult::Value(reply)) | Err(reply) => reply,
+            Ok(ConfiguredMetadataResult::ContextWire(_)) => unavailable(),
+        }
+    }
+
+    /// The actual receiver may consume the exact ordered context wire once;
+    /// the same completion proof remains mandatory, with no second read.
+    pub(super) fn serve_private_configured_context_wire(
+        &self,
+        bound: BoundConfiguredMetadata<'_, '_>,
+    ) -> Result<Vec<u8>, NativeReadReply> {
+        match self.finish_private_configured_metadata(bound, true) {
+            Ok(ConfiguredMetadataResult::ContextWire(bytes)) => Ok(bytes),
+            Err(reply) => Err(reply),
+            Ok(ConfiguredMetadataResult::Value(_)) => Err(unavailable()),
         }
     }
 
     fn finish_private_configured_metadata(
         &self,
         bound: BoundConfiguredMetadata<'_, '_>,
-    ) -> Result<NativeReadReply, NativeReadReply> {
+        wire_context: bool,
+    ) -> Result<ConfiguredMetadataResult, NativeReadReply> {
+        if wire_context && bound.target != ConfiguredMetadataTarget::Context {
+            return Err(forbidden());
+        }
         if !std::ptr::eq(self, bound.runtime)
             || !bound.target.matches_raw(bound.raw_target, &bound.parsed)
         {
@@ -389,7 +419,8 @@ impl NativeReadRuntimeHandle {
                     "username": inner_facts.username(),
                     "can_manage": false,
                 }),
-            });
+            }
+            .into());
         }
 
         // Legacy configured owner may read only their own incoming webhook
@@ -405,7 +436,7 @@ impl NativeReadRuntimeHandle {
                     inner,
                 })
                 .map_err(|_| unavailable())?;
-            return Ok(NativeReadReply { status: 200, body });
+            return Ok(NativeReadReply { status: 200, body }.into());
         }
 
         // Positive same-store configured verification, observed capability
@@ -423,7 +454,8 @@ impl NativeReadRuntimeHandle {
                 return Ok(NativeReadReply {
                     status: 403,
                     body: json!({"error":"read_capability_disabled"}),
-                });
+                }
+                .into());
             }
             // Legacy parse_qs ignores blank entries. Nonblank query values
             // are refused before selecting the once-unquoted job ID.
@@ -436,7 +468,8 @@ impl NativeReadRuntimeHandle {
                 return Ok(NativeReadReply {
                     status: 400,
                     body: json!({"error":"invalid secretary job query"}),
-                });
+                }
+                .into());
             }
             let raw_id = bound
                 .parsed
@@ -459,7 +492,7 @@ impl NativeReadRuntimeHandle {
                 },
                 Err(_) => unavailable(),
             };
-            return Ok(reply);
+            return Ok(reply.into());
         }
         // The existing service-only list shares the configured receipt (not
         // direct-user or delegated authority). Retain legacy parse_qs blank
@@ -473,7 +506,8 @@ impl NativeReadRuntimeHandle {
                 return Ok(NativeReadReply {
                     status: 403,
                     body: json!({"error":"read_capability_disabled"}),
-                });
+                }
+                .into());
             }
             let (mut status, mut limit) = (None, None);
             let invalid_query = || NativeReadReply {
@@ -488,10 +522,10 @@ impl NativeReadRuntimeHandle {
                 let slot = match key {
                     "status" => &mut status,
                     "limit" => &mut limit,
-                    _ => return Ok(invalid_query()),
+                    _ => return Ok(invalid_query().into()),
                 };
                 if slot.replace(value).is_some() {
-                    return Ok(invalid_query());
+                    return Ok(invalid_query().into());
                 }
             }
             // Legacy converts int() before calling the store, where status
@@ -503,7 +537,8 @@ impl NativeReadRuntimeHandle {
                     return Ok(NativeReadReply {
                         status: error.status,
                         body: json!({"error":error.error}),
-                    })
+                    }
+                    .into())
                 }
             };
             return Ok(
@@ -521,7 +556,8 @@ impl NativeReadRuntimeHandle {
                         body: json!({"error":"secretary job limit must be between 1 and 100"}),
                     },
                     Err(_) => unavailable(),
-                },
+                }
+                .into(),
             );
         }
         // The resource decision carries the exact immutable decoded selection
@@ -570,7 +606,20 @@ impl NativeReadRuntimeHandle {
                 target,
             },
         );
-        Ok(self.serve_verified(Some(self.bind_verified_request(fact))))
+        if wire_context {
+            return self
+                .service
+                .serve_context_wire("GET", bound.raw_target, fact)
+                .map(ConfiguredMetadataResult::ContextWire)
+                .map_err(|reply| match reply {
+                    super::OwnerGetReply::Handled { status, body } => {
+                        NativeReadReply { status, body }
+                    }
+                    super::OwnerGetReply::Unhandled => unavailable(),
+                });
+        }
+        let reply = self.serve_verified(Some(self.bind_verified_request(fact)));
+        Ok(reply.into())
     }
 }
 

@@ -127,6 +127,34 @@ impl NativeConfiguredMetadataTransport {
         })
     }
 
+    /// Consume the one opaque bodyless context request and return exact
+    /// ordered bytes from its verified same-owner snapshot. Other paths or a
+    /// receipt from another runtime cannot use this transport effect.
+    pub fn serve_context_wire_received(
+        &self,
+        request: NativeConfiguredDispatchRequest<'_, '_>,
+    ) -> Result<Vec<u8>, NativeReadReply> {
+        let forbidden = || NativeReadReply {
+            status: 403,
+            body: json!({"error":"forbidden"}),
+        };
+        if !std::ptr::eq(self, request.transport) {
+            return Err(forbidden());
+        }
+        let RawDispatch::Metadata(head) = request.request else {
+            return Err(forbidden());
+        };
+        if head.method() != "GET" || head.raw_target() != "/v1/preferences/context" {
+            return Err(forbidden());
+        }
+        let headers: Vec<_> = head.header_pairs().collect();
+        self.runtime.serve_private_configured_context_wire(
+            head.method(),
+            head.raw_target(),
+            &headers,
+        )
+    }
+
     /// Consume that same opaque request once. An exact primary request
     /// always receives the private admission outcome (including refusal),
     /// never falls back to another method/principal/route. Bodyless requests
