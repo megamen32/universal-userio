@@ -239,3 +239,70 @@ fn retained_wal_rehearsal_refuses_late_incompatible_schema_without_source_mutati
         0
     );
 }
+
+#[test]
+fn actual_retained_file_constructor_rolls_back_without_authorizing_other_file() {
+    if !isolated_child("actual_retained_file_constructor_rolls_back_without_authorizing_other_file")
+    {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let other = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("PRAGMA user_version=17").unwrap();
+    let mut other_db = other.connection();
+    let mut tx = other_db.transaction().unwrap();
+    assert!(crate::auth_base_schema::stage_auth_schema(&mut tx).is_err());
+    tx.rollback().unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let receipt = staged.stage_file_constructor().unwrap();
+    use crate::ordinary_base_order_observation::postbase::{MissingPostBasePhase, PostBaseStage};
+    assert!(receipt.observed.contains(&PostBaseStage::SemanticV2));
+    assert!(receipt
+        .missing
+        .contains(&MissingPostBasePhase::WritableCustody));
+    assert_eq!(receipt.additives.base.unchanged_marker, 17);
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "preserved"
+    );
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    let mut tx = other_db.transaction().unwrap();
+    assert!(crate::auth_base_schema::stage_auth_schema(&mut tx).is_err());
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_retained_file_constructor_refuses_attachment_and_late_error() {
+    if !isolated_child("actual_retained_file_constructor_refuses_attachment_and_late_error") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE search_vector_meta(unexpected TEXT)")
+        .unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    staged
+        .connection
+        .execute_batch("ATTACH ':memory:' AS other")
+        .unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::StageChanged)
+    ));
+    staged.connection.execute_batch("DETACH other").unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::Ordinary(_))
+    ));
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
