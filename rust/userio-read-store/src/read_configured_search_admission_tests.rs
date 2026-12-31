@@ -54,14 +54,17 @@ fn actual_configured_search_only_binds_exact_retained_owner_and_ordered_query() 
         proof.parsed.query_pairs().last(),
         Some(&("user_id", "fictional-other-owner"))
     );
-    assert_eq!(
-        runtime
-            .verify_private_configured_metadata(&policy, "GET", ROUTE, &HEADERS, 10.0)
-            .err()
-            .unwrap()
-            .status,
-        403
-    );
+    // The ordinary configured metadata receiver now also admits the exact
+    // reviewed search route, with the same credentials/capability evidence.
+    assert!(runtime
+        .verify_private_configured_metadata(&policy, "GET", &route, &HEADERS, 10.0)
+        .is_ok());
+    for (method, invalid) in [("POST", ROUTE), ("GET", "/v1/search/not-supported")] {
+        assert_eq!(runtime.verify_private_configured_metadata(&policy, method, invalid, &HEADERS, 10.0)
+            .err().unwrap().status, 403);
+    }
+    assert_eq!(runtime.verify_private_configured_metadata(&policy, "GET", ROUTE, &[], 10.0)
+        .err().unwrap().status, 503);
     assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
     assert!(runtime
         .service()
@@ -255,7 +258,7 @@ fn same_runtime_and_immutable_query_and_fresh_identity_capabilities_required() {
 }
 
 #[test]
-fn actual_retained_pair_entry_does_not_change_existing_four_route_transport() {
+fn actual_retained_pair_search_refuses_missing_configuration_and_wrong_route() {
     use crate::read_process_startup::combined_selection::fictional_pair;
     let fixture = Fixture::new();
     let path = configured_fixture(&fixture, "retained-search.sqlite");
@@ -287,12 +290,16 @@ fn actual_retained_pair_entry_does_not_change_existing_four_route_transport() {
             .status,
         403
     );
-    assert_eq!(
-        runtime
-            .serve_private_configured_request("GET", ROUTE, &HEADERS)
-            .status,
-        403
-    );
+    // This fixture never installed the actual search settings schema. The
+    // now-supported route must fail closed instead of inventing coverage.
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE name='user_search_settings'",
+        [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    drop(db);
+    assert_eq!(runtime.serve_private_configured_request("GET", ROUTE, &HEADERS),
+        NativeReadReply { status: 503, body: json!({"error":"read service unavailable"}) });
+    assert_eq!(runtime.serve_private_configured_request("POST", ROUTE, &HEADERS).status,403);
+    assert_eq!(runtime.serve_private_configured_request("GET", "/v1/search/not-supported", &HEADERS).status,403);
     assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
     assert_eq!(fs::read(&path).unwrap(), before);
 }

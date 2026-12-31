@@ -337,11 +337,13 @@ fn raw_primary_exact_id_search_reads_unindexed_live_rows_and_real_coverage() {
         INSERT INTO phone_conversation_aliases VALUES('fictional-other-owner','lookup-alias','lookup-chat');").unwrap();
     drop(db);
     let full="Authorization: Bearer fixture-primary-full\r\n";
-    let search=|arguments:serde_json::Value|{
+    let search_with_headers=|headers:&str,arguments:serde_json::Value|{
         let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.channels.search","arguments":arguments}});
-        primary_request(&transport,full,&body,true)
+        primary_request(&transport,headers,&body,true)
     };
-    let conv=search(json!({"conversation_id":"lookup-alias","scope":"message","offset":7,"limit":1}));
+    let search=|arguments|search_with_headers(full,arguments);
+    let conv_args=json!({"conversation_id":"lookup-alias","scope":"message","offset":7,"limit":1});
+    let conv=search(conv_args.clone());
     assert_eq!(conv.status,200);
     let conv=&conv.body["result"]["structuredContent"];
     assert_eq!(conv["ok"],true);
@@ -354,7 +356,18 @@ fn raw_primary_exact_id_search_reads_unindexed_live_rows_and_real_coverage() {
     assert_eq!(conv["results"][0]["id"],"lookup-chat");
     assert_eq!(conv["results"][0]["display_name"],"Fixture display");
     assert_eq!(conv["results"][0]["match_message_id"],"unindexed-message");
-    assert_eq!(conv["results"][0]["match_body"],"unindexed text");
+    // Default MCP compaction removes match_body when identical to preview.
+    // The full same-origin response still exposes both original fields.
+    assert_eq!(conv["results"][0]["preview"],"unindexed text");
+    assert!(conv["results"][0].get("match_body").is_none());
+    let full_headers=format!("{full}Sec-Fetch-Site: same-origin\r\n");
+    let full_conv=search_with_headers(&full_headers,conv_args);
+    assert_eq!(full_conv.status,200);
+    let full_hit=&full_conv.body["result"]["structuredContent"]["results"][0];
+    assert_eq!(full_hit["id"],"lookup-chat");
+    assert_eq!(full_hit["match_message_id"],"unindexed-message");
+    assert_eq!(full_hit["preview"],"unindexed text");
+    assert_eq!(full_hit["match_body"],"unindexed text");
     assert_eq!(conv["results"][0]["match_field"],"id");
     assert_eq!(conv["results"][0]["unread_count"],2);
     let msg=search(json!({"message_id":"unindexed-message"}));
