@@ -69,15 +69,16 @@ def test_legacy_rejects_bad_query(store, status, limit):
 
 def test_configured_service_secretary_job_actual_read_caller():
     source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    completion=(ROOT / "src/read_configured_metadata_completion.rs").read_text()
     assert '"/v1/workspace/secretary/deep-jobs/"' in source
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
     assert "ConfiguredMetadataTarget::SecretaryJob" in gate
-    branch=source.split("if bound.target == ConfiguredMetadataTarget::SecretaryJob",1)[1]
+    branch=completion.split("if bound.target == ConfiguredMetadataTarget::SecretaryJob",1)[1]
     assert branch.index("!capabilities.read") < branch.index("store.secretary_job(")
     assert "bound.parsed" in branch
-    assert "configured_receipt(&bound.inner)" in source
-    assert 'inner_facts.role() != "owner"' in source
-    assert "std::ptr::eq(self, bound.runtime)" in source
+    assert "configured_receipt(&bound.inner)" in completion
+    assert 'inner_facts.role() != "owner"' in completion
+    assert "std::ptr::eq(self, bound.runtime)" in completion
 
 
 def test_legacy_secretary_job_detail_actual_service_gate_and_path_query():
@@ -118,12 +119,13 @@ def test_legacy_secretary_job_detail_actual_service_gate_and_path_query():
 
 def test_configured_service_secretary_list_actual_read_caller():
     source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    completion=(ROOT / "src/read_configured_metadata_completion.rs").read_text()
     assert '"/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs)' in source
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
     assert "ConfiguredMetadataTarget::SecretaryJobs" in gate
-    branch=source.split("if bound.target == ConfiguredMetadataTarget::SecretaryJobs",1)[1]
+    branch=completion.split("if bound.target == ConfiguredMetadataTarget::SecretaryJobs",1)[1]
     assert branch.index("!capabilities.read") < branch.index("store.secretary_jobs(")
-    assert "bound.parsed" in branch and "configured_receipt(&bound.inner)" in source
+    assert "bound.parsed" in branch and "configured_receipt(&bound.inner)" in completion
 
 
 def test_legacy_secretary_list_service_gate_query_and_error_precedence():

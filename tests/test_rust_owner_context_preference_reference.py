@@ -121,8 +121,9 @@ def test_actual_raw_context_wire_consumes_one_verified_snapshot_without_value_re
     assert "runtime.serve_context_wire_received(request)" in serve
     assert "raw_context_wire_response(" in serve
     source=(ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    dispatch=(ROOT / "rust/userio-read-store/src/read_configured_metadata_owner_dispatch.rs").read_text()
     assert "serve_private_configured_context_wire" in source
-    assert "self.service.serve_context_wire(" in "".join(source.split())
+    assert "self.service.serve_context_wire(" in "".join(dispatch.split())
     store=(ROOT / "rust/userio-read-store/src/owner_context_preference.rs").read_text()
     wire=store.split("pub(crate) fn owner_context_wire_body",1)[1].split("fn read_context_rows",1)[0]
     assert wire.count("self.read_context_rows(owner)")==1

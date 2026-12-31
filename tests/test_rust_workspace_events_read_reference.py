@@ -60,13 +60,16 @@ def test_native_verified_workspace_event_path_uses_existing_opened_store():
 
 def test_configured_raw_workspace_events_binds_exact_existing_target():
     source = (NATIVE / "src/read_configured_metadata.rs").read_text()
+    completion = (NATIVE / "src/read_configured_metadata_completion.rs").read_text()
+    dispatch = (NATIVE / "src/read_configured_metadata_owner_dispatch.rs").read_text()
     assert '"/v1/workspace/events" => Some(Self::WorkspaceEvents)' in source
     gate = source.split("fn configured_metadata_target_supported", 1)[1].split("#[derive", 1)[0]
     assert "ConfiguredMetadataTarget::WorkspaceEvents" in gate
-    assert "VerifiedOwnerTarget::WorkspaceEvents" in source
-    assert "raw_target: bound.raw_target" in source
-    assert "bound.parsed.query_pairs()" in source
-    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in source
+    assert "VerifiedOwnerTarget::WorkspaceEvents" in dispatch
+    assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
+    assert "raw_target: raw_target" in dispatch
+    assert "parsed.query_pairs()" in dispatch
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch
 
 
 def test_legacy_workspace_events_get_query_refusal_and_owner_scope():
