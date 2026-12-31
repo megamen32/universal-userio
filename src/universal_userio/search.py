@@ -153,6 +153,12 @@ def _initialize_search(store: Any) -> None:
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
     db.execute("INSERT OR IGNORE INTO search_index_state(key,value) VALUES ('text_backfill_complete','0')")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_documents'").fetchone():
+        # Existing installations need this new lookup index too; keep the
+        # migration outside the first-create branch so startup installs it once.
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS search_documents_message_rowid "
+            "ON search_documents(message_rowid)"
+        )
         return
     _execute_schema(db, '''
         CREATE TABLE search_documents (

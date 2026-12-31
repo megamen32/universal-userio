@@ -55,7 +55,7 @@ def endpoint(db: str):
     old = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at ASC LIMIT 1").fetchone()
     new = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1").fetchone()
     return service, server, f"http://127.0.0.1:{server.server_port}/mcp", base_arguments(
-        service._store, str(old[0]), str(new[0]))
+        service._store, str(new[0]))
 
 
 def main(before: str, after: str) -> None:
