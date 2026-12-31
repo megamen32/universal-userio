@@ -41,7 +41,17 @@ fn fixture() -> (Fixture, Connection, ReadStore, String) {
        CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
        CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,route_id TEXT,identity_id TEXT,response_mode TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
        CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));
-       CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);").unwrap();
+       CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);
+       CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));
+       CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));
+       CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));
+       CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));
+       CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));
+       CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);
+       CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));
+       CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));
+       CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));
+       CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));").unwrap();
     let account = super::fixture_row().account_id;
     writer.execute("INSERT INTO provider_accounts VALUES('fixture-owner',?1,'email','fixture@gmail.invalid',1,1,'connector:aaaaaaaabbbbbbbbcccccccc')",params![account]).unwrap();
     writer
@@ -195,4 +205,164 @@ fn selected_stage_refuses_foreign_key_stale_cursor_and_failed_postcheck_without_
     tx.commit().unwrap();
     assert_eq!(count(&writer), 0);
     assert_eq!(cursor(&writer, &account), "42:20");
+}
+
+#[test]
+fn complete_selected_gmail_text_page_stages_cursor_only_after_full_row_and_workspace_readback() {
+    let (_fixture, mut writer, store, account) = fixture();
+    let owner = selected_owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained=crate::configured_owner_principal::configured_gmail_connected_source::retain_selected_gmail(&store,&owner,batch.email_slot(0).unwrap().unwrap()).unwrap();
+    let parsed = parsed(&account);
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &parsed, &mut |_| Ok(()))
+        .unwrap();
+    let key = format!("source_cursor:{account}");
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    assert_eq!(
+        receipt.cursor_readback(),
+        (key.as_str(), Some("42:22"), true)
+    );
+    assert_eq!(count(&tx), 2);
+    assert_eq!(cursor(&tx, &account), "42:22");
+    let events: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM workspace_events WHERE eligible=1 AND reconciled=0 AND source=?1",
+            params![account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 2);
+    tx.rollback().unwrap();
+    assert_eq!(count(&writer), 0);
+    assert_eq!(cursor(&writer, &account), "42:20");
+    let mut tx = writer.transaction().unwrap();
+    let mut guard = |db: &Connection| {
+        if count(db) > 0 {
+            Err(crate::configured_owner_principal::configured_inbound_write::InboundWriteError::Readback)
+        } else {
+            Ok(())
+        }
+    };
+    assert!(retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &parsed, &mut guard)
+        .is_err());
+    assert_eq!(count(&tx), 0);
+    assert_eq!(cursor(&tx, &account), "42:20");
+    tx.commit().unwrap();
+    assert_eq!(count(&writer), 0);
+    assert_eq!(cursor(&writer, &account), "42:20");
+}
+
+#[test]
+fn complete_gmail_first_contact_and_exact_same_account_alias_only() {
+    use sha2::{Digest, Sha256};
+    let (_fixture, mut writer, store, account) = fixture();
+    writer.execute("DELETE FROM conversations", []).unwrap();
+    let owner = selected_owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained=crate::configured_owner_principal::configured_gmail_connected_source::retain_selected_gmail(&store,&owner,batch.email_slot(0).unwrap().unwrap()).unwrap();
+    let p = parsed(&account);
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &p, &mut |_| Ok(()))
+        .unwrap();
+    let key = format!("{account}:sender@example.invalid");
+    let cid = format!(
+        "conv_{}",
+        &format!(
+            "{:x}",
+            Sha256::digest(format!("fixture-owner\0{key}").as_bytes())
+        )[..24]
+    );
+    let row:(String,String,String,String,Option<String>,String)=tx.query_row("SELECT id,conversation_key,peer_id,route_id,identity_id,response_mode FROM conversations",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
+    assert_eq!(
+        row,
+        (
+            cid,
+            key,
+            "".into(),
+            "email-read-only".into(),
+            None,
+            "approve".into()
+        )
+    );
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    assert_eq!(cursor(&tx, &account), "42:22");
+    tx.rollback().unwrap();
+    let n: i64 = writer
+        .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(cursor(&writer, &account), "42:20");
+    let mut tx = writer.transaction().unwrap();
+    tx.execute("INSERT INTO conversations VALUES('fixture-owner','foreign-conv','email:foreign','email:foreign','','direct','foreign:key','sender@example.invalid','email-read-only',NULL,'approve',0)",[]).unwrap();
+    tx.execute("INSERT INTO contact_address_aliases VALUES('fixture-owner','sender@example.invalid','foreign-conv')",[]).unwrap();
+    assert!(retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &p, &mut |_| Ok(()))
+        .is_err());
+    assert_eq!(count(&tx), 0);
+    assert_eq!(cursor(&tx, &account), "42:20");
+    tx.rollback().unwrap();
+    let mut tx = writer.transaction().unwrap();
+    tx.execute("INSERT INTO conversations VALUES('fixture-owner','same-alias',?1,?1,'sender@example.invalid','direct','existing:alias','sender@example.invalid','email-read-only',NULL,'approve',0)",params![account]).unwrap();
+    tx.execute("INSERT INTO contact_address_aliases VALUES('fixture-owner','sender@example.invalid','same-alias')",[]).unwrap();
+    let receipt = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    let n: i64 = tx
+        .query_row("SELECT COUNT(*) FROM conversations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE conversation_id='same-alias'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn selected_gmail_requires_durable_commit_and_rechecks_selected_source() {
+    let (_fixture, mut writer, store, account) = fixture();
+    let owner = selected_owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained=crate::configured_owner_principal::configured_gmail_connected_source::retain_selected_gmail(&store,&owner,batch.email_slot(0).unwrap().unwrap()).unwrap();
+    let p = parsed(&account);
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &p, &mut |_| Ok(()))
+        .unwrap();
+    tx.rollback().unwrap();
+    assert!(retained
+        .verify_complete_gmail_page(staged, &writer, &p, &mut |_| Ok(()))
+        .is_err());
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_gmail_page(&mut tx, Some("42:20"), &p, &mut |_| Ok(()))
+        .unwrap();
+    tx.commit().unwrap();
+    let receipt = retained
+        .verify_complete_gmail_page(staged, &writer, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    assert_eq!(count(&writer), 2);
+    assert_eq!(cursor(&writer, &account), "42:22");
 }

@@ -12,6 +12,61 @@ mod schedule;
 use schedule::ConnectedPollBatch;
 pub(crate) use schedule::ConnectedPollCursor;
 
+/// Counts only from actual verified committed selected pages. No transport
+/// acknowledgement, credential, cursor content or cross-owner identity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ConnectedSlotRunReceipt {
+    pub(crate) durable_pages: usize,
+    pub(crate) inserted: usize,
+    pub(crate) existing: usize,
+    pub(crate) metadata_changed: usize,
+    pub(crate) cursor_changes: usize,
+    pub(crate) empty_pages: usize,
+}
+impl ConnectedSlotRunReceipt {
+    pub(in crate::configured_owner_principal) fn record_durable(
+        &mut self,
+        receipt: super::configured_inbound_write::page::DurableTextPageReceipt,
+    ) {
+        let (inserted, existing, metadata_changed) = receipt.counts();
+        self.durable_pages += 1;
+        self.inserted += inserted;
+        self.existing += existing;
+        self.metadata_changed += metadata_changed;
+        self.cursor_changes += usize::from(receipt.cursor_readback().2);
+    }
+    pub(in crate::configured_owner_principal) fn failure(
+        self,
+        reason: ConnectedSlotRunFailureReason,
+    ) -> ConnectedSlotRunFailure {
+        ConnectedSlotRunFailure {
+            verified: self,
+            reason,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConnectedSlotRunFailureReason {
+    SourceUnavailable,
+    ObservationFailed,
+    UnsupportedObservation,
+    IngressUnavailable,
+    CustodyChanged,
+    CommitOrReadbackFailed,
+}
+impl ConnectedSlotRunFailureReason {
+    /// Stop the stage worker; do not retry an uncertain effect or continue
+    /// with another slot after a custody or commit/readback failure.
+    pub(crate) fn fatal(self) -> bool {
+        matches!(self, Self::CustodyChanged | Self::CommitOrReadbackFailed)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ConnectedSlotRunFailure {
+    pub(crate) verified: ConnectedSlotRunReceipt,
+    pub(crate) reason: ConnectedSlotRunFailureReason,
+}
+
 const CONNECTED_POLL_QUERY: &str = "
     SELECT user_id,id,provider,can_read,enabled
     FROM main.provider_accounts

@@ -132,3 +132,6 @@ impl RetainedMaxPoll<'_, '_, '_> {
 #[path = "configured_max_vault_source.rs"]
 #[allow(dead_code)]
 mod configured_max_vault_source;
+
+#[cfg(all(target_os = "linux", feature = "max-native-provider-config"))]
+pub(crate) use configured_max_vault_source::run_selected_max_slot;

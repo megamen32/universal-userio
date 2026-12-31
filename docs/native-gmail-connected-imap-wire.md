@@ -41,18 +41,24 @@ IDs/subject/sender/date/reconciliation. Unsupported or ambiguous MIME
 fails the observation instead of advancing its cursor. It retains the
 exact prior cursor, parsed rows and proposed cursor in a private selected
 observation, rechecking the cursor and source again. This is not a
-durable complete ingress receipt. The selected observation now invokes
-the existing held-transaction ordinary message-row stage with exact
+durable complete ingress receipt. The selected observation invokes
+the held-transaction ordinary message-row stage with exact
 modern `provider=email`, source/account, canonical sender conversation
 key (legacy persisted `peer_id` may be empty), UIDVALIDITY/ordered positive
 UIDs and exact prior/candidate cursor. The actual row insert/replay and
 full readback are guarded by a savepoint; changed writer account/display,
 direct conversation scope, cursor or retained source rejects the stage
 before release. An attachment-containing observation is refused rather
-than silently completing its cursor. This is row-stage evidence only:
-new-conversation/route/workspace/attachment complete effects, durable
-whole-page receipt, cursor advancement, and actual worker activation
-remain separate requirements. No cursor update is installed here.
+than silently completing its cursor. Row-stage evidence does not move the
+cursor. The separate complete nonempty text-page caller supplies the
+actual direct conversation kind to the shared first-contact authority:
+deterministic canonical ID/key and stored identity/reply rule, or exact
+same-account explicit address alias only. It stages the full message,
+conversation/contact/workspace effects and cursor CAS in a held savepoint.
+The private selected-slot runner commits complete pages on the retained
+activated writer and consumes the exact post-commit readback before reporting
+counts. Scheduler/operator activation remains separate. Empty or
+unsupported/attachment observations do not advance this candidate.
 
 Independent Python fixtures exercise the actual legacy poll worker and
 stdlib IMAP parser using a synthetic byte stream only. Rust tests use

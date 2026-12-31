@@ -44,3 +44,31 @@ def reference(monkeypatch):
     }
 def test_actual_legacy_personal_max_ingress(monkeypatch):
     assert reference(monkeypatch)==json.loads(FIXTURE.read_text())
+
+def test_actual_max_first_contact_canonical_key_kind_route(tmp_path,monkeypatch):
+    import hashlib
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+    store=SQLiteUserIOStore(tmp_path/"fictional-max.db")
+    try:
+        user=store.default_user_id
+        store.register_account(account_id="max:77",provider="max",display_name="fictional",can_read=True,can_reply=True,credential_ref="connector:aaaaaaaabbbbbbbbcccccccc",user_id=user)
+        service=UserIOService(store,object(),object())
+        class Client:
+            def connect(self):return {"profile":{"contact":{"id":77}}}
+            def chats(self,*,count):return [{"id":0,"type":"DIALOG","title":"Favorite"},{"id":-9,"type":"GROUP","title":"Group"}]
+            def history(self,peer,*,backward,before=None):return [{"id":12 if peer=="0" else 13,"sender":88,"text":"fixture","time":4000}]
+            def close(self):pass
+        monkeypatch.setattr(ac,"native_client",lambda *_:Client())
+        ac.poll_personal_max(service,{"user_id":user,"account_id":"max:77","max_user_id":"77","token":"fictional-token","device_id":"fictional-device"})
+        rows=store._connection.execute("SELECT id,source,account_ref,peer_id,conversation_key,conversation_kind,route_id,identity_id,response_mode FROM conversations WHERE user_id=? ORDER BY peer_id",(user,)).fetchall()
+        expected=[]
+        for peer,kind in [("-9","group"),("0","direct")]:
+            key="max:max:77:"+peer
+            cid="conv_"+hashlib.sha256((user+"\0"+key).encode()).hexdigest()[:24]
+            expected.append((cid,"max","max:77",peer,key,kind,"max",None,"approve"))
+        assert [tuple(r) for r in rows]==expected
+        assert store.user_preference("max-personal:max:77:0",user_id=user)=="4000"
+        assert store.user_preference("max-personal:max:77:-9",user_id=user)=="4000"
+    finally:
+        store.close()

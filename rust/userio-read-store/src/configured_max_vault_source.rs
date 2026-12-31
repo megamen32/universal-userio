@@ -216,13 +216,13 @@ fn make_session<C: ConnectSocket>(
 
 use super::super::configured_inbound_write::{
     page::{
-        stage_complete_text_page, CompleteTextIngressRow, SelectedPageCursor,
-        StagedCompleteTextPage,
+        stage_complete_text_page, CompleteTextIngressRow, DurableTextPageReceipt,
+        SelectedPageCursor, StagedCompleteTextPage,
     },
     stage_message_ingress_checked, InboundMessageRow, InboundWriteError, SelectedIngressAccount,
     StagedMessageRows,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use userio_max_adapter::personal_ingress::{project_personal_ingress, ProjectedPersonalPage};
 
 impl RetainedMaxPoll<'_, '_, '_> {
@@ -230,6 +230,8 @@ impl RetainedMaxPoll<'_, '_, '_> {
         &self,
         db: &Connection,
         page: &ProjectedPersonalPage,
+        expected_cursor: Option<&str>,
+        existing_only: bool,
     ) -> Result<(), InboundWriteError> {
         use InboundWriteError::{Scope, Unsupported};
         if page.account_ref != self.row.account_id || page.own_id != self.row.max_user_id {
@@ -253,8 +255,14 @@ impl RetainedMaxPoll<'_, '_, '_> {
         let mut stmt=db.prepare("SELECT value FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key=?2 COLLATE BINARY LIMIT 2")?;
         let mut results = stmt.query(params![self.row.user_id, key])?;
         let current = results.next()?.map(|r| r.get::<_, String>(0)).transpose()?;
-        if current != page.prior_cursor || results.next()?.is_some() {
+        if current.as_deref() != expected_cursor || results.next()?.is_some() {
             return Err(Scope);
+        }
+        // The complete stage owns canonical first-contact resolution and
+        // exact kind/route/readback. Row-only evidence still requires an
+        // existing selected conversation.
+        if !existing_only {
+            return Ok(());
         }
         let key = format!("max:{}:{peer}", self.row.account_id);
         let mut stmt=db.prepare("SELECT conversation_kind,conversation_key FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND source='max' COLLATE BINARY AND account_ref=?2 COLLATE BINARY AND peer_id=?3 COLLATE BINARY LIMIT 2")?;
@@ -336,6 +344,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         &self,
         db: &Connection,
         page: &ProjectedPersonalPage,
+        existing_only: bool,
     ) -> Result<(), InboundWriteError> {
         self.recheck().map_err(|_| InboundWriteError::Scope)?;
         if self
@@ -345,7 +354,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         {
             return Err(InboundWriteError::Scope);
         }
-        self.verify_personal_writer(db, page)
+        self.verify_personal_writer(db, page, page.prior_cursor.as_deref(), existing_only)
     }
     /// Ordinary row evidence only. Never commit or advance this as a
     /// complete poll page; use the complete supported effect instead when
@@ -356,7 +365,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         page: &ProjectedPersonalPage,
         guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
     ) -> Result<StagedMessageRows, InboundWriteError> {
-        self.verify_personal_scope(tx, page)?;
+        self.verify_personal_scope(tx, page, true)?;
         guard(tx)?;
         let peer = page.peer_id.to_string();
         let rows = self.selected_rows(tx, page, &peer)?;
@@ -371,7 +380,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
             },
             &rows,
             |db| {
-                self.verify_personal_scope(db, page)?;
+                self.verify_personal_scope(db, page, true)?;
                 guard(db)
             },
         )
@@ -386,9 +395,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
         page: &ProjectedPersonalPage,
         guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
     ) -> Result<StagedCompleteTextPage, InboundWriteError> {
-        if !page.reached
-            || page.candidate_cursor.is_none()
-            || page.skipped != 0
+        if page.skipped != 0
             || page.raw_count != page.rows.len()
             || page.rows.is_empty()
             || page.rows.iter().any(|r| r.attachments_present)
@@ -408,10 +415,10 @@ impl RetainedMaxPoll<'_, '_, '_> {
             .map(|r| r.timestamp_ms)
             .max()
             .ok_or(InboundWriteError::Unsupported)?;
-        if page.candidate_cursor != Some(maximum.max(prior)) {
+        if page.candidate_cursor != page.reached.then_some(maximum.max(prior)) {
             return Err(InboundWriteError::Scope);
         }
-        self.verify_personal_scope(tx, page)?;
+        self.verify_personal_scope(tx, page, false)?;
         guard(tx)?;
         let peer = page.peer_id.to_string();
         let rows = self
@@ -421,6 +428,7 @@ impl RetainedMaxPoll<'_, '_, '_> {
                 message,
                 sender_name: "",
                 conversation_title: &page.title,
+                conversation_kind: page.kind,
             })
             .collect::<Vec<_>>();
         stage_complete_text_page(
@@ -439,11 +447,49 @@ impl RetainedMaxPoll<'_, '_, '_> {
             },
             |db| {
                 // Same legacy configured owner branch: route_allowed returns
-                // true only for the durable current owner. Existing selected
-                // direct/group conversation key/kind/route remain retained;
-                // this is not new route or worker admission.
-                self.verify_personal_scope(db, page)?;
+                // true only for the durable current owner. The shared
+                // complete page owns exact first-contact key/kind and
+                // persisted policy; this is not worker activation.
+                self.verify_personal_scope(db, page, false)?;
                 guard(db)
+            },
+        )
+    }
+    fn verify_complete_personal_page(
+        &self,
+        staged: StagedCompleteTextPage,
+        db: &Connection,
+        page: &ProjectedPersonalPage,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        let peer = page.peer_id.to_string();
+        let key = format!("max-personal:{}:{peer}", self.row.account_id);
+        let candidate = page.candidate_cursor.map(|value| value.to_string());
+        let expected = candidate.as_deref().or(page.prior_cursor.as_deref());
+        if staged.cursor_readback().0 != key || staged.cursor_readback().1 != expected {
+            return Err(InboundWriteError::Readback);
+        }
+        staged.verify_committed(
+            db,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Max {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+                peer_id: &peer,
+            },
+            |reader| {
+                self.recheck().map_err(|_| InboundWriteError::Scope)?;
+                if self
+                    .read_personal_cursor(page.peer_id)
+                    .map_err(|_| InboundWriteError::Scope)?
+                    .as_deref()
+                    != expected
+                {
+                    return Err(InboundWriteError::Readback);
+                }
+                self.verify_personal_writer(reader, page, expected, false)?;
+                guard(reader)
             },
         )
     }
@@ -496,6 +542,99 @@ impl<'s, 'p, 'a, 'owner, 'store> ObservedSelectedMax<'s, 'p, 'a, 'owner, 'store>
             staged,
         })
     }
+}
+
+impl StagedSelectedMaxComplete<'_, '_, '_, '_, '_, '_> {
+    fn verify_committed(
+        self,
+        db: &Connection,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        let observation = self.observation;
+        observation.prepared.source.verify_complete_personal_page(
+            self.staged,
+            db,
+            &observation.page,
+            &mut |_| {
+                observation
+                    .prepared
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )
+    }
+}
+
+use super::super::configured_connected_poll_source::{
+    ConnectedSlotRunFailure, ConnectedSlotRunFailureReason as Failure, ConnectedSlotRunReceipt,
+};
+use super::{retain_selected_max, ReadStore, SelectedMaxSlot, VerifiedConfiguredOwner};
+
+/// Run a single selected actual provider slot from the retained activated
+/// writer. Each nonempty supported page is committed and then reobserved.
+/// No caller-supplied transport, secret, peer, cursor or retry authority.
+pub(crate) fn run_selected_max_slot<'a, 'owner, 'store>(
+    store: &'store ReadStore,
+    owner: &'owner VerifiedConfiguredOwner<'store>,
+    slot: SelectedMaxSlot<'a, 'owner, 'store>,
+    writer: &mut Connection,
+) -> Result<ConnectedSlotRunReceipt, ConnectedSlotRunFailure> {
+    let mut verified = ConnectedSlotRunReceipt::default();
+    let source = retain_selected_max(store, owner, slot).map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::SourceUnavailable,
+        })
+    })?;
+    let prepared = PreparedMaxPoll::prepare(&source).map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::SourceUnavailable,
+        })
+    })?;
+    let mut poll = prepared.begin_personal_poll().map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::ObservationFailed,
+        })
+    })?;
+    while let Some(observation) = poll.next().map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::ObservationFailed,
+        })
+    })? {
+        let page = &observation.page;
+        if page.raw_count == 0
+            && page.rows.is_empty()
+            && page.skipped == 0
+            && page.candidate_cursor.is_none()
+        {
+            verified.empty_pages += 1;
+            continue;
+        }
+        let mut tx = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+        let staged = match observation.stage_complete_text(&mut tx) {
+            Ok(staged) => staged,
+            Err(error) => {
+                tx.rollback()
+                    .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+                return Err(verified.failure(match error {
+                    InboundWriteError::Scope => Failure::CustodyChanged,
+                    InboundWriteError::Unsupported => Failure::UnsupportedObservation,
+                    _ => Failure::IngressUnavailable,
+                }));
+            }
+        };
+        tx.commit()
+            .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+        let receipt = staged
+            .verify_committed(writer)
+            .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+        verified.record_durable(receipt);
+    }
+    Ok(verified)
 }
 
 #[cfg(test)]

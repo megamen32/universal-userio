@@ -60,7 +60,10 @@ fn fixture() -> (Fixture, Connection, ReadStore) {
        CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));
        CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));
        CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER);
-       CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));").unwrap();
+       CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));
+       CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));
+       CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));
+       CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));").unwrap();
     let reader =
         Connection::open_with_flags(&fixture.path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     (fixture, writer, ReadStore { connection: reader })
@@ -97,6 +100,9 @@ fn wire(v: &Value) -> V {
     }
 }
 fn page(name: &str) -> ProjectedPersonalPage {
+    raw_page(name, true)
+}
+fn raw_page(name: &str, reached: bool) -> ProjectedPersonalPage {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../userio-max-adapter/tests/fixtures/max_personal_ingress_legacy.json"
     ))
@@ -107,8 +113,12 @@ fn page(name: &str) -> ProjectedPersonalPage {
         raw_chat: wire(&c["chat"]),
         raw_rows: c["raw_rows"].as_array().unwrap().iter().map(wire).collect(),
         prior_cursor: c["prior"].as_str().map(str::to_owned),
-        candidate_cursor: c["candidate"].as_i64(),
-        reached: true,
+        candidate_cursor: if reached {
+            c["candidate"].as_i64()
+        } else {
+            None
+        },
+        reached,
     };
     project_personal_ingress(&obs, "max:77", "77").unwrap()
 }
@@ -276,4 +286,123 @@ fn complete_selected_max_page_stages_cursor_only_with_full_text_effect_readback(
     assert_eq!(count(&tx), 1);
     assert_eq!(cursor(&tx), "2000");
     tx.rollback().unwrap();
+}
+
+#[test]
+fn complete_selected_max_first_contact_uses_observed_group_kind_and_native_peer() {
+    use sha2::{Digest, Sha256};
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = page("group");
+    let mut tx = writer.transaction().unwrap();
+    let receipt = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    let key = "max:max:77:-9";
+    let cid = format!(
+        "conv_{}",
+        &format!(
+            "{:x}",
+            Sha256::digest(format!("fixture-owner\0{key}").as_bytes())
+        )[..24]
+    );
+    let row:(String,String,String,String,String,Option<String>,String)=tx.query_row("SELECT id,conversation_key,peer_id,conversation_kind,route_id,identity_id,response_mode FROM conversations WHERE peer_id='-9'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap();
+    assert_eq!(
+        row,
+        (
+            cid,
+            key.into(),
+            "-9".into(),
+            "group".into(),
+            "max".into(),
+            None,
+            "approve".into()
+        )
+    );
+    assert_eq!(
+        receipt.cursor_readback(),
+        ("max-personal:max:77:-9", Some("4000"), true)
+    );
+    tx.rollback().unwrap();
+    let mut tx = writer.transaction().unwrap();
+    tx.execute("INSERT INTO conversations VALUES('fixture-owner','ambiguous','max','max:77','-9','group','wrong:key','88','max',NULL,'approve',0)",[]).unwrap();
+    assert!(retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .is_err());
+    assert_eq!(count(&tx), 1);
+    let n: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM user_preferences WHERE key='max-personal:max:77:-9'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn incomplete_selected_max_page_commits_rows_without_advancing_cursor() {
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = raw_page("current", false);
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        staged.cursor_readback(),
+        ("max-personal:max:77:0", Some("2000"), false)
+    );
+    tx.commit().unwrap();
+    let receipt = retained
+        .verify_complete_personal_page(staged, &writer, &p, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(receipt.counts(), (2, 1, 0));
+    assert_eq!(count(&writer), 3);
+    assert_eq!(cursor(&writer), "2000");
+}
+
+#[test]
+fn selected_max_postcommit_requires_actual_commit_and_current_scope() {
+    let (_fixture, mut writer, store) = fixture();
+    let owner = owner(&store);
+    let source = owner
+        .observe_configured_connected_poll_source(&store)
+        .unwrap();
+    let mut c = ConnectedPollCursor::default();
+    let batch = source.next_batch(&mut c).unwrap();
+    let retained =
+        retain_selected_max(&store, &owner, batch.max_slot(0).unwrap().unwrap()).unwrap();
+    let p = page("current");
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    tx.rollback().unwrap();
+    assert!(retained
+        .verify_complete_personal_page(staged, &writer, &p, &mut |_| Ok(()))
+        .is_err());
+    let mut tx = writer.transaction().unwrap();
+    let staged = retained
+        .stage_complete_personal_page(&mut tx, &p, &mut |_| Ok(()))
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(retained
+        .verify_complete_personal_page(staged, &writer, &p, &mut |_| Err(InboundWriteError::Scope))
+        .is_err());
 }

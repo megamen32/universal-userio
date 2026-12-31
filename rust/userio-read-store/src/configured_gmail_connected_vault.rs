@@ -1,6 +1,6 @@
 //! Actual retained modern Gmail source from the existing fixed protected
 //! ConnectorSecrets and explicit legacy OpenSSL CA contract. No production
-//! worker or durable ingress/cursor receipt.
+//! worker activation; private selected runner verifies actual committed ingress.
 use super::super::{
     configured_connected_vault::{Error as CustodyError, ProtectedVault, ROOT},
     configured_explicit_ca_source::{select_openssl_policy, Policy, RetainedCaSource},
@@ -156,10 +156,14 @@ impl<'p, 'a, 'owner, 'store> PreparedGmailImap<'p, 'a, 'owner, 'store> {
 }
 
 use super::super::configured_inbound_write::{
+    page::{
+        stage_complete_text_page, CompleteTextIngressRow, DurableTextPageReceipt,
+        SelectedPageCursor, StagedCompleteTextPage,
+    },
     stage_message_ingress_checked, InboundMessageRow, InboundWriteError, SelectedIngressAccount,
     StagedMessageRows,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use userio_core::native_himalaya_sender::canonical_sender_address;
 
 fn checked_uid(text: &str, allow_zero: bool) -> Result<u32, InboundWriteError> {
@@ -251,6 +255,7 @@ impl RetainedGmailImap<'_, '_, '_> {
         db: &Connection,
         prior: Option<&str>,
         rows: &[InboundMessageRow<'_>],
+        existing_only: bool,
     ) -> Result<(), InboundWriteError> {
         use InboundWriteError::{Scope, Unsupported};
         let mut stmt=db.prepare("SELECT display_name,provider,can_read,enabled,credential_ref FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY LIMIT 2")?;
@@ -278,6 +283,13 @@ impl RetainedGmailImap<'_, '_, '_> {
         let current = results.next()?.map(|r| r.get::<_, String>(0)).transpose()?;
         if current.as_deref() != prior || results.next()?.is_some() {
             return Err(Scope);
+        }
+        // Complete text stage owns the actual canonical first-contact
+        // resolution and same-account alias check, with exact kind/route
+        // readback. The row-only subset still requires an existing direct
+        // canonical conversation.
+        if !existing_only {
+            return Ok(());
         }
         // Existing ordinary direct conversation only; no implicit new
         // contact/route/workspace effect or alias cross-account fallback.
@@ -320,7 +332,7 @@ impl RetainedGmailImap<'_, '_, '_> {
         {
             return Err(InboundWriteError::Scope);
         }
-        self.verify_writer_selection(tx, prior, &rows)?;
+        self.verify_writer_selection(tx, prior, &rows, true)?;
         guard(tx)?;
         stage_message_ingress_checked(
             tx,
@@ -341,11 +353,116 @@ impl RetainedGmailImap<'_, '_, '_> {
                 {
                     return Err(InboundWriteError::Scope);
                 }
-                self.verify_writer_selection(db, prior, &rows)?;
+                self.verify_writer_selection(db, prior, &rows, true)?;
                 guard(db)
             },
         )
     }
+    /// Actual selected canonical nonempty text page. All native MIME rows,
+    /// exact prior/candidate UID boundary, current owner/account/cursor,
+    /// first-contact route/identity and full text effects stage together.
+    /// No external ACK or actual activated writer commit is performed.
+    fn stage_complete_gmail_page(
+        &self,
+        tx: &mut Transaction<'_>,
+        prior: Option<&str>,
+        parsed: &ParsedGmailObservation,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<StagedCompleteTextPage, InboundWriteError> {
+        let rows = selected_rows(&self.row.account_id, prior, parsed)?;
+        self.recheck().map_err(|_| InboundWriteError::Scope)?;
+        if self
+            .read_cursor()
+            .map_err(|_| InboundWriteError::Scope)?
+            .as_deref()
+            != prior
+        {
+            return Err(InboundWriteError::Scope);
+        }
+        self.verify_writer_selection(tx, prior, &rows, false)?;
+        guard(tx)?;
+        let rows = rows
+            .into_iter()
+            .map(|message| CompleteTextIngressRow {
+                message,
+                sender_name: "",
+                conversation_title: "",
+                conversation_kind: "direct",
+            })
+            .collect::<Vec<_>>();
+        stage_complete_text_page(
+            tx,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Gmail {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+            },
+            &rows,
+            SelectedPageCursor::Gmail {
+                prior,
+                candidate: parsed.candidate_cursor.as_deref(),
+            },
+            |db| {
+                self.recheck().map_err(|_| InboundWriteError::Scope)?;
+                if self
+                    .read_cursor()
+                    .map_err(|_| InboundWriteError::Scope)?
+                    .as_deref()
+                    != prior
+                {
+                    return Err(InboundWriteError::Scope);
+                }
+                // The complete page owns exact canonical conversation/alias/
+                // kind/route and row readback. No duplicate provider key guess.
+                let empty: &[InboundMessageRow<'_>] = &[];
+                self.verify_writer_selection(db, prior, empty, false)?;
+                guard(db)
+            },
+        )
+    }
+    fn verify_complete_gmail_page(
+        &self,
+        staged: StagedCompleteTextPage,
+        db: &Connection,
+        parsed: &ParsedGmailObservation,
+        guard: &mut impl FnMut(&Connection) -> Result<(), InboundWriteError>,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        let expected = parsed
+            .candidate_cursor
+            .as_deref()
+            .ok_or(InboundWriteError::Scope)?;
+        let key = format!("source_cursor:{}", self.row.account_id);
+        if staged.cursor_readback().0 != key || staged.cursor_readback().1 != Some(expected) {
+            return Err(InboundWriteError::Readback);
+        }
+        staged.verify_committed(
+            db,
+            self.store,
+            self.owner,
+            SelectedIngressAccount::Gmail {
+                account_ref: &self.row.account_id,
+                credential_ref: &self.row.reference,
+            },
+            |reader| {
+                self.recheck().map_err(|_| InboundWriteError::Scope)?;
+                if self
+                    .read_cursor()
+                    .map_err(|_| InboundWriteError::Scope)?
+                    .as_deref()
+                    != Some(expected)
+                {
+                    return Err(InboundWriteError::Readback);
+                }
+                self.verify_writer_selection(reader, Some(expected), &[], false)?;
+                guard(reader)
+            },
+        )
+    }
+}
+struct StagedSelectedGmailComplete<'o, 's, 'p, 'a, 'owner, 'store> {
+    observation: &'o ObservedSelectedGmail<'s, 'p, 'a, 'owner, 'store>,
+    staged: StagedCompleteTextPage,
 }
 struct StagedSelectedGmailRows<'o, 's, 'p, 'a, 'owner, 'store> {
     observation: &'o ObservedSelectedGmail<'s, 'p, 'a, 'owner, 'store>,
@@ -374,6 +491,109 @@ impl<'s, 'p, 'a, 'owner, 'store> ObservedSelectedGmail<'s, 'p, 'a, 'owner, 'stor
             rows,
         })
     }
+    fn stage_complete_text<'o>(
+        &'o self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<StagedSelectedGmailComplete<'o, 's, 'p, 'a, 'owner, 'store>, InboundWriteError>
+    {
+        let staged = self.prepared.source.stage_complete_gmail_page(
+            tx,
+            self.prior_cursor.as_deref(),
+            &self.parsed,
+            &mut |_| {
+                self.prepared
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )?;
+        Ok(StagedSelectedGmailComplete {
+            observation: self,
+            staged,
+        })
+    }
+}
+
+impl StagedSelectedGmailComplete<'_, '_, '_, '_, '_, '_> {
+    fn verify_committed(
+        self,
+        db: &Connection,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        let observation = self.observation;
+        observation.prepared.source.verify_complete_gmail_page(
+            self.staged,
+            db,
+            &observation.parsed,
+            &mut |_| {
+                observation
+                    .prepared
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )
+    }
+}
+
+use super::super::configured_connected_poll_source::{
+    ConnectedSlotRunFailure, ConnectedSlotRunFailureReason as Failure, ConnectedSlotRunReceipt,
+};
+use super::{retain_selected_gmail, ReadStore, SelectedEmailSlot, VerifiedConfiguredOwner};
+
+/// Selected actual modern Gmail read, ordinary complete ingress and
+/// commit/readback on the retained activated writer. No provider mark-read.
+pub(crate) fn run_selected_gmail_slot<'a, 'owner, 'store>(
+    store: &'store ReadStore,
+    owner: &'owner VerifiedConfiguredOwner<'store>,
+    slot: SelectedEmailSlot<'a, 'owner, 'store>,
+    writer: &mut Connection,
+) -> Result<ConnectedSlotRunReceipt, ConnectedSlotRunFailure> {
+    let mut verified = ConnectedSlotRunReceipt::default();
+    let source = retain_selected_gmail(store, owner, slot).map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::SourceUnavailable,
+        })
+    })?;
+    let prepared = PreparedGmailImap::prepare(&source).map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::SourceUnavailable,
+        })
+    })?;
+    let observation = prepared.observe().map_err(|e| {
+        verified.failure(match e {
+            Error::Changed => Failure::CustodyChanged,
+            _ => Failure::ObservationFailed,
+        })
+    })?;
+    if observation.parsed.messages.is_empty() {
+        if !observation.parsed.initial && observation.parsed.candidate_cursor.is_none() {
+            verified.empty_pages += 1;
+            return Ok(verified);
+        }
+        return Err(verified.failure(Failure::UnsupportedObservation));
+    }
+    let mut tx = writer
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    let staged = match observation.stage_complete_text(&mut tx) {
+        Ok(staged) => staged,
+        Err(error) => {
+            tx.rollback()
+                .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+            return Err(verified.failure(match error {
+                InboundWriteError::Scope => Failure::CustodyChanged,
+                InboundWriteError::Unsupported => Failure::UnsupportedObservation,
+                _ => Failure::IngressUnavailable,
+            }));
+        }
+    };
+    tx.commit()
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    let receipt = staged
+        .verify_committed(writer)
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    verified.record_durable(receipt);
+    Ok(verified)
 }
 
 #[cfg(test)]

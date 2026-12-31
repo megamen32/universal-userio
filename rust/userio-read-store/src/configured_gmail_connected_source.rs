@@ -127,3 +127,6 @@ impl RetainedGmailImap<'_, '_, '_> {
 #[path = "configured_gmail_connected_vault.rs"]
 #[allow(dead_code)]
 mod configured_gmail_connected_vault;
+
+#[cfg(all(target_os = "linux", feature = "gmail-native-imap"))]
+pub(crate) use configured_gmail_connected_vault::run_selected_gmail_slot;

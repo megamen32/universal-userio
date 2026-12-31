@@ -156,11 +156,18 @@ The private selected owner/account/vault/CA observation can invoke the
 actual held-writer ordinary row stage with exact conversation key/kind,
 owner/account/reference and prior cursor checked before and after the
 savepoint. Row-only evidence never moves the cursor. For an entirely
-canonicalized, reached, supported existing text page, the separate
+canonicalized, reached, supported ordinary text page, the separate
 complete-text stage checks every selected raw row, exact proposed
 timestamp maximum, and stages message/conversation/contact/workspace
-effects and cursor CAS with their same-transaction readback. This is
+effects and cursor CAS with their same-transaction readback. The exact
+observed MAX direct/group kind reaches the shared first-contact authority;
+a missing conversation is permitted only through its deterministic
+canonical key/ID and current stored route/identity policy. This is
 only a staged receipt; the actual activated writer must still commit
 and read back the result before any durable cursor update/ACK is claimed.
+The private selected-slot runner now performs that transaction, commit and
+exact same-writer/read-store postcommit receipt, including canonical incomplete
+catch-up rows without moving the cursor. Scheduler/operator activation remains
+separate and no live provider call was used for fixture tests.
 No live provider, active scheduler, writer activation, or CID-based
 send receipt is created by these source fixtures.
