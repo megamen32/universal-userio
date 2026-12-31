@@ -1658,3 +1658,76 @@ fn actual_primary_workspace_policy_chat_list_scoped_filters_and_refusals() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
 }
+
+#[test]
+fn raw_runtime_release_identity_uses_retained_startup_fact_without_readiness() {
+    use std::os::unix::fs::PermissionsExt;
+    let good = format!("Authorization: {AUTH}\r\n");
+    let verified = json!({"schema_version":1,"commit":"a".repeat(40),"manifest_sha256":"b".repeat(64),"verified":true});
+    let unverified =
+        json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false});
+    let source =
+        json!({"schema_version":1,"commit":"a".repeat(40),"manifest_sha256":"b".repeat(64)});
+    for (mode, valid, present, expected) in [
+        (0o644, true, true, &verified),
+        (0o600, true, true, &unverified),
+        (0o644, false, true, &unverified),
+        (0o644, true, false, &unverified),
+    ] {
+        let f = Fixture::new();
+        let path = configured_fixture(&f, "raw-runtime.sqlite");
+        let release = path.with_file_name("release.json");
+        if present {
+            fs::write(
+                &release,
+                if valid {
+                    source.to_string()
+                } else {
+                    "malformed".to_owned()
+                },
+            )
+            .unwrap();
+            fs::set_permissions(&release, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let read = select_startup(|name| match name {
+            "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+            "USERIO_RELEASE_FILE" => Some(release.as_os_str().to_owned()),
+            "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
+            _ => panic!("unexpected fictional selector"),
+        })
+        .unwrap();
+        let auth = fictional_auth_startup("fictional-native-raw", "").unwrap();
+        let runtime = fictional_pair(read, auth)
+            .unwrap()
+            .open_combined_read_runtime()
+            .unwrap();
+        let transport = NativeConfiguredMetadataTransport { runtime };
+        let before = fs::read(&path).unwrap();
+        // This fixture has read=false; release display is not resource read.
+        for target in ["/v1/runtime", "/v1/runtime?owner=fictional-other-owner"] {
+            let req = request(&transport, "GET", target, &good).unwrap();
+            let reply = transport.serve_received(req).unwrap();
+            assert_eq!(reply.status, 200);
+            assert_eq!(&reply.body, expected);
+        }
+        for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+            let req = request(&transport, "GET", "/v1/runtime", headers).unwrap();
+            assert_eq!(transport.serve_received(req).unwrap().status, 503);
+        }
+        let req = request(&transport, "POST", "/v1/runtime", &good).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 403);
+        for target in ["/v1/runtime/", "/v1/%72untime", "/readyz"] {
+            let req = request(&transport, "GET", target, &good).unwrap();
+            assert!(transport.serve_received(req).is_none());
+        }
+        let f2 = Fixture::new();
+        let (other, _) = fixture(&f2);
+        let req = request(&transport, "GET", "/v1/runtime", &good).unwrap();
+        assert_eq!(other.serve_received(req).unwrap().status, 403);
+        assert_eq!(
+            transport.runtime.dependency_state(),
+            crate::read_startup_config::ReadDependencyState::Unverified
+        );
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+}

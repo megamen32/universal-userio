@@ -33,6 +33,7 @@ enum ConfiguredMetadataTarget {
     Accounts,
     SecretaryJob,
     SecretaryJobs,
+    Runtime,
 }
 
 impl ConfiguredMetadataTarget {
@@ -48,10 +49,12 @@ impl ConfiguredMetadataTarget {
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/accounts" => Some(Self::Accounts),
+            "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
+            _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
                 Some(Self::SecretaryJobs)
             }
@@ -77,6 +80,7 @@ impl ConfiguredMetadataTarget {
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::Accounts => "/v1/accounts",
+            Self::Runtime => "/v1/runtime",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
             Self::SecretaryJobs => "/v1/workspace/secretary/deep-jobs",
             // Dynamic paths are checked by the existing classifier first.
@@ -98,7 +102,11 @@ impl ConfiguredMetadataTarget {
         // All other metadata still requires a literal, query-free target.
         matches!(
             self,
-            Self::Conversations | Self::WorkspaceEvents | Self::Accounts | Self::SecretaryJobs
+            Self::Conversations
+                | Self::WorkspaceEvents
+                | Self::Accounts
+                | Self::SecretaryJobs
+                | Self::Runtime
         ) || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
     }
 
@@ -116,6 +124,10 @@ impl ConfiguredMetadataTarget {
             // Legacy visible account metadata uses the exact verified read/send/download mask.
             // Query pairs cannot select another owner or obtain credential facts.
             Self::Accounts => Some(VerifiedOwnerTarget::Accounts { query }),
+            // Legacy release display is authenticated but not a content
+            // read or readiness proof. The raw fact still binds the exact
+            // request; no query field can select or modify release identity.
+            Self::Runtime => Some(VerifiedOwnerTarget::Runtime),
             Self::ConnectionPrincipal
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
@@ -145,7 +157,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
-            | ConfiguredMetadataTarget::SecretaryJobs,
+            | ConfiguredMetadataTarget::SecretaryJobs
+            | ConfiguredMetadataTarget::Runtime,
         ) => true,
         None => false,
     }
