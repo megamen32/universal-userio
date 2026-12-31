@@ -396,6 +396,20 @@ def test_native_server_compile_sources_are_exact_after_module_splits():
         assert container_release.backend_source_target(path) == "/opt/universal-userio/native-core-source/" + path
 
 
+def test_linked_read_store_embedded_json_fixture_is_exactly_revision_gated():
+    fixture = "rust/userio-read-store/src/native_raw_configured_transport_tests/personal_tokens_fixture.json"
+    assert runtime_release.native_read_store_source(fixture)
+    assert runtime_release.native_server_source(fixture)
+    assert not runtime_release.native_core_source(fixture)
+    assert select_image_targets.select([fixture]) == ("backend", "voice", "native-server")
+    assert container_release.backend_source_target(fixture) == "/opt/universal-userio/native-core-source/" + fixture
+    for arbitrary in ("rust/userio-read-store/src/unreviewed.json",
+                      "rust/userio-read-store/tests/fixtures/personal_tokens_fixture.json"):
+        assert not runtime_release.native_read_store_source(arbitrary)
+        with pytest.raises(ValueError):
+            container_release.backend_source_target(arbitrary)
+
+
 def test_linked_read_store_compile_sources_are_exact_and_revision_gated(tmp_path):
     paths = set(git(ROOT, "ls-files", "rust/userio-read-store/Cargo.toml", "rust/userio-read-store/Cargo.lock", "rust/userio-read-store/src").splitlines())
     assert paths == set(container_release.BACKEND_NATIVE_READ_STORE_HASH_PATHS)
