@@ -68,6 +68,9 @@ def message_reference():
     exec(compile(ast.Module(body=[envelope],type_ignores=[]),"<legacy decoder>","exec"),scope)
     tree=ast.parse((ROOT/"src/universal_userio/inbound_connector.py").read_text())
     event=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_event")
+    helper=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_event_timestamp")
+    exec(compile(ast.Module(body=[helper],type_ignores=[]),"<legacy date fallback>","exec"),scope)
+    scope.update(store=None,store_read_evaluator=lambda _:None)
     branch=next(n for n in event.body if isinstance(n,ast.If) and isinstance(n.test,ast.Compare)
                 and isinstance(n.test.left,ast.Name) and n.test.left.id=="kind"
                 and isinstance(n.test.comparators[0],ast.Constant) and n.test.comparators[0].value=="new_message")

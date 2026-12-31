@@ -23,8 +23,9 @@ def reference():
             if not isinstance(value,str):
                 raise TypeError("date type")
             return SimpleNamespace(timestamp=lambda:100.0)
-    scope = dict(re=re,datetime=RawDate)
-    exec(compile(ast.Module(body=[dispatch,event],type_ignores=[]),"<legacy event shape>","exec"),scope)
+    helper = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name == "_event_timestamp")
+    scope = dict(re=re,datetime=RawDate,store_read_evaluator=lambda _:None)
+    exec(compile(ast.Module(body=[dispatch,event,helper],type_ignores=[]),"<legacy event shape>","exec"),scope)
 
     standard = {"route_id":"telegram","account_id":"fictional-account",
                 "event":{"cursor":"001","event_type":"gap_detected"}}

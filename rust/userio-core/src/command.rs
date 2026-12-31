@@ -165,6 +165,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telegram_event.parse_timestamp") => match crate::telegram_event_date::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("history.validate_refresh_item_shape") => match crate::live_history_identity_plan::row_shape::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

@@ -238,3 +238,21 @@ fn registered_person_profile_readback_v1() {
     request["input"]["name"]=json!("fictional");
     assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
 }
+
+#[test]
+fn registered_telegram_event_timestamp_v1() {
+    let mut request=json!({"version":1,"request_id":"event-date-fixture","operation":"telegram_event.parse_timestamp",
+        "input":{"date":"2026-12-25T16:14:36Z"}});
+    let utc=command::execute_pure(&request);
+    assert_eq!(utc["ok"],true);
+    assert_eq!(utc["result"]["timestamp"].as_f64(),Some(1798215276.0));
+    request["input"]["date"]=json!("2026-12-25T18:14:36+02:00");
+    assert_eq!(command::execute_pure(&request),utc);
+    for invalid in [json!("2026-02-30T00:00:00Z"),json!("2026-12-25T16:14:36"),json!(0),json!(true)] {
+        request["input"]["date"]=invalid;
+        assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_date");
+    }
+    request["input"]["date"]=json!("2026-12-25T16:14:36Z");
+    request["input"]["body"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}

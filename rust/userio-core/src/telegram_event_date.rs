@@ -176,6 +176,20 @@ pub(crate) fn timestamp(raw: &str) -> Result<f64, DateError> {
     Ok(whole as f64 + remainder as f64 / MICROS as f64)
 }
 
+/// Only the pure timestamp metadata crosses this command. The registered
+/// connector caller retains account/route/event authority and persistence.
+pub(crate) fn evaluate(input: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
+    if !crate::command::keys(input, &["date"]) {
+        return Err("invalid_request");
+    }
+    let raw = input["date"]
+        .as_str()
+        .filter(|s| s.len() <= 128)
+        .ok_or("invalid_date")?;
+    let time = timestamp(raw).map_err(|_| "invalid_date")?;
+    Ok(serde_json::json!({"timestamp": time}))
+}
+
 #[cfg(test)]
 #[path = "telegram_event_date_tests.rs"]
 mod tests;
