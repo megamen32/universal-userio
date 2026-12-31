@@ -3575,7 +3575,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice', 'native-writer-cutover-plan', 'native-writer-rehearsal', 'native-writer-activate-stage'))
+    parser.add_argument('action', choices=('prepare', 'prepare_voice', 'context', 'cutover', 'rollback', 'finalize', 'replace-backend', 'reconcile-backend', 'rollback-completed-backend', 'archive-voice', 'install-voice', 'native-writer-cutover-plan', 'native-writer-rehearsal', 'native-writer-activate-stage', 'native-writer-publish-stage'))
     parser.add_argument('--portable-voice', action='store_true')
     parser.add_argument('--role', choices=('standby', 'calls-primary'))
     parser.add_argument('--name', default='userio-voice')
@@ -3599,6 +3599,8 @@ def main():
     parser.add_argument('--stage-directory', type=Path)
     parser.add_argument('--stage-evidence-directory', type=Path)
     parser.add_argument('--rehearsal-evidence-directory', type=Path)
+    parser.add_argument('--native-image-id')
+    parser.add_argument('--stage-publish-receipt-directory', type=Path)
     args = parser.parse_args()
     if args.inspect_only and args.action != 'rollback-completed-backend':
         parser.error('--inspect-only requires rollback-completed-backend')
@@ -3610,6 +3612,37 @@ def main():
         return
     if args.dry_run and args.action not in ('reconcile-backend', 'native-writer-cutover-plan'):
         parser.error('--dry-run is supported only for reconcile-backend or native-writer-cutover-plan')
+    if args.action == 'native-writer-publish-stage':
+        if os.geteuid()!=0:
+            parser.error('native-writer-publish-stage requires the existing root release operator')
+        if not all((args.revision,args.expected_container,args.receipt_directory,args.native_image_id,
+                    args.native_binary_sha256,args.closed_backup,args.closed_backup_sha256,args.stage_directory,
+                    args.stage_evidence_directory,args.rehearsal_evidence_directory,args.stage_publish_receipt_directory)):
+            parser.error('native-writer-publish-stage requires exact baseline, immutable image/revision, binary/backup digests and protected stage/rehearsal/publication directories')
+        if __package__:
+            from .native_writer_cutover import plan_from_baseline, read_protected_baseline
+            from .native_writer_candidate import publish_native_stage_candidate
+        else:
+            from native_writer_cutover import plan_from_baseline, read_protected_baseline
+            from native_writer_candidate import publish_native_stage_candidate
+        import fcntl
+        try:
+            # Same existing release fence as ordinary backend replacement;
+            # only starts a separately isolated stage, never stops/switches roles.
+            with open(BACKEND_RELEASE_LOCK,'a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                plan=plan_from_baseline(read_protected_baseline(args.receipt_directory),
+                    expected_container=args.expected_container,target_revision=args.revision)
+                result=publish_native_stage_candidate(plan,repo=ROOT,git_argv=repo_git_argv,
+                    image_id=args.native_image_id,binary_sha256=args.native_binary_sha256,
+                    backup=args.closed_backup,backup_sha256=args.closed_backup_sha256,
+                    stage_directory=args.stage_directory,evidence_directory=args.stage_evidence_directory,
+                    rehearsal_evidence_directory=args.rehearsal_evidence_directory,
+                    publish_receipt_directory=args.stage_publish_receipt_directory)
+        except (RuntimeError,OSError) as error:
+            parser.error(str(error))
+        print(json.dumps(result))
+        return
     if args.action in ('native-writer-rehearsal', 'native-writer-activate-stage'):
         if not all((args.revision, args.expected_container, args.receipt_directory,
                     args.native_binary, args.native_binary_manifest, args.native_binary_sha256,

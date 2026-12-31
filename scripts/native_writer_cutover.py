@@ -217,7 +217,7 @@ class RestoreCopyShape:
     restore: ArtifactShape
 
 
-def _inspect_artifact_shape(path):
+def _inspect_artifact_shape(path, *, owner=None):
     """Read an already selected closed backup/restore artifact, never writer.
 
     The independently selected origin, storage location and snapshot
@@ -225,9 +225,11 @@ def _inspect_artifact_shape(path):
     those facts or authorize the native writer.
     """
     path = Path(path).absolute()
+    uid = os.geteuid() if owner is None else owner[0]
     try:
         parent = path.parent.lstat()
-        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != uid
+                or (owner is not None and parent.st_gid != owner[1])
                 or stat.S_IMODE(parent.st_mode) != 0o700):
             raise RuntimeError("backup artifact directory is not private")
         def no_sidecars():
@@ -243,6 +245,7 @@ def _inspect_artifact_shape(path):
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
                     or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or (owner is not None and info.st_gid != owner[1])
                     or facts(path.lstat()) != facts(info) or info.st_size <= 0):
                 raise RuntimeError("backup artifact is not private")
             # Immutable is only safe on closed artifacts with no sidecars;
@@ -344,23 +347,28 @@ def _selected_rehearsal_path(raw, live_mount):
     return path
 
 
-def _private_directory(path):
+def _private_directory(path, *, owner=None):
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    uid = os.geteuid() if owner is None else owner[0]
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700
+            or (owner is not None and info.st_gid != owner[1])):
         raise RuntimeError("rehearsal directory is not private")
     return info.st_dev, info.st_ino
 
 
-def _private_small_json(path, *, with_digest=False):
+def _private_small_json(path, *, with_digest=False, owner=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+        uid = os.geteuid() if owner is None else owner[0]
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or (owner is not None and info.st_gid != owner[1])
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 8192):
             raise RuntimeError("native rehearsal receipt is not private")
         raw = stream.read(8193)
-        if len(raw) > 8192:
-            raise RuntimeError("native rehearsal receipt exceeds bound")
+        def facts(info):
+            return (info.st_dev,info.st_ino,info.st_mode,info.st_uid,info.st_gid,info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+        if len(raw) > 8192 or len(raw)!=info.st_size or facts(os.fstat(stream.fileno()))!=facts(info) or facts(path.lstat())!=facts(info):
+            raise RuntimeError("native rehearsal receipt changed or exceeds bound")
         value = json.loads(raw)
         return (value, hashlib.sha256(raw).hexdigest()) if with_digest else value
 
@@ -400,13 +408,19 @@ def _pinned_native_binary(binary, binary_manifest, binary_sha256):
             raise RuntimeError("native binary changed during rehearsal")
 
 
-def _write_private_receipt(directory, name, value):
+def _write_private_receipt(directory, name, value, *, owner=None):
     payload = (json.dumps(value, sort_keys=True, separators=(",",":")) + "\n").encode()
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
+        info=os.fstat(directory_fd)
+        if (info.st_dev,info.st_ino)!=_private_directory(directory,owner=owner):
+            raise RuntimeError("stage receipt directory changed")
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory_fd)
         with os.fdopen(fd, "wb") as stream:
+            if owner is not None and (info.st_uid, info.st_gid) != (os.geteuid(), os.getegid()):
+                os.fchown(stream.fileno(), *owner)
+            os.fchmod(stream.fileno(),0o600)
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
@@ -416,9 +430,9 @@ def _write_private_receipt(directory, name, value):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _validate_stage_backup(evidence_directory, expected_digest):
-    backed = _inspect_artifact_shape(evidence_directory / "backup-1.sqlite3")
-    receipt = _private_small_json(evidence_directory / "receipt-1.json")
+def _validate_stage_backup(evidence_directory, expected_digest, *, owner=None):
+    backed = _inspect_artifact_shape(evidence_directory / "backup-1.sqlite3", owner=owner)
+    receipt = _private_small_json(evidence_directory / "receipt-1.json", owner=owner)
     if ((expected_digest is not None and backed.digest != expected_digest) or not isinstance(receipt, dict) or receipt.get("version") != 1
             or receipt.get("backup") != "backup-1.sqlite3" or receipt.get("backup_sha256") != backed.digest
             or receipt.get("bytes") != backed.size or receipt.get("quick_check") != ["ok"]
@@ -480,6 +494,28 @@ def run_staged_writer_rehearsal(plan, *, binary, binary_manifest, binary_sha256,
         raise RuntimeError("native rehearsal refused or outcome unknown; preserve artifacts") from error
 
 
+def _checked_rehearsal(plan, prior, original, binary_sha256, backup_sha256, *, owner=None):
+    rehearsal, rehearsal_sha256 = _private_small_json(prior / "rehearsal-receipt.json", with_digest=True,owner=owner)
+    if (not isinstance(rehearsal,dict) or rehearsal.get("status")!="rehearsed_only"
+            or rehearsal.get("runtime_activation")!="unavailable" or rehearsal.get("revision")!=plan.revision
+            or rehearsal.get("backend_id")!=plan.backend_id or rehearsal.get("voice_id")!=plan.voice_id
+            or rehearsal.get("binary_sha256")!=binary_sha256 or rehearsal.get("source_backup_sha256")!=backup_sha256
+            or rehearsal.get("missing")!=["WritableCustody"] or type(rehearsal.get("schema_marker")) is not int
+            or not isinstance(rehearsal.get("stage_backup_sha256"),str) or not HEX64.fullmatch(rehearsal["stage_backup_sha256"])):
+        raise RuntimeError("prior exact owner-complete staged rehearsal required")
+    prior_backup = _validate_stage_backup(prior,rehearsal["stage_backup_sha256"],owner=owner)
+    if prior_backup.file_identity==original.file_identity:
+        raise RuntimeError("prior rehearsal source aliases original backup")
+    return rehearsal, rehearsal_sha256, prior_backup
+
+
+def _activation_intent(plan, rehearsal, rehearsal_sha256, prior_backup, binary_sha256, backup_sha256):
+    return {"status":"staged_activation_intent","runtime_activation":"stage_only","revision":plan.revision,
+            "backend_id":plan.backend_id,"voice_id":plan.voice_id,"binary_sha256":binary_sha256,
+            "source_backup_sha256":backup_sha256,"prior_stage_backup_sha256":prior_backup.digest,
+            "rehearsal_sha256":rehearsal_sha256,"original_schema_marker":rehearsal["schema_marker"]}
+
+
 def activate_staged_writer_from_rehearsal(plan, *, binary, binary_manifest, binary_sha256, backup, backup_sha256,
                                           stage_directory, evidence_directory, rehearsal_evidence_directory, port):
     """Replace this operator process with the verified native isolated-stage listener.
@@ -498,17 +534,7 @@ def activate_staged_writer_from_rehearsal(plan, *, binary, binary_manifest, bina
         original = _inspect_artifact_shape(backup)
         if original.digest != backup_sha256 or original.size > 64 * 1024 * 1024:
             raise RuntimeError("closed backup digest or size mismatch")
-        rehearsal, rehearsal_sha256 = _private_small_json(prior / "rehearsal-receipt.json", with_digest=True)
-        if (not isinstance(rehearsal,dict) or rehearsal.get("status")!="rehearsed_only"
-                or rehearsal.get("runtime_activation")!="unavailable" or rehearsal.get("revision")!=plan.revision
-                or rehearsal.get("backend_id")!=plan.backend_id or rehearsal.get("voice_id")!=plan.voice_id
-                or rehearsal.get("binary_sha256")!=binary_sha256 or rehearsal.get("source_backup_sha256")!=backup_sha256
-                or rehearsal.get("missing")!=["WritableCustody"] or type(rehearsal.get("schema_marker")) is not int
-                or not isinstance(rehearsal.get("stage_backup_sha256"),str) or not HEX64.fullmatch(rehearsal["stage_backup_sha256"])):
-            raise RuntimeError("prior exact owner-complete staged rehearsal required")
-        prior_backup = _validate_stage_backup(prior,rehearsal["stage_backup_sha256"])
-        if prior_backup.file_identity==original.file_identity:
-            raise RuntimeError("prior rehearsal source aliases original backup")
+        rehearsal, rehearsal_sha256, prior_backup = _checked_rehearsal(plan,prior,original,binary_sha256,backup_sha256)
         keys=("USERIO_API_TOKEN","USERIO_TRUSTED_PROXY_TOKEN","USERIO_AUTO_ACCOUNT_HOSTS","USERIO_INBOUND_CONNECTORS",
               "USERIO_SQLITE_BUSY_TIMEOUT_MS","USERIO_SQLITE_WAL_AUTOCHECKPOINT_PAGES","USERIO_SQLITE_JOURNAL_SIZE_LIMIT_BYTES")
         env={key:os.environ[key] for key in keys if key in os.environ}
@@ -517,10 +543,7 @@ def activate_staged_writer_from_rehearsal(plan, *, binary, binary_manifest, bina
         with _pinned_native_binary(binary,binary_manifest,binary_sha256) as stream:
             if _inspect_artifact_shape(backup)!=original or [_private_directory(p) for p in (backup.parent,stage_directory,evidence_directory,prior)]!=directories:
                 raise RuntimeError("selected activation source changed")
-            intent = {"status":"staged_activation_intent","runtime_activation":"stage_only","revision":plan.revision,
-                      "backend_id":plan.backend_id,"voice_id":plan.voice_id,"binary_sha256":binary_sha256,
-                      "source_backup_sha256":backup_sha256,"prior_stage_backup_sha256":prior_backup.digest,
-                      "rehearsal_sha256":rehearsal_sha256,"original_schema_marker":rehearsal["schema_marker"]}
+            intent = _activation_intent(plan,rehearsal,rehearsal_sha256,prior_backup,binary_sha256,backup_sha256)
             intent_digest=_write_private_receipt(evidence_directory,"activation-intent.json",intent)
             os.execve(stream.fileno(), [str(binary),"--serve-staged-writer",str(backup),backup_sha256,
                       str(stage_directory),str(evidence_directory),intent_digest,"--port",str(port)],env)
