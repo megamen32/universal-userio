@@ -2,6 +2,7 @@
 //! here do not authorize a principal, open a provider, or mutate storage.
 
 pub mod command;
+pub mod voice_audio;
 pub mod read_contract;
 // Pure compact display of an already selected JSON result, no route.
 pub mod mcp_compaction;

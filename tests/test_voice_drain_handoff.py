@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import test_voice_engine_fast_agent as fixtures
 
+from universal_userio.voice.agentcall_bridge import controller as control
+
 
 def test_drain_blocks_control_and_preserves_prepared_audio():
     asyncio.run(exercise_drain())
@@ -53,7 +55,7 @@ async def exercise_drain():
             prepared.pop(prepared_id)
             audio_started.set()
             await audio_finish.wait()
-        with patch.object(bridge, 'handle_call', side_effect=consume):
+        with patch.object(control, 'handle_call', side_effect=consume):
             task = asyncio.create_task(controller.accept_audio(audio, output))
             await audio_started.wait()
             assert controller.maintenance('status')['audio'] == 1
@@ -64,7 +66,7 @@ async def exercise_drain():
         unknown = asyncio.StreamReader()
         unknown.feed_data(bridge.pack_audiosocket_frame(bridge.UUID_KIND, uuid.uuid4().bytes))
         output = writer()
-        with patch.object(bridge, 'handle_call', new_callable=AsyncMock) as rejected:
+        with patch.object(control, 'handle_call', new_callable=AsyncMock) as rejected:
             await controller.accept_audio(unknown, output)
             rejected.assert_not_awaited()
             output.close.assert_called_once()

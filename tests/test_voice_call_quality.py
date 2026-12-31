@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 import pytest
 
+from universal_userio.voice.agentcall_bridge import dialogue, session, speech_pipeline
+
 ROOT = Path(__file__).resolve().parents[1] / "src/universal_userio/voice"
 sys.path.insert(0, str(ROOT))
 policy = importlib.import_module("agentcall_call_quality")
@@ -137,7 +139,7 @@ def test_refused_warm_up_is_retried_once_at_once(monkeypatch):
             raise refused()
         return b"{}", "application/json"
 
-    with patch.object(bridge, "_request", side_effect=request), patch.object(bridge, "_log", side_effect=logs.append):
+    with patch.object(speech_pipeline, "_request", side_effect=request), patch.object(speech_pipeline, "_log", side_effect=logs.append):
         assert bridge.hold_quietly(30) is True
     assert len(calls) == 2
     assert any("503" in line and "cudabroker" in line for line in logs)
@@ -151,7 +153,7 @@ def test_warm_up_failing_twice_stops_retrying(monkeypatch):
         calls.append(url)
         raise refused()
 
-    with patch.object(bridge, "_request", side_effect=request), patch.object(bridge, "_log"):
+    with patch.object(speech_pipeline, "_request", side_effect=request), patch.object(speech_pipeline, "_log"):
         assert bridge.hold_quietly(30) is False
     assert len(calls) == 2
 
@@ -227,10 +229,10 @@ def test_silent_outgoing_call_asks_then_ends_by_itself(monkeypatch, tmp_path):
             # No archive on the host and no post-call transcription job from a test.
             with patch.object(importlib.import_module("agentcall_recording"), "CallRecorder",
                               side_effect=PermissionError("test: no recording")), \
-                 patch.object(bridge, "LocalSpeechPipeline", Pipeline), patch.object(bridge, "CallController", Speech), \
-                 patch.object(bridge, "wait_for_sip_answer", side_effect=ready), \
-                 patch.object(bridge, "stream_voice_turn", side_effect=fixed_turn), \
-                 patch.object(bridge, "quiet_line_step", side_effect=fast_clock):
+                 patch.object(session, "LocalSpeechPipeline", Pipeline), patch.object(session, "CallSpeech", Speech), \
+                 patch.object(session, "wait_for_sip_answer", side_effect=ready), \
+                 patch.object(dialogue, "stream_voice_turn", side_effect=fixed_turn), \
+                 patch.object(dialogue, "quiet_line_step", side_effect=fast_clock):
                 await asyncio.wait_for(bridge.handle_call(reader, Writer(), Broker(), config, {str(call): prepared},
                                                           hangup=hangup), 5)
         finally:

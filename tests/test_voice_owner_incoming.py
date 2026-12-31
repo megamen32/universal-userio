@@ -6,6 +6,8 @@ import sys
 import types
 from pathlib import Path
 
+from universal_userio.voice.agentcall_bridge import speech_warmup
+
 PATH = Path(__file__).resolve().parents[1] / "src/universal_userio/voice/agentcall_realtime_bridge.py"
 spec = importlib.util.spec_from_file_location("voice_owner_incoming_bridge", PATH)
 bridge = importlib.util.module_from_spec(spec)
@@ -44,7 +46,7 @@ def test_an_unreadable_list_is_said_aloud_not_hidden(monkeypatch):
 
 def test_the_hold_names_models_and_time(monkeypatch):
     sent = []
-    monkeypatch.setattr(bridge, "_request", lambda url, **kw: sent.append((url, json.loads(kw["data"]))) or (b"{}", ""))
+    monkeypatch.setattr(speech_warmup, "_request", lambda url, **kw: sent.append((url, json.loads(kw["data"]))) or (b"{}", ""))
     bridge.hold_recognition()
     assert not sent  # not configured: nothing to hold
     monkeypatch.setenv("AGENTCALL_STT_WARM_URL", "http://127.0.0.1:17654/v1/warm")
@@ -70,5 +72,5 @@ def test_the_hold_is_renewed_until_the_call_ends(monkeypatch):
         await asyncio.sleep(0.05)
         assert len(renewed) == count
 
-    monkeypatch.setattr(bridge, "hold_recognition", hold)
+    monkeypatch.setattr(speech_warmup, "hold_recognition", hold)
     asyncio.run(asyncio.wait_for(scenario(), 5))

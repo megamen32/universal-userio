@@ -13,6 +13,8 @@ import pytest
 from test_portable_voice_release import load
 from test_voice_engine_fast_agent import bridge
 
+from universal_userio.voice.agentcall_bridge import controller as control
+
 
 def test_legacy_handoff_preserves_old_connections_and_prepared_uuid(tmp_path, monkeypatch):
     module = load()
@@ -141,7 +143,7 @@ def test_legacy_handoff_preserves_old_connections_and_prepared_uuid(tmp_path, mo
 
     monkeypatch.setattr(controller, 'prepare_incoming', prepare)
     monkeypatch.setattr(controller, 'stream_matrix_transport', transport)
-    monkeypatch.setattr(bridge, 'load_wait_prompts', lambda: ())
+    monkeypatch.setattr(control, 'load_wait_prompts', lambda: ())
     monkeypatch.setattr(module, 'RUNTIME_DIR', tmp_path)
     monkeypatch.setattr(module, 'api', inspect)
     monkeypatch.setattr(module, 'read_handoff_status', check_legacy_runtime)

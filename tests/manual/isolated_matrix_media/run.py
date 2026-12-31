@@ -243,7 +243,7 @@ async def voice_control(reader, writer, root, room, progress):
         require_binding(payload, room, os.environ.get('QA_NAMESPACE'))
         if payload.get('action') != 'matrix_transport' or payload.get('rtc_auth_url') != AUTH:
             raise PermissionError('isolated_voice_action_required')
-        env = {'PATH': os.environ['PATH'], 'PYTHONPATH': '/opt/userio/src',
+        env = {'PATH': os.environ['PATH'],
                'QA_NAMESPACE': os.environ['QA_NAMESPACE'], 'QA_ROOM': room, 'QA_ROOT': str(root),
                'USERIO_MATRIX_RTC_AUTH_URL': AUTH, 'AGENTCALL_TTS_PHONE_FALLBACK': '0'}
         process = await asyncio.create_subprocess_exec(sys.executable, str(Path(__file__).with_name('worker.py')),

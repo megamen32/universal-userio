@@ -197,7 +197,7 @@ RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs 
     && ln -s /usr/local /opt/universal-userio/.venv \
     && find /opt/universal-userio/src/universal_userio/voice -maxdepth 1 -name '*.py' \
         -exec ln -s '{}' /usr/local/lib/agentcall/ \; \
-    && python -c 'import aiohttp,websockets,pydantic; from livekit import rtc; import agentcall_realtime_bridge' \
+    && python -c 'import aiohttp,websockets,pydantic; from livekit import rtc; from _userio_core import voice_resample_pcm16; import agentcall_realtime_bridge' \
     && /opt/universal-userio/.venv/bin/python -c 'from livekit import rtc; from fast_agent.core.fastagent import FastAgent' \
     && pip check
 # The release context is authoritative for the image identity. A public clone

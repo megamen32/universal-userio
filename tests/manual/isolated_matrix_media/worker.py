@@ -1,12 +1,13 @@
 """Run the actual MatrixRTC worker with a test-only PCM engine seam.
 
-No speech, LLM, AgentCall network, PSTN or host runtime is invoked. The real
-worker, AudioSocket framing, RTC and durable caller are not replaced.
+No STT/TTS service, LLM, PSTN or host runtime is invoked. The real worker,
+AudioSocket PCM pump and playback, RTC and durable caller are not replaced.
 """
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from itertools import repeat
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import sys
 import uuid
 import wave
 
-from fixture import AUTH, FRAME, RATE, probe, recognize, require_binding
+from fixture import AUTH, RATE, probe, recognize, require_binding
 from qa_diagnostic import allowed, failure_code, SAFE_CALL_REASONS, WORKER_PHASES
 
 
@@ -41,13 +42,23 @@ class Controller:
         await self.originate(voice_id)
 
 
-async def publish(writer, voice):
-    pcm = probe('a')
-    while True:
-        for offset in range(0, len(pcm), FRAME * 2):
-            writer.write(voice.pack_audiosocket_frame(0x16, pcm[offset:offset + FRAME * 2]))
-            await writer.drain()
-            await asyncio.sleep(.02)
+class ArchiveTap:
+    """Keep the original RTC rate for the independently exported evidence."""
+
+    sample_rate = RATE
+
+    def __init__(self, output):
+        self.output = output
+        self.bytes_written = 0
+
+    def incoming(self, pcm):
+        self.bytes_written += len(pcm)
+        if self.bytes_written > RATE * 2 * 45:
+            raise RuntimeError('qa_capture_budget_exceeded')
+        self.output.writeframes(pcm)
+
+    def fail(self, reason):
+        raise RuntimeError(reason)
 
 
 def engine(root, voice):
@@ -59,39 +70,44 @@ def engine(root, voice):
         prepared.pop(voice_id)
         folder = root / 'archive' / voice_id
         folder.mkdir(parents=True, mode=0o700)
+        queue = asyncio.Queue(maxsize=32)
+        hung_up = asyncio.Event()
+        outbound = voice.SpeechPCM(probe('a'), RATE, applied_speed=1)
+        publisher = asyncio.create_task(voice.send_pcm_stream(writer, repeat(outbound), hung_up, speed=1))
         captured = bytearray()
-        count, received = 0, False
-        task = asyncio.create_task(publish(writer, voice))
-        try:
-            with wave.open(str(folder / 'caller.wav'), 'wb') as out:
-                out.setparams((1, 2, RATE, 0, 'NONE', ''))
-                while True:
-                    try:
-                        kind, pcm = await asyncio.wait_for(voice.read_audiosocket_frame(reader), 15)
-                    except asyncio.IncompleteReadError:
-                        break
-                    if task.done():
-                        await task  # A failed publisher is never a successful media check.
-                    if kind != 0x16:
-                        continue
-                    count += len(pcm)
-                    if count > RATE * 2 * 45:
-                        raise RuntimeError('qa_capture_budget_exceeded')
-                    out.writeframes(pcm)
-                    if count == len(pcm):
-                        await broker.emit({'event': 'active', 'callId': voice_id})
-                    if not received:
-                        captured.extend(pcm)
-                        if len(captured) >= RATE * 2 and recognize(bytes(captured), 'b'):
-                            received = True
-                            (root / 'worker-proof.json').write_text(json.dumps({
-                                'voice_call_id': voice_id, 'received_pcm_bytes': count,
-                                'recognized_probe': 'b', 'test_only': True}))
-            if not received:
-                raise RuntimeError('recipient_probe_not_recognized')
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        received = False
+        with wave.open(str(folder / 'caller.wav'), 'wb') as out:
+            out.setparams((1, 2, RATE, 0, 'NONE', ''))
+            archive = ArchiveTap(out)
+            pump = asyncio.create_task(voice.pump_audio(reader, queue, hung_up, recorder=archive))
+            try:
+                first = True
+                async with asyncio.timeout(45):
+                    while (pcm := await queue.get()) is not None:
+                        if publisher.done():
+                            await publisher
+                        if first:
+                            first = False
+                            await broker.emit({'event': 'active', 'callId': voice_id})
+                        if not received:
+                            captured.extend(pcm)
+                            if len(captured) >= 8000 * 2:
+                                # Verify the same signal after the real VAD/STT
+                                # input path has normalized it to 8 kHz.
+                                check, _ = voice.resample_pcm16(bytes(captured), 8000, RATE, None)
+                                received = recognize(check, 'b')
+                                if received:
+                                    (root / 'worker-proof.json').write_text(json.dumps({
+                                        'voice_call_id': voice_id, 'received_pcm_bytes': archive.bytes_written,
+                                        'recognized_probe': 'b', 'test_only': True}))
+                    await pump  # Capture failure is not a successful receive.
+                if not received:
+                    raise RuntimeError('recipient_probe_not_recognized')
+            finally:
+                for task in (publisher, pump):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(publisher, pump, return_exceptions=True)
         await broker.emit({'event': 'ended', 'callId': voice_id})
     return handle
 

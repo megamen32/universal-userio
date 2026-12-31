@@ -1,5 +1,8 @@
 """Fast Agent phone turns must stay bound to one exact Herder session."""
 
+import urllib.request
+import time
+import asyncio
 import pytest
 import importlib
 from dataclasses import replace
@@ -12,6 +15,8 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
+
+from universal_userio.voice.agentcall_bridge import call_speech, controller as control, incident_brain, session, speech_pipeline, voice_turn
 
 
 ROOT = Path(__file__).resolve().parents[1] / "src/universal_userio/voice"
@@ -65,7 +70,7 @@ class FastAgentBridgeTests(unittest.TestCase):
         def respond(url,**kwargs):
             requests.append(json.loads(kwargs['data']))
             return ('{"choices":[{"message":{"content":"Сообщение услышал."}}]}'.encode(), 'application/json')
-        with patch.object(bridge,'_request',side_effect=respond):
+        with patch.object(speech_pipeline, '_request',side_effect=respond):
             pipeline.reply(received);pipeline.reply(caller)
         for request in requests:
             prompt=request['messages'][0]['content']
@@ -479,7 +484,7 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
         brain = self.brain()
         refusal = urllib.error.HTTPError('https://api.minimax.io/v1/chat/completions', 429,
                                          'quota', {}, None)
-        with patch.object(bridge.urllib.request, 'urlopen', side_effect=refusal) as request:
+        with patch.object(urllib.request, 'urlopen', side_effect=refusal) as request:
             brain.reply('Статус')
             other = self.brain()
             other.reply('Другой звонок')
@@ -493,16 +498,16 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
     def test_quota_get_uses_general_status_percent_not_deprecated_counts(self):
         import io
         row={'model_name':'general','current_interval_status':2,'current_interval_remaining_percent':0,
-             'current_weekly_status':1,'current_weekly_remaining_percent':63,'end_time':(bridge.time.time()+3600)*1000,
+             'current_weekly_status':1,'current_weekly_remaining_percent':63,'end_time':(time.time()+3600)*1000,
              'total_count':0,'usage_count':0}
         data={'base_resp':{'status_code':0},'model_remains':[row]}
-        with patch.object(bridge.urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(data).encode())) as probe:
+        with patch.object(urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(data).encode())) as probe:
             self.brain().reply('Статус')
         self.assertEqual('INDEPENDENT-SECRET',self.calls[-1][1]['env']['GENERIC_API_KEY'])
         self.assertEqual('GET',probe.call_args.args[0].get_method())
         bridge.PRIMARY_PROVIDER_CACHE.clear()
         row.update(current_interval_status=1,current_interval_remaining_percent=12)
-        with patch.object(bridge.urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(data).encode())):
+        with patch.object(urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(data).encode())):
             self.brain().reply('Статус')
         self.assertEqual('PRIMARY-SECRET',self.calls[-1][1]['env']['GENERIC_API_KEY'])
 
@@ -511,13 +516,13 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
         for payload in ({'base_resp':{'status_code':1}}, {'base_resp':{'status_code':0},'model_remains':[]},
                         {'base_resp':{'status_code':0},'model_remains':[{'model_name':'general','current_interval_remaining_percent':0}]}):
             bridge.PRIMARY_PROVIDER_CACHE.clear()
-            with patch.object(bridge.urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(payload).encode())):
+            with patch.object(urllib.request,'urlopen',return_value=io.BytesIO(json.dumps(payload).encode())):
                 self.brain().reply('Статус')
             self.assertEqual('PRIMARY-SECRET',self.calls[-1][1]['env']['GENERIC_API_KEY'])
 
     def test_ambiguous_preflight_failure_does_not_select_fallback(self):
         brain = self.brain()
-        with patch.object(bridge.urllib.request, 'urlopen', side_effect=TimeoutError('unknown')):
+        with patch.object(urllib.request, 'urlopen', side_effect=TimeoutError('unknown')):
             brain.reply('Статус')
         self.assertEqual('PRIMARY-SECRET', self.calls[0][1]['env']['GENERIC_API_KEY'])
 
@@ -526,15 +531,15 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
         brain = self.brain()
         refusal = urllib.error.HTTPError('https://api.minimax.io/v1/chat/completions', 429,
                                          'quota', {}, None)
-        with patch.object(bridge.time, 'monotonic', return_value=100), \
-             patch.object(bridge.urllib.request, 'urlopen', side_effect=refusal):
+        with patch.object(time, 'monotonic', return_value=100), \
+             patch.object(urllib.request, 'urlopen', side_effect=refusal):
             brain.reply('Первый статус')
-        with patch.object(bridge.time, 'monotonic', return_value=120), \
-             patch.object(bridge.urllib.request, 'urlopen') as probe:
+        with patch.object(time, 'monotonic', return_value=120), \
+             patch.object(urllib.request, 'urlopen') as probe:
             brain.reply('Второй статус')
         probe.assert_not_called()
-        with patch.object(bridge.time, 'monotonic', return_value=161), \
-             patch.object(bridge.urllib.request, 'urlopen') as restored:
+        with patch.object(time, 'monotonic', return_value=161), \
+             patch.object(urllib.request, 'urlopen') as restored:
             brain.reply('Третий статус')
         restored.assert_called_once()
         self.assertEqual(['INDEPENDENT-SECRET', 'INDEPENDENT-SECRET', 'PRIMARY-SECRET'],
@@ -549,7 +554,7 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
             Path(command[command.index('--results') + 1]).write_text(json.dumps({'messages': prompt['messages'] + [receipt]}))
             return subprocess.CompletedProcess(command, 1, stdout='Error code: 429 PRIMARY-SECRET', stderr='')
         brain = self.brain(failed)
-        with patch.object(brain, '_probe_primary', return_value=True), patch.object(bridge, '_log') as log:
+        with patch.object(brain, '_probe_primary', return_value=True), patch.object(incident_brain, '_log') as log:
             with self.assertRaises(RuntimeError) as failure:
                 brain.reply('Передай мой ответ')
         self.assertEqual(1, len(self.calls))
@@ -563,7 +568,7 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
             self.assertIn('не повторяй', prompt['messages'][-1]['content'][0]['text'].lower())
             return subprocess.CompletedProcess(command, 0, stdout='Проверяю статус.', stderr='')
         brain.runner = next_turn
-        with patch.object(bridge.urllib.request, 'urlopen') as probe:
+        with patch.object(urllib.request, 'urlopen') as probe:
             brain.reply('Какой статус доставки?')
         probe.assert_not_called()
         self.assertEqual(2, len(self.calls))
@@ -586,7 +591,7 @@ class ProviderFallbackRegressionTests(unittest.TestCase):
             self.calls.append((command, kwargs))
             return subprocess.CompletedProcess(command, 1, stdout='', stderr='INDEPENDENT-SECRET PRIMARY-SECRET')
         brain = self.brain(failed)
-        with patch.object(brain, '_probe_primary', return_value=False), patch.object(bridge, '_log') as log:
+        with patch.object(brain, '_probe_primary', return_value=False), patch.object(incident_brain, '_log') as log:
             with self.assertRaises(RuntimeError) as failure:
                 brain.reply('Статус')
         self.assertEqual(1, len(self.calls))
@@ -660,14 +665,14 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
         config = self.config
         pipeline = bridge.LocalSpeechPipeline(config)
         refusal = urllib.error.HTTPError(config.llm_url, 429, 'quota', {}, None)
-        with patch.object(bridge.urllib.request, 'urlopen', side_effect=refusal) as probe, \
-             patch.object(bridge, '_request', side_effect=self.response) as request:
+        with patch.object(urllib.request, 'urlopen', side_effect=refusal) as probe, \
+             patch.object(speech_pipeline, '_request', side_effect=self.response) as request:
             opening = pipeline.opening('Старый текст инцидента', 'Проверка голоса')
         self.assertEqual(self.generated, opening)
         self.assertEqual(1, request.call_count)
         probe.assert_called_once()
         other = bridge.FastAgentIncidentBrain(config, {'call_mode': 'incoming'}, '')
-        with patch.object(bridge.urllib.request, 'urlopen') as shared_probe:
+        with patch.object(urllib.request, 'urlopen') as shared_probe:
             self.assertEqual('INDEPENDENT-SECRET', other._provider_route()[2])
         shared_probe.assert_not_called()
         self.assertEqual('PRIMARY-SECRET', pipeline.config.llm_api_key)
@@ -703,14 +708,13 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
             async def wait_closed(self): pass
         class Broker:
             async def emit(self, event): pass
-        with patch.object(bridge, 'LocalSpeechPipeline', side_effect=make_pipeline), \
-             patch.object(bridge, 'FastAgentIncidentBrain', side_effect=make_brain), \
-             patch.object(bridge, 'read_audiosocket_frame', return_value=(bridge.UUID_KIND, call_id.bytes)), \
-             patch.object(bridge, 'pump_audio', side_effect=parked), \
-             patch.object(bridge, 'wait_for_sip_answer', side_effect=yes), \
-             patch.object(bridge, 'play_attention_until_remote_audio', side_effect=yes), \
-             patch.object(bridge, 'load_wait_prompts', return_value=(('Жду.', b'wait-pcm'),)), \
-             patch.object(bridge, 'send_pcm_stream', side_effect=play):
+        with patch.object(session, 'LocalSpeechPipeline', side_effect=make_pipeline), \
+             patch.object(session, 'FastAgentIncidentBrain', side_effect=make_brain), \
+             patch.object(session, 'read_audiosocket_frame', return_value=(bridge.UUID_KIND, call_id.bytes)), \
+             patch.object(session, 'pump_audio', side_effect=parked), \
+             patch.object(session, 'wait_for_sip_answer', side_effect=yes), \
+             patch.object(session, 'load_wait_prompts', return_value=(('Жду.', b'wait-pcm'),)), \
+             patch.object(session, 'send_pcm_stream', side_effect=play):
             await bridge.handle_call(object(), Writer(), Broker(), config, {str(call_id): prepared}, hangup=noop)
         self.assertEqual({'role': 'assistant', 'content': opening}, pipelines[0].history[1])
         self.assertEqual([('ассистент', opening)], brains[0].history)
@@ -727,7 +731,7 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
             return self.response(url, **kwargs)
         pipeline = bridge.LocalSpeechPipeline(self.config)
         with patch.object(bridge.VoiceProviderRouter, '_probe_primary', return_value=True), \
-             patch.object(bridge, '_request', side_effect=request) as calls:
+             patch.object(speech_pipeline, '_request', side_effect=request) as calls:
             self.assertEqual(self.generated, pipeline.opening('Инцидент', 'Проверка'))
         self.assertEqual(2, calls.call_count)
         self.assertFalse(next(iter(bridge.PRIMARY_PROVIDER_CACHE.values()))[1])
@@ -743,8 +747,8 @@ class RawOpeningFallbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('max_completion_tokens', payload)
             self.assertEqual('Bearer PRIMARY-SECRET', kwargs['headers']['Authorization'])
             return json.dumps({'choices': [{'message': {'content': 'Основной ответ.'}}]}).encode(), 'application/json'
-        with patch.object(bridge.urllib.request, 'urlopen') as probe, \
-             patch.object(bridge, '_request', side_effect=primary):
+        with patch.object(urllib.request, 'urlopen') as probe, \
+             patch.object(speech_pipeline, '_request', side_effect=primary):
             self.assertEqual('Основной ответ.', pipeline.reply('Привет'))
         probe.assert_not_called()
         self.assertIs(config, pipeline.config)
@@ -798,10 +802,10 @@ class CallPeerSnapshotTests(unittest.IsolatedAsyncioTestCase):
             commands.append(args)
             return types.SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b'', b'')))
         controller = bridge.CallController(self.config, prepared, generate_opening=opening, originate=originate)
-        with patch.object(bridge, 'load_wait_prompts', return_value=(('Жду.', pcm),)), \
+        with patch.object(control, 'load_wait_prompts', return_value=(('Жду.', pcm),)), \
              patch.object(controller, '_synthesize_with_fallback', new=AsyncMock(return_value=pcm)), \
              patch.object(controller, '_ensure_s21_registered'), \
-             patch.object(bridge.asyncio, 'create_subprocess_exec', side_effect=process):
+             patch.object(asyncio, 'create_subprocess_exec', side_effect=process):
             receipt = await controller.prepare('Проверка', repeat=1)
         snapshot = snapshots[0]
         self.assertEqual('phone100', snapshot.account_ref)
@@ -817,8 +821,8 @@ class CallPeerSnapshotTests(unittest.IsolatedAsyncioTestCase):
         prepared = {}
         controller = bridge.CallController(self.config, prepared)
         with patch.object(Path, 'read_bytes', return_value=b'fixture-wave'), \
-             patch.object(bridge, 'wav_to_native_pcm', return_value=bridge.SpeechPCM(pcm)), \
-             patch.object(bridge, 'load_wait_prompts', return_value=(('Жду.', pcm),)):
+             patch.object(control, 'wav_to_native_pcm', return_value=bridge.SpeechPCM(pcm)), \
+             patch.object(control, 'load_wait_prompts', return_value=(('Жду.', pcm),)):
             receipt = controller.prepare_incoming('8 (999) 000-00-01')
         call = prepared[receipt['call_id']]
         self.assertEqual(('phone100', bridge.call_peer_snapshot('phone100', self.target)[1]),
@@ -858,22 +862,19 @@ class CallPeerSnapshotTests(unittest.IsolatedAsyncioTestCase):
             await utterances.put(None)
         async def ready(*args, **kwargs): return True
         async def send(*args, **kwargs): pass
-        async def play(writer, chunks, queue, detector, hung_up, **kwargs):
-            hung_up.set()
         async def hangup(*args): pass
         from unittest.mock import AsyncMock
         newer = replace(self.config, outbound_target='+79990000002', greeting='Начало.', greeting_wav='', peer_account_ref='other')
         reader = bridge.BytesReader(bridge.pack_audiosocket_frame(bridge.UUID_KIND, call_id.bytes))
-        with patch.object(bridge, 'LocalSpeechPipeline', Pipeline), \
-             patch.object(bridge, 'FastAgentIncidentBrain', return_value=types.SimpleNamespace(history=[], reply=lambda _: 'Сервис работает.')), \
-             patch.object(bridge, 'pump_audio', side_effect=pump), \
-             patch.object(bridge, 'capture_remote_audio', side_effect=capture), \
-             patch.object(bridge, 'wait_for_sip_answer', side_effect=ready), \
-             patch.object(bridge, 'play_attention_until_remote_audio', side_effect=ready), \
-             patch.object(bridge, 'send_pcm_stream', side_effect=send), \
-             patch.object(bridge, 'play_with_barge_in', side_effect=play), \
-             patch.object(bridge, 'load_wait_prompts', return_value=(('Подождите.', pcm),)), \
-             patch.object(bridge.CallController, '_synthesize_with_fallback', new=AsyncMock(return_value=pcm)):
+        with patch.object(session, 'LocalSpeechPipeline', Pipeline), \
+             patch.object(session, 'FastAgentIncidentBrain', return_value=types.SimpleNamespace(history=[], reply=lambda _: 'Сервис работает.')), \
+             patch.object(session, 'pump_audio', side_effect=pump), \
+             patch.object(session, 'capture_remote_audio', side_effect=capture), \
+             patch.object(session, 'wait_for_sip_answer', side_effect=ready), \
+             patch.object(session, 'send_pcm_stream', side_effect=send), \
+             patch.object(voice_turn, 'send_pcm_stream', side_effect=send), \
+             patch.object(session, 'load_wait_prompts', return_value=(('Подождите.', pcm),)), \
+             patch.object(call_speech.CallSpeech, '_synthesize_with_fallback', new=AsyncMock(return_value=pcm)):
             await bridge.handle_call(reader, Writer(), Broker(), newer,
                 {str(call_id): prepared} if known else {}, hangup=hangup)
         return events, str(call_id), peer
