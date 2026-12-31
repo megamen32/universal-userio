@@ -110,4 +110,3 @@ impl ConnectedPollRetry {
         Ok(())
     }
 }
-
