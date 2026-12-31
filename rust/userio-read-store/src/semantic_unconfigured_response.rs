@@ -1,6 +1,6 @@
 //! Actual identity-absent legacy message-search response. Only verified
 //! retained owner/read and exact text coverage, no provider, invented
-//! fingerprint/semantic coverage or hybrid fallback.
+//! fingerprint/semantic coverage, or unsupported fuzzy/attachment fallback.
 use super::super::configured_semantic_admission::BoundConfiguredSemanticMessage;
 use super::{
     effective_identity, read_saved_fields, select_current_process_defaults, unavailable,
@@ -34,12 +34,8 @@ impl PrivateCombinedReadRuntime {
     ) -> Result<Option<NativeReadReply>, NativeReadReply> {
         let (_, parameters) = bound.rechecked_metadata_inputs(self)?;
         let empty = !parameters.has_query_terms;
-        if !empty
-            && (parameters.mode != SemanticMessageMode::Semantic
-                || parameters.match_type != SearchMatchType::Exact)
-        {
-            // Nonempty hybrid needs its actual current exact rows; nonempty
-            // all/fuzzy modes remain outside this supported source subset.
+        if !empty && parameters.match_type != SearchMatchType::Exact {
+            // Nonempty all/fuzzy remain outside this supported subset.
             return Ok(None);
         }
         let (runtime, _) = self.retained_pair();
@@ -85,6 +81,11 @@ impl PrivateCombinedReadRuntime {
             None,
         )
         .map_err(|_| unavailable())?;
+        let results = if !empty && params.mode == SemanticMessageMode::Hybrid {
+            bound.project_private_hybrid_fallback_in_snapshot(self, &snapshot, &owner)?
+        } else {
+            Vec::new()
+        };
         // Reobserve actual owner/mask and missing identity before publishing
         // a cache miss. An environment change may not yield false absence.
         let (after, after_params) = bound.rechecked_snapshot_coverage_owner(self, &snapshot)?;
@@ -107,7 +108,7 @@ impl PrivateCombinedReadRuntime {
         Ok(Some(NativeReadReply {
             status: 200,
             body: json!({
-                "results": [], "scope": "message", "coverage": coverage,
+                "results": results, "scope": "message", "coverage": coverage,
                 "semantic": semantic, "mode_used": mode_used,
             }),
         }))
@@ -170,6 +171,48 @@ mod tests {
         })
     }
 
+    fn seed_exact_index(path: &Path) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch("UPDATE messages SET message_id='telegram:a|42:1' WHERE message_id='fictional-visible';
+          UPDATE messages SET message_id='telegram:a|42:2',body='toy text' WHERE message_id='foreign-visible';
+          CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,kind TEXT,message_rowid INTEGER UNIQUE,text TEXT);
+          CREATE VIRTUAL TABLE search_fts USING fts5(text, tokenize='trigram');
+          CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));
+          INSERT INTO search_documents SELECT rowid+100,user_id,conversation_id,'message',rowid,lower(body || ' ' || sender) FROM messages;
+          INSERT INTO search_fts(rowid,text) SELECT id,text FROM search_documents;").unwrap();
+    }
+
+    #[test]
+    fn missing_config_hybrid_returns_current_exact_only_and_no_stale_index_refill() {
+        let fixture = Fixture::new();
+        let path = configured_fixture(&fixture, "unconfigured-hybrid.sqlite");
+        setup(&path);
+        seed_exact_index(&path);
+        let runtime = retained(&path);
+        let bound=runtime.verify_private_retained_semantic_message("GET",
+            "/v1/search?q=toy%20text&scope=message&mode=hybrid&match_type=exact&conversation_ids=chat&limit=1&user_id=fictional-other-owner",&HEADERS).unwrap();
+        let at = Instant::now();
+        let reply = runtime
+            .try_unconfigured_with_selector(&bound, absent, || at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["results"].as_array().unwrap().len(), 1);
+        assert_eq!(reply.body["results"][0]["match_type"], "exact");
+        assert_eq!(reply.body["results"][0]["message_id"], "telegram:a|42:1");
+        assert_eq!(reply.body["mode_used"], "text");
+        assert_eq!(reply.body["semantic"]["reason"], "not_configured");
+        // Current body no longer matches stale exact document; do not emit
+        // or replace with the same-query foreign message.
+        Connection::open(&path).unwrap().execute("UPDATE messages SET body='different' WHERE user_id='fictional-configured-owner' AND message_id='telegram:a|42:1'",[]).unwrap();
+        let reply = runtime
+            .try_unconfigured_with_selector(&bound, absent, || at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.body["results"], json!([]));
+        assert_eq!(reply.body["mode_used"], "text");
+    }
+
     #[test]
     fn exact_absence_empty_and_nonconfigured_have_real_text_only_coverage() {
         let fixture = Fixture::new();
@@ -213,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_missing_proof_changed_defaults_and_nonempty_hybrid_refuse() {
+    fn configured_missing_proof_changed_defaults_and_unsupported_fuzzy_refuse() {
         let fixture = Fixture::new();
         let path = configured_fixture(&fixture, "unconfigured-refusal.sqlite");
         setup(&path);
@@ -247,7 +290,7 @@ mod tests {
         let hybrid = runtime
             .verify_private_retained_semantic_message(
                 "GET",
-                "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=exact",
+                "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=fuzzy",
                 &HEADERS,
             )
             .unwrap();

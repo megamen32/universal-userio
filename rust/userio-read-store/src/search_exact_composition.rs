@@ -81,7 +81,8 @@ pub(crate) fn verify_exact_body_row<'s, 'a>(
 }
 
 /// Internal ordered identity observation from the very same successfully
-/// projected, revalidated and committed read snapshot. IDs are not admission,
+/// projected, revalidated read snapshot. The owning wrapper or caller closes
+/// the transaction. IDs are not admission,
 /// content or public wire fields. The original page wrapper consumes results.
 pub(crate) struct ExactTextPageWithRank<'store> {
     store: &'store ReadStore,
@@ -251,6 +252,55 @@ impl ReadStore {
         offset: i64,
         trusted_base_url: &str,
     ) -> Result<ExactTextPageWithRank<'store>, ExactSearchError> {
+        self.exact_search_text_page_with_rank_impl(
+            owner,
+            scope,
+            raw_query,
+            limit,
+            offset,
+            trusted_base_url,
+            None,
+        )
+    }
+
+    /// The already-admitted same-store snapshot variant. No new read open,
+    /// caller-owned transaction is never committed/rolled back here.
+    pub(crate) fn exact_search_text_page_with_rank_in_snapshot<'store>(
+        &'store self,
+        owner: &AdmittedOwner<'_>,
+        scope: ExactTextScope<'_>,
+        raw_query: &str,
+        limit: i64,
+        offset: i64,
+        trusted_base_url: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<ExactTextPageWithRank<'store>, ExactSearchError> {
+        if !std::ptr::eq(&self.connection, &**snapshot) || snapshot.is_autocommit() {
+            return Err(ExactSearchError::Revalidation(
+                ExactRevalidationError::EvidenceMismatch,
+            ));
+        }
+        self.exact_search_text_page_with_rank_impl(
+            owner,
+            scope,
+            raw_query,
+            limit,
+            offset,
+            trusted_base_url,
+            Some(snapshot),
+        )
+    }
+
+    fn exact_search_text_page_with_rank_impl<'store>(
+        &'store self,
+        owner: &AdmittedOwner<'_>,
+        scope: ExactTextScope<'_>,
+        raw_query: &str,
+        limit: i64,
+        offset: i64,
+        trusted_base_url: &str,
+        caller_snapshot: Option<&rusqlite::Transaction<'_>>,
+    ) -> Result<ExactTextPageWithRank<'store>, ExactSearchError> {
         let retained_scope = RetainedExactScope {
             source: scope.source.map(str::to_owned),
             account_ref: scope.account_ref.map(str::to_owned),
@@ -279,10 +329,15 @@ impl ReadStore {
         // One read snapshot for the candidate/final/routing reads. All values
         // are accumulated privately and only returned if every required
         // effect/projection succeeds. No writes or refresh side effects.
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(ExactSearchError::Storage)?;
+        let owned_snapshot = if caller_snapshot.is_none() {
+            Some(
+                self.connection
+                    .unchecked_transaction()
+                    .map_err(ExactSearchError::Storage)?,
+            )
+        } else {
+            None
+        };
         let final_scope = SearchFinalScope {
             source: scope.source,
             account_ref: scope.account_ref,
@@ -327,7 +382,9 @@ impl ReadStore {
             .map(|token| (*token).to_owned())
             .collect();
         let results = self.project_verified_exact_body_rows(owner, eligible, trusted_base_url)?;
-        snapshot.commit().map_err(ExactSearchError::Storage)?;
+        if let Some(snapshot) = owned_snapshot {
+            snapshot.commit().map_err(ExactSearchError::Storage)?;
+        }
         Ok(ExactTextPageWithRank {
             store: self,
             owner_id: owner.user_id().to_owned(),

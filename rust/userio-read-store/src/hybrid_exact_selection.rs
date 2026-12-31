@@ -24,7 +24,18 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         &'proof self,
         runtime: &'proof PrivateCombinedReadRuntime,
     ) -> Result<BoundHybridExactSelection<'proof, 'store, 'request>, NativeReadReply> {
-        let (verified, params) = self.rechecked_metadata_inputs(runtime)?;
+        self.select_private_hybrid_exact_rowids_inner(runtime, None)
+    }
+
+    fn select_private_hybrid_exact_rowids_inner<'proof>(
+        &'proof self,
+        runtime: &'proof PrivateCombinedReadRuntime,
+        snapshot: Option<&rusqlite::Transaction<'_>>,
+    ) -> Result<BoundHybridExactSelection<'proof, 'store, 'request>, NativeReadReply> {
+        let (verified, params) = match snapshot {
+            Some(snapshot) => self.rechecked_snapshot_verified_owner(runtime, snapshot)?,
+            None => self.rechecked_metadata_inputs(runtime)?,
+        };
         // Exact-only subset. Legacy always executes exact first, but the
         // current fuzzy batch/scorer is not a completed final-page producer.
         // Never omit required fuzzy or attachment arms to claim hybrid parity.
@@ -52,22 +63,51 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         };
         // Same fixed legacy HTTP presentation base, never request supplied.
         // The ordinary query path is shared and preserves one read snapshot.
-        let page = store
-            .exact_search_text_page_with_rank(
+        let page = match snapshot {
+            Some(snapshot) => store.exact_search_text_page_with_rank_in_snapshot(
                 &owner,
                 scope,
                 query,
                 i64::from(params.limit),
                 params.offset,
                 "https://msg.bezrabotnyi.com",
-            )
-            .map_err(|_| super::refused(503, "search unavailable"))?;
-        runtime.recheck_private_retained_semantic_message(self)?;
+                snapshot,
+            ),
+            None => store.exact_search_text_page_with_rank(
+                &owner,
+                scope,
+                query,
+                i64::from(params.limit),
+                params.offset,
+                "https://msg.bezrabotnyi.com",
+            ),
+        }
+        .map_err(|_| super::refused(503, "search unavailable"))?;
+        match snapshot {
+            Some(snapshot) => {
+                self.rechecked_snapshot_metadata_inputs(runtime, snapshot)?;
+            }
+            None => runtime.recheck_private_retained_semantic_message(self)?,
+        }
         Ok(BoundHybridExactSelection {
             runtime,
             bound: self,
             page,
         })
+    }
+
+    /// Actual coverage-only fallback caller has already checked the same
+    /// retained snapshot and selected no provider operation. Execute the
+    /// existing exact page once, then revalidate only its selected locators
+    /// in this very snapshot, with current policy and no refill.
+    pub(in super::super) fn project_private_hybrid_fallback_in_snapshot(
+        &self,
+        runtime: &PrivateCombinedReadRuntime,
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+    ) -> Result<Vec<serde_json::Value>, NativeReadReply> {
+        let selected = self.select_private_hybrid_exact_rowids_inner(runtime, Some(snapshot))?;
+        selected.project_rechecked_current_exact_hits(runtime, self, snapshot, owner)
     }
 }
 

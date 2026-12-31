@@ -1,6 +1,6 @@
 //! Actual configured diagnostic coverage for an empty or disabled semantic
 //! request. Same retained owner and fixed namespace, independent of opt-in;
-//! no provider, positive hit, unproved namespace, or hybrid text fallback.
+//! no provider, semantic hit, unproved namespace, or fuzzy/attachment fallback.
 use super::super::super::super::{
     effective_identity, read_saved_fields, semantic_namespace_observation::observe_snapshot,
     unavailable, ConfiguredCoverageIdentity, PrivateCombinedReadRuntime,
@@ -76,10 +76,7 @@ impl PrivateCombinedReadRuntime {
     ) -> Result<Option<NativeReadReply>, NativeReadReply> {
         let (_, parameters) = bound.rechecked_metadata_inputs(self)?;
         let empty = !parameters.has_query_terms;
-        if !empty
-            && (parameters.mode != SemanticMessageMode::Semantic
-                || parameters.match_type != SearchMatchType::Exact)
-        {
+        if !empty && parameters.match_type != SearchMatchType::Exact {
             return Ok(None);
         }
         let (runtime, _) = self.retained_pair();
@@ -144,6 +141,11 @@ impl PrivateCombinedReadRuntime {
             scoped.as_ref(),
         )
         .map_err(|_| unavailable())?;
+        let results = if !empty && params.mode == SemanticMessageMode::Hybrid {
+            bound.project_private_hybrid_fallback_in_snapshot(self, &snapshot, &owner)?
+        } else {
+            Vec::new()
+        };
         let (after_owner, after_params) =
             bound.rechecked_snapshot_coverage_owner(self, &snapshot)?;
         if after_params != params
@@ -165,7 +167,7 @@ impl PrivateCombinedReadRuntime {
         Ok(Some(NativeReadReply {
             status: 200,
             body: json!({
-                "results": [], "scope":"message", "coverage":coverage,
+                "results":results, "scope":"message", "coverage":coverage,
                 "semantic":semantic, "mode_used":mode_used,
             }),
         }))
@@ -224,6 +226,35 @@ mod tests {
             assert_eq!(reply.body["coverage"]["scope"]["scope_conversations"],2);
         }
     }
+    #[test]
+    fn configured_disabled_hybrid_uses_actual_exact_rows_and_scoped_coverage() {
+        let fixture = Fixture::new();
+        let path = configured_fixture(&fixture, "configured-disabled-hybrid.sqlite");
+        seed(&path);
+        Connection::open(&path).unwrap().execute_batch("UPDATE conversations SET account_ref='telegram:a',peer_id='42',conversation_kind='group';
+          UPDATE messages SET message_id='telegram:a|42:1' WHERE rowid=10;
+          UPDATE messages SET message_id='telegram:a|42:2',body='toy text A' WHERE rowid=12;
+          CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,kind TEXT,message_rowid INTEGER UNIQUE,text TEXT);
+          CREATE VIRTUAL TABLE search_fts USING fts5(text, tokenize='trigram');
+          CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));
+          INSERT INTO search_documents SELECT rowid+100,user_id,conversation_id,'message',rowid,lower(body || ' ' || sender) FROM messages;
+          INSERT INTO search_fts(rowid,text) SELECT id,text FROM search_documents;").unwrap();
+        let runtime = retained(&path);
+        let bound=runtime.verify_private_retained_semantic_message("GET",
+          "/v1/search?q=toy%20text&scope=message&mode=hybrid&match_type=exact&conversation_ids=a,a&limit=1&user_id=fictional-other-owner",&HEADERS).unwrap();
+        let reply = runtime
+            .try_configured_fallback_with_selector(&bound, || Ok(defaults(false)), Instant::now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["results"].as_array().unwrap().len(), 1);
+        assert_eq!(reply.body["results"][0]["match_type"], "exact");
+        assert_eq!(reply.body["results"][0]["message_id"], "telegram:a|42:1");
+        assert_eq!(reply.body["mode_used"], "text");
+        assert_eq!(reply.body["semantic"]["reason"], "not_configured");
+        assert_eq!(reply.body["coverage"]["scope"]["live_messages"], 1);
+    }
+
     #[test]
     fn enabled_nonempty_and_missing_namespace_or_changed_capability_refuse() {
         let fixture = Fixture::new();
