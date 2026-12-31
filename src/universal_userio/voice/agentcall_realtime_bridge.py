@@ -2416,21 +2416,24 @@ class CallController:
         self.originate = originate or self._originate
         self.audio_port = audio_port
         self.event_broker = event_broker or EventBroker(Path('/run/agentcall/gatewayd.sock'))
-        self.draining = False
-        self.active_admissions = 0
-        self.active_audio = 0
+        from universal_userio.voice.agentcall_gateway_lifecycle import create_voice_gateway_lifecycle
+        self._voice_lifecycle = create_voice_gateway_lifecycle()
+
+    @property
+    def draining(self):
+        return self._voice_lifecycle.draining
+
+    @property
+    def active_admissions(self):
+        return self._voice_lifecycle.active_admissions
+
+    @property
+    def active_audio(self):
+        return self._voice_lifecycle.active_audio
 
     def maintenance(self, action):
-        if action == 'drain':
-            self.draining = True
-        elif action == 'open':
-            self.draining = False
-        elif action != 'status':
-            raise ValueError('unsupported maintenance action')
-        prepared = len(self.prepared_calls)
-        return {'draining': self.draining, 'admissions': self.active_admissions,
-                'audio': self.active_audio, 'prepared': prepared,
-                'safe': self.draining and not (self.active_admissions or self.active_audio or prepared)}
+        status = self._voice_lifecycle.maintenance(action, len(self.prepared_calls))
+        return dict(zip(('draining', 'admissions', 'audio', 'prepared', 'safe'), status))
 
     async def accept_maintenance(self, reader, writer):
         try:
@@ -2446,9 +2449,10 @@ class CallController:
             await writer.wait_closed()
 
     async def accept_audio(self, reader, writer):
-        self.active_audio += 1
-        handed_off = False
+        handed_off = tracked = False
         try:
+            self._voice_lifecycle.begin_audio()
+            tracked = True
             first_frame = await read_audiosocket_frame(reader)
             kind, payload = first_frame
             if kind != UUID_KIND or len(payload) != 16:
@@ -2459,16 +2463,19 @@ class CallController:
                 handed_off = True
                 await questions.attach(call_id, reader, writer)
                 return
-            if self.draining and call_id not in self.prepared_calls:
+            if not self._voice_lifecycle.allows_audio(call_id in self.prepared_calls):
                 return
             handed_off = True
             await handle_call(reader, writer, self.event_broker, self.config,
                               self.prepared_calls, first_frame=first_frame)
         finally:
-            self.active_audio -= 1
-            if not handed_off:
-                writer.close()
-                await writer.wait_closed()
+            try:
+                if tracked:
+                    self._voice_lifecycle.end_audio()
+            finally:
+                if not handed_off:
+                    writer.close()
+                    await writer.wait_closed()
 
     def _question_calls(self):
         """Owner question calls share this gateway's Asterisk line and AudioSocket."""
@@ -2931,19 +2938,24 @@ class CallController:
     async def accept(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, incoming_only=False
     ) -> None:
-        if self.draining:
+        error = b'{"ok":false,"error":"voice_admission_draining"}\n'
+        try:
+            admitted = self._voice_lifecycle.begin_admission()
+        except (ValueError, RuntimeError):
+            admitted = False
+            error = b'{"ok":false,"error":"voice_admission_unavailable"}\n'
+        if not admitted:
             try:
-                writer.write(b'{"ok":false,"error":"voice_admission_draining"}\n')
+                writer.write(error)
                 await writer.drain()
             finally:
                 writer.close()
                 await writer.wait_closed()
             return
-        self.active_admissions += 1
         try:
             await self._accept_admitted(reader, writer, incoming_only=incoming_only)
         finally:
-            self.active_admissions -= 1
+            self._voice_lifecycle.end_admission()
 
     async def _accept_admitted(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, incoming_only=False

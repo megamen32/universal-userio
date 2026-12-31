@@ -68,7 +68,7 @@ class NativeIncomingControl(unittest.IsolatedAsyncioTestCase):
 
     async def test_draining_refuses_before_native_decoder(self):
         controller = fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(), {})
-        controller.draining = True
+        controller.maintenance("drain")
         core = types.SimpleNamespace(evaluate=lambda _: None,
                                      voice_incoming_caller=lambda _: self.fail("draining must not decode"))
         with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(

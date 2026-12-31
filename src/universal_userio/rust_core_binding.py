@@ -167,6 +167,12 @@ def native_matrix_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_gateway_lifecycle_for(evaluate):
+    """Fixed factory for the existing gateway's private lifecycle state."""
+    selected = _native_companion_for(evaluate, "voice_gateway_lifecycle")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_incoming_caller_for(evaluate):
     """Fixed parse of a host listener's observed line; no admission proof."""
     selected = _native_companion_for(evaluate, "voice_incoming_caller")

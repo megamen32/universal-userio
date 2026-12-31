@@ -105,6 +105,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_gateway_lifecycle;
+pub use voice_gateway_lifecycle::{VoiceGatewayLifecycle, VoiceLifecycleError, VoiceLifecycleStatus};
 pub use voice_incoming_frame::{decode_observed_incoming_caller, FrameError as VoiceIncomingFrameError};
 pub mod matrix_connected_ingress;
 mod matrix_sync_traversal;

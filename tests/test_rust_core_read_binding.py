@@ -398,3 +398,25 @@ def test_native_voice_incoming_caller_actual_abi():
                     b"{}\n{}\n", b" "*65537):
         with pytest.raises(ValueError):
             decode(invalid)
+
+def test_native_voice_gateway_lifecycle_actual_abi():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    state = _userio_core.voice_gateway_lifecycle()
+    assert state.begin_admission() is True
+    assert state.maintenance("drain", 1) == (True, 1, 0, 1, False)
+    assert state.begin_admission() is False
+    state.end_admission()
+    state.begin_audio()
+    assert state.allows_audio(True) is True
+    assert state.allows_audio(False) is False
+    assert state.maintenance("status", 0) == (True, 0, 1, 0, False)
+    state.end_audio()
+    assert state.maintenance("status", 0) == (True, 0, 0, 0, True)
+    assert state.maintenance("open", 0) == (False, 0, 0, 0, False)
+    with pytest.raises(RuntimeError):
+        state.end_audio()
+    with pytest.raises(ValueError):
+        state.maintenance("drain", 0)
