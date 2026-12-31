@@ -817,6 +817,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/configured_inbound_conversation.rs',
     'rust/userio-read-store/src/inbound_conversation_insert.sql',
     'rust/userio-read-store/src/primary_whatsapp_send.rs',
+    'rust/userio-read-store/src/primary_whatsapp_send_reconcile.rs',
     'rust/userio-read-store/src/primary_whatsapp_send_tests.rs',
     'rust/userio-read-store/src/configured_inbound_attachment.rs',
     'rust/userio-read-store/src/inbound_attachment_stale_delete.sql',
