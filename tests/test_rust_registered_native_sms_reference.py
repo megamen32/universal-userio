@@ -23,3 +23,16 @@ def test_exact_first_native_category_and_same_owner():
     assert con.execute(sql,("missing",)).fetchall()==[]
     assert "std::ptr::eq(self.store, store)" in source
     assert "PRAGMA query_only" in source and "row.can_read" in source
+
+def test_protected_gateway_role_matches_actual_legacy_sources_without_client():
+    runtime=(ROOT/"src/universal_userio/runtime.py").read_text()
+    worker=(ROOT/"src/universal_userio/sms_ingress.py").read_text()
+    gateway=(ROOT/"src/universal_userio/channels/sms_gateway.py").read_text()
+    source=(ROOT/"rust/userio-native-server/src/sms_native_provider_selection.rs").read_text()
+    assert 'environment.get("USERIO_SMS_GATEWAY_URL", "").strip()' in runtime
+    assert 'os.environ["USERIO_SMS_GATEWAY_URL"]' in worker and 'os.environ["USERIO_SMS_GATEWAY_TOKEN"]' in worker
+    assert "url.rstrip('/'), token" in gateway
+    assert "same_secret(core_token, worker_token)" in source
+    assert "same_secret(core_api, worker_api)" in source
+    assert ".checked()" in source and "binding: Err(MissingBinding)" in source
+    assert "from_existing_config(" not in source and "read_native_history(" not in source

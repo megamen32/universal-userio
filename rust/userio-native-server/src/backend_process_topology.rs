@@ -242,14 +242,21 @@ impl BackendRoleSpecs {
         }) else {
             return Ok(None);
         };
-        let present = |name| environment.get(name).is_some_and(|value| !value.is_empty());
-        super::sms_native_provider_selection::SelectedSmsRole::from_protected_role(
-            environment
-                .get("USERIO_SMS_POLL_INTERVAL_SECONDS")
-                .map(String::as_str),
-            environment.get("USERIO_INGRESS_URL").map(String::as_str),
-            present("USERIO_SMS_GATEWAY_URL") && present("USERIO_SMS_GATEWAY_TOKEN"),
-            present("USERIO_API_TOKEN"),
+        let core = self
+            .specs
+            .iter()
+            .find_map(|spec| match spec {
+                PrivateRoleSpec::Unported {
+                    role: Role::Core,
+                    environment,
+                    ..
+                } => Some(&environment.0),
+                _ => None,
+            })
+            .ok_or(())?;
+        super::sms_native_provider_selection::SelectedSmsRole::from_protected_roles(
+            core,
+            environment,
         )
         .map(Some)
     }

@@ -379,7 +379,7 @@ def test_optional_provider_source_closure_and_default_off():
     with patch.object(container_release, "output", return_value="\n".join([MARKER, marker, *sorted(paths)])):
         assert paths <= set(container_release.backend_recovery_hash_paths("new", {}))
     manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text()
-    assert 'sms-native-history-provider = ["dep:userio-provider-http"]' in manifest
+    assert 'sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]' in manifest
     assert 'userio-provider-http = { path = "../userio-provider-http", optional = true }' in manifest
     assert not re.search(r'^default\s*=', manifest, re.M)
     docker=(ROOT/"Dockerfile").read_text()

@@ -31,6 +31,26 @@ pub struct ExistingSmsReadConfig {
     pub token: String,
 }
 
+impl ExistingSmsReadConfig {
+    /// Pure validation of the same existing config consumed by the fixed
+    /// client. This never selects a scope or opens a transport.
+    pub fn checked(self) -> Result<Self, SmsHttpError> {
+        let origin = url::Url::parse(&self.url).map_err(|_| SmsHttpError::InvalidConfig)?;
+        if !matches!(origin.scheme(), "http" | "https")
+            || !origin.has_host()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || self.token.is_empty()
+            || self.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+        {
+            return Err(SmsHttpError::InvalidConfig);
+        }
+        Ok(self)
+    }
+}
+
 struct SmsHttpRequest {
     url: String,
     timeout: Duration,
@@ -116,17 +136,8 @@ impl SmsInboundHttpClient {
         scope: ExistingInboundScope,
         runner: Box<dyn SmsRequestRunner>,
     ) -> Result<Self, SmsHttpError> {
-        let origin = url::Url::parse(&config.url).map_err(|_| SmsHttpError::InvalidConfig)?;
-        if !matches!(origin.scheme(), "http" | "https")
-            || !origin.has_host()
-            || !origin.username().is_empty()
-            || origin.password().is_some()
-            || origin.query().is_some()
-            || origin.fragment().is_some()
-            || config.token.is_empty()
-            || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
-            || matches!(&scope, ExistingInboundScope::Device(id) if id.is_empty())
-        {
+        let config = config.checked()?;
+        if matches!(&scope, ExistingInboundScope::Device(id) if id.is_empty()) {
             return Err(SmsHttpError::InvalidConfig);
         }
         Ok(Self {
