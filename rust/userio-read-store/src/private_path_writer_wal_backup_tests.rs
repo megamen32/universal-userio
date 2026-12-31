@@ -70,3 +70,33 @@ fn fictional_protected_projection_never_global_recovery() {
     p.backup_sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
     assert_eq!(v(&p), Err(BackupProjectionError::DigestMismatch));
 }
+
+#[test]
+fn actual_same_connection_snapshot_copies_complete_fixture_and_is_read_only() {
+    let source = rusqlite::Connection::open_in_memory().unwrap();
+    source.execute_batch("CREATE TABLE fixture(owner TEXT NOT NULL, row_id INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(owner,row_id));
+        INSERT INTO fixture VALUES('fixture-owner',1,X'0102'),('fixture-other',1,X'03');").unwrap();
+    let copied = copy_bounded_snapshot(&source, 1024 * 1024).unwrap();
+    let rows = |db: &rusqlite::Connection| {
+        let mut stmt = db.prepare("SELECT owner,row_id,body FROM fixture ORDER BY owner,row_id").unwrap();
+        stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Vec<u8>>(2)?)))
+            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    assert_eq!(rows(&copied), rows(&source));
+    assert!(copied.execute("DELETE FROM fixture", []).is_err());
+    source.execute("DELETE FROM fixture WHERE owner='fixture-other'", []).unwrap();
+    assert_eq!(rows(&copied).len(), 2);
+    assert_eq!(rows(&source).len(), 1);
+}
+
+#[test]
+fn actual_snapshot_refuses_active_source_transaction_and_excess_bytes() {
+    let source = rusqlite::Connection::open_in_memory().unwrap();
+    source.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('unchanged');").unwrap();
+    assert!(matches!(copy_bounded_snapshot(&source, 1), Err(SnapshotError::TooLarge)));
+    source.execute_batch("BEGIN IMMEDIATE; INSERT INTO fixture VALUES('not committed');").unwrap();
+    assert!(matches!(copy_bounded_snapshot(&source, 1024 * 1024), Err(SnapshotError::UnsafeSource)));
+    source.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(source.query_row("SELECT count(*) FROM fixture", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert!(source.is_autocommit());
+}
