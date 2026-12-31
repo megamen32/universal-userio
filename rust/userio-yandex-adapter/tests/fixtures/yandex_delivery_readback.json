@@ -1,0 +1,445 @@
+{
+  "expected": {
+    "chat_id": "0/0/fixture-room",
+    "own_guid": "11111111-1111-1111-1111-111111111111",
+    "payload_id": "22222222-2222-2222-2222-222222222222",
+    "text": "fixture body"
+  },
+  "cases": [
+    {
+      "name": "confirmed",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": true
+    },
+    {
+      "name": "accepted status 2",
+      "ack": {
+        "Status": 2,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": true
+    },
+    {
+      "name": "foreign room",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/other-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "wrong author",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "33333333-3333-3333-3333-333333333333"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "wrong payload",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "44444444-4444-4444-4444-444444444444",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "wrong text",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "different text"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "wrong stamp",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000011,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "missing message",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": []
+          }
+        ]
+      },
+      "ack_ok": true,
+      "accepted": false
+    },
+    {
+      "name": "refused ack",
+      "ack": {
+        "Status": 0,
+        "MessageInfo": {
+          "TimestampMcs": 1700000000000010
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": false,
+      "accepted": false
+    },
+    {
+      "name": "missing ack stamp",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {}
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": false,
+      "accepted": false
+    },
+    {
+      "name": "zero ack stamp",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": 0
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": false,
+      "accepted": false
+    },
+    {
+      "name": "bool ack stamp",
+      "ack": {
+        "Status": 1,
+        "MessageInfo": {
+          "TimestampMcs": true
+        }
+      },
+      "page": {
+        "Chats": [
+          {
+            "ChatId": "0/0/fixture-room",
+            "Messages": [
+              {
+                "ServerMessage": {
+                  "ServerMessageInfo": {
+                    "Timestamp": 1700000000000010,
+                    "From": {
+                      "Guid": "11111111-1111-1111-1111-111111111111"
+                    }
+                  },
+                  "ClientMessage": {
+                    "Plain": {
+                      "PayloadId": "22222222-2222-2222-2222-222222222222",
+                      "Text": {
+                        "MessageText": "fixture body"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ack_ok": false,
+      "accepted": false
+    }
+  ]
+}

@@ -103,3 +103,66 @@ def test_actual_yandex_catalog_text_and_initial_backfill_boundary(monkeypatch,tm
         cursor=(ROOT/"rust/userio-read-store/src/configured_inbound_cursor.rs").read_text()
         assert "stage_selected_catalog" in source and "verify_committed" in source and "SelectedPageCursor::YandexCatalog" in cursor
     finally:store.close()
+
+DELIVERY_FIXTURE = Path(__file__).resolve().parents[1] / "rust/userio-yandex-adapter/tests/fixtures/yandex_delivery_readback.json"
+DELIVERY_DATA = json.loads(DELIVERY_FIXTURE.read_text())
+
+
+@pytest.mark.parametrize("case", DELIVERY_DATA["cases"], ids=lambda case: case["name"])
+def test_legacy_delivery_history_witness(monkeypatch, case):
+    expected = DELIVERY_DATA["expected"]
+    creds = {"uid": "123", "guid": expected["own_guid"], "cookies": {"fixture": "synthetic"}}
+    sent = []
+
+    class Context:
+        def __init__(self, value):
+            self.value = value
+        async def __aenter__(self):
+            return self.value
+        async def __aexit__(self, *_args):
+            pass
+
+    class Wire:
+        def __init__(self):
+            self.frames = [SimpleNamespace(type=1, data='{"operation":"subscribed"}')]
+        async def receive(self, timeout):
+            assert timeout == 8
+            return self.frames.pop(0)
+        async def send_bytes(self, data):
+            kind, header, body = client.decode(data)
+            assert kind == 1 and len(body.pop("RequestId")) == 32
+            sent.append((header[1], header[2], body))
+            if header[2] == "whoami":
+                result = {"UserInfo": {"Uid": "123", "Guid": expected["own_guid"]}}
+            elif header[2] == "push":
+                result = case["ack"]
+            elif header[2] == "history":
+                result = case["page"]
+            else:
+                raise AssertionError("unexpected wire operation")
+            self.frames.append(SimpleNamespace(type=2, data=client.packet(header[1], header[2], result)))
+
+    class Http:
+        def ws_connect(self, url, **kwargs):
+            assert url.startswith("wss://push.yandex.ru/v2/subscribe/websocket?")
+            assert kwargs["max_msg_size"] == 4 * 1024 * 1024
+            return Context(Wire())
+
+    monkeypatch.setitem(sys.modules, "aiohttp", SimpleNamespace(
+        ClientTimeout=lambda **kwargs: kwargs,
+        ClientSession=lambda **kwargs: Context(Http()),
+        WSMsgType=SimpleNamespace(TEXT=1, BINARY=2),
+    ))
+
+    def run():
+        return asyncio.run(client.history(creds, operation="send", chat_id=expected["chat_id"],
+                                           text=expected["text"], payload_id=expected["payload_id"]))
+    if case["accepted"]:
+        assert run() == {"receipt": str(case["ack"]["MessageInfo"]["TimestampMcs"]), "chat": case["page"]["Chats"][0]}
+    else:
+        with pytest.raises(RuntimeError, match="readback unavailable" if case["ack_ok"] else "send result unknown"):
+            run()
+    assert [operation for _, operation, _ in sent] == (["whoami", "push", "history"] if case["ack_ok"] else ["whoami", "push"])
+    if case["ack_ok"]:
+        assert sent[-1] == (3, "history", {"ChatId": expected["chat_id"], "MaxTimestamp": case["ack"]["MessageInfo"]["TimestampMcs"] + 1,
+                                             "Limit": 1, "ChatDataFilter": {}})
