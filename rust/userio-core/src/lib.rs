@@ -193,7 +193,7 @@ pub mod matrix_bound_gap;
 mod whatsapp_read_adapter;
 mod whatsapp_original_readback;
 mod matrix_original_readback;
-pub use whatsapp_read_adapter::{project_captured_whatsapp_history, ProjectionError as WhatsAppProjectionError};
+pub use whatsapp_read_adapter::{project_captured_whatsapp_chats, project_captured_whatsapp_history, project_captured_whatsapp_message, ProjectionError as WhatsAppProjectionError};
 #[allow(dead_code)]
 mod adapter_read_sdk;
 pub mod sms_message_projection;

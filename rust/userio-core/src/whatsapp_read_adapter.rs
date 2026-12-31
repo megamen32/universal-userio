@@ -227,6 +227,47 @@ where
     Ok(select_history(&inbox, &chat, limit).iter().map(ChatMessage::to_sdk_value).collect())
 }
 
+/// Chat summaries from the complete, already admitted captured inbox only.
+/// Preserve first observed chat order and omit empty identifiers; no drain.
+pub fn project_captured_whatsapp_chats<F>(
+    captured: &Value,
+    stable_ref_id: &F,
+) -> Result<Vec<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    Ok(
+        project_chat_summaries(inbox.iter().map(|message| message.chat_id.as_str()))
+            .iter()
+            .map(ChatSummary::to_sdk_value)
+            .collect(),
+    )
+}
+
+fn select_message<'a>(inbox: &'a [ChatMessage], chat: &str, id: u64) -> Option<&'a ChatMessage> {
+    inbox
+        .iter()
+        .find(|message| message.chat_id == chat && message.id == id)
+}
+
+/// Exact first matching chat/display ID from a complete, already selected
+/// immutable snapshot. The display ID never grants a different chat's row.
+/// All rows are validated before selection, as in the legacy inbox projection.
+pub fn project_captured_whatsapp_message<F>(
+    captured: &Value,
+    chat: &str,
+    id: u64,
+    stable_ref_id: &F,
+) -> Result<Option<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    let chat = normalize_chat_id(ChatRef::Text(chat));
+    Ok(select_message(&inbox, &chat, id).map(ChatMessage::to_sdk_value))
+}
+
 pub struct ReadChannel<T, F> {
     transport: T,
     stable_ref_id: F,
@@ -282,11 +323,7 @@ where
     ) -> Result<Option<ChatMessage>, ReadError<T::Error>> {
         let chat = normalize_chat_id(chat);
         self.poll()?;
-        Ok(self
-            .inbox
-            .iter()
-            .find(|message| message.chat_id == chat && message.id == id)
-            .cloned())
+        Ok(select_message(&self.inbox, &chat, id).cloned())
     }
 }
 
