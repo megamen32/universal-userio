@@ -6,6 +6,8 @@ use pyo3::{
     IntoPyObjectExt,
 };
 use serde_json::{Map, Number, Value};
+#[cfg(unix)]
+mod archive_track_fd;
 mod message_projection;
 use message_projection::evaluate_message_pairs;
 
@@ -356,6 +358,66 @@ fn evaluate_batch<'py>(
     Ok(responses)
 }
 
+/// Local same-open WAV metadata reader. No path, permission, archive identity,
+/// caller impersonation, or media bytes are returned. The existing caller
+/// keeps its directory/name and archive ownership checks.
+#[pyfunction]
+fn archive_track_header<'py>(
+    py: Python<'py>,
+    stream: &Bound<'py, PyAny>,
+    manifest_rate: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let rate = if manifest_rate.is_none() {
+        None
+    } else {
+        Some(manifest_rate.cast_exact::<PyInt>()
+            .map_err(|_| invalid_request())?.extract::<u32>()
+            .map_err(|_| invalid_request())?)
+    };
+    let invalid = || serde_json::json!({"valid":false,"frames":0,"pcm_bytes":0});
+    #[cfg(unix)]
+    let result = {
+        use std::{fs::File, os::fd::FromRawFd};
+        // Check the exact builtin FileIO returned by fdopen(buffering=0).
+        // No arbitrary fileno hook, no raw integer descriptor input.
+        let fileio = PyModule::import(py, "_io")?.getattr("FileIO")?;
+        if !stream.get_type().is(&fileio) {
+            return Err(invalid_request());
+        }
+        let fd: i32 = stream.call_method0("fileno")?.extract()?;
+        if fd < 0 {
+            return Err(invalid_request());
+        }
+        // The exact FileIO and GIL stay held. Duplicate atomically with
+        // close-on-exec rather than borrowing/owning the caller descriptor.
+        // fcntl accepts any integer fd and refuses a closed descriptor.
+        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        let observed = if duplicate < 0 {
+            None
+        } else {
+            // SAFETY: successful F_DUPFD_CLOEXEC returns a fresh owned fd.
+            let owned = unsafe { File::from_raw_fd(duplicate) };
+            archive_track_fd::read_header(&owned, rate).ok().flatten()
+        };
+        if let Some(obs) = observed {
+            let response = userio_core::command::execute_pure(&serde_json::json!({
+                "version":1,"request_id":"archive_track_header","operation":"archive.decode_wav_header",
+                "input":{"header":obs.header.to_vec(),"initial_file_bytes":obs.initial_file_bytes,
+                         "manifest_rate":rate},
+            }));
+            response.get("result").cloned().unwrap_or_else(invalid)
+        } else {
+            invalid()
+        }
+    };
+    #[cfg(not(unix))]
+    let result = {
+        let _ = (stream, rate);
+        invalid()
+    };
+    to_python(py, result)
+}
+
 /// Existing private configured caller only; unlike evaluate(), this specific
 /// companion performs one fixed provider GET and does not accept a generic
 /// command or URL from a public request.
@@ -553,6 +615,7 @@ fn matrix_gap<'py>(
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(archive_track_header, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;

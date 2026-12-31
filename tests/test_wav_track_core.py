@@ -70,6 +70,40 @@ class ArchiveTrackCore(unittest.TestCase):
         self.assertTrue(recording["complete"])
         self.assertEqual(seen, [None, 8000, 8000])
 
+    def test_selected_companion_owns_existing_held_track_read(self):
+        seen = []
+        def evaluate(raw):
+            self.fail("selected archive descriptor companion must not replay byte ABI")
+        def archive_track_header(stream, rate):
+            self.assertEqual(type(stream).__name__, "FileIO")
+            self.assertFalse(stream.closed)
+            self.assertEqual(stream.tell(), 0)
+            self.assertEqual(os.fstat(stream.fileno()).st_size, 124)
+            seen.append(rate)
+            return {"valid": True, "frames": 40, "pcm_bytes": 80}
+        with patch.dict(sys.modules, {"_userio_core": SimpleNamespace(
+                evaluate=evaluate, archive_track_header=archive_track_header)}):
+            count, recording = self.inspect(evaluate)
+        self.assertEqual(count, 80)
+        self.assertTrue(recording["complete"])
+        self.assertEqual(seen, [None, 8000, 8000])
+
+    def test_selected_companion_does_not_replace_outer_name_recheck(self):
+        target = self.folder / "caller.wav"
+        calls = []
+        def evaluate(raw):
+            self.fail("unexpected byte ABI")
+        def archive_track_header(stream, rate):
+            calls.append(rate)
+            target.rename(self.folder / "original.wav")
+            self.wav("caller")
+            return {"valid": True, "frames": 40, "pcm_bytes": 80}
+        with patch.dict(sys.modules, {"_userio_core": SimpleNamespace(
+                evaluate=evaluate, archive_track_header=archive_track_header)}), patch.object(
+                    call_audio, "_archive_read_evaluator", return_value=evaluate):
+            self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
+        self.assertEqual(calls, [None])
+
     def test_selected_core_receives_only_metadata_and_drives_both_outer_paths(self):
         seen = []
         def evaluate(raw):
@@ -215,6 +249,25 @@ class ArchiveTrackCore(unittest.TestCase):
             with patch.dict(sys.modules, {"_userio_core": None}):
                 self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
                 self.assertIsNone(call_audio.recording(self.conversation, self.message, self.root))
+
+    def test_native_descriptor_binding_rejects_non_fileio_and_preserves_position(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        with (self.folder / "caller.wav").open("rb", buffering=0) as stream:
+            stream.seek(9)
+            self.assertEqual(core.archive_track_header(stream, 8000),
+                             {"valid": True, "frames": 40, "pcm_bytes": 80})
+            self.assertEqual(stream.tell(), 9)
+            self.assertEqual(core.archive_track_header(stream, 12000)["valid"], False)
+            for value in (stream.fileno(), str(self.folder / "caller.wav")):
+                with self.assertRaises((ValueError, TypeError)):
+                    core.archive_track_header(value, 8000)
+        with (self.folder / "caller.wav").open("rb") as buffered:
+            with self.assertRaises((ValueError, TypeError)):
+                core.archive_track_header(buffered, 8000)
+        with self.assertRaises((ValueError, TypeError)):
+            core.archive_track_header(stream, 8000)
 
     def test_native_reference_parity_through_actual_archive_readers(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
