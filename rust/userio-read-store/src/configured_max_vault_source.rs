@@ -15,8 +15,12 @@ use std::{
     },
     path::PathBuf,
 };
+#[path = "configured_max_tls_source.rs"]
+mod configured_max_tls_source;
+use configured_max_tls_source::RetainedTlsPolicy;
 use subtle::ConstantTimeEq;
 use userio_max_adapter::max_session::{ConnectSocket, MaxSession, SelectedIdentity};
+use userio_max_adapter::max_web_socket::MaxWebConnector;
 
 const ROOT: &str = "/var/lib/universal-userio/connected-secrets";
 const PARTS: [&CStr; 4] = [c"var", c"lib", c"universal-userio", c"connected-secrets"];
@@ -241,11 +245,13 @@ struct PreparedMaxPoll<'p, 'a, 'owner, 'store> {
     vault: ProtectedVault,
     record: VaultRecord,
     route: Route,
+    tls: RetainedTlsPolicy,
 }
 impl<'p, 'a, 'owner, 'store> PreparedMaxPoll<'p, 'a, 'owner, 'store> {
     fn prepare(source: &'p RetainedMaxPoll<'a, 'owner, 'store>) -> Result<Self, Error> {
         source.recheck()?;
         let route = select_process_source(|k| std::env::var_os(k))?;
+        let tls = RetainedTlsPolicy::select(&route)?;
         let vault = ProtectedVault::select(&source.row)?;
         let record = vault.read_record(&source.row)?;
         let prepared = Self {
@@ -253,6 +259,7 @@ impl<'p, 'a, 'owner, 'store> PreparedMaxPoll<'p, 'a, 'owner, 'store> {
             vault,
             record,
             route,
+            tls,
         };
         prepared.recheck()?;
         Ok(prepared)
@@ -264,12 +271,15 @@ impl<'p, 'a, 'owner, 'store> PreparedMaxPoll<'p, 'a, 'owner, 'store> {
         {
             return Err(Error::Changed);
         }
+        self.tls.recheck(&self.route)?;
         self.source.recheck()
     }
-    // Private constructor seam only. There is no caller until the retained
-    // route and existing trusted TLS configuration publisher are both bound.
-    // Generic transport is used by synthetic tests; never a production grant.
-    fn selected_session<C: ConnectSocket>(&self, connector: C) -> Result<MaxSession<'_, C>, Error> {
+    // Actual fixed native WSS constructor, private until an admitted
+    // worker and durable readback/ingress are bound. No arbitrary TLS,
+    // route or transport is accepted from a caller.
+    fn selected_session(&self) -> Result<MaxSession<'_, MaxWebConnector>, Error> {
+        self.recheck()?;
+        let connector = self.tls.connector(&self.route)?;
         self.recheck()?;
         make_session(&self.record, connector)
     }

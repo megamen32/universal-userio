@@ -102,3 +102,29 @@ are not silently selected.
 ```sh
 cargo test --locked --manifest-path rust/userio-read-store/Cargo.toml --features max-native-provider-config
 ```
+
+The explicit trust producer now binds the protected credential source and
+route to a real fixed WSS connector in the private selected MAX factory.
+The supported deployment contract is intentionally narrower than Python's
+implicit OpenSSL trust lookup:
+
+- Direct: the existing `WEBSOCKET_CLIENT_CA_BUNDLE` must select the exact
+  root-owned, no-symlink certificate-only PEM file beneath `/etc/ssl`.
+  Unbound implicit HTTP(S) proxy configuration is refused.
+- SOCKS5: the existing `SSL_CERT_FILE` must select that protected PEM
+  source and `SSL_CERT_DIR` must select a protected, actually empty
+  directory beneath `/etc/ssl`. This avoids silently omitting trust
+  anchors from the legacy OpenSSL hashed CA search. No proxy bypass.
+- Missing/implicit default trust, directory bundles in direct mode,
+  unprotected paths, and changed state are unavailable, not a fallback to
+  webpki/system roots. Do not configure this to a different trust set
+  merely to enable the candidate. A deployment owner must explicitly
+  confirm the certificate-only bundle and directory match the former
+  intended trust policy.
+
+The selected source retains root-owned path descriptors, checks file bytes
+from the exact parent/leaf, and builds the standard pinned rustls ring
+context with only the selected roots and hostname validation. No real
+credential/CA file, provider, or production worker has been accessed or
+activated in fixture tests. No active caller or ingress/durable receipt
+has been introduced yet.

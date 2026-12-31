@@ -19,6 +19,9 @@ use tungstenite::{
     Message, WebSocket,
 };
 
+#[path = "max_selected_tls.rs"]
+mod selected_tls;
+
 const HOST: &str = "api.oneme.ru";
 const URL: &str = "wss://api.oneme.ru/websocket";
 const ORIGIN: &str = "https://web.max.ru";
@@ -38,6 +41,14 @@ pub struct MaxWebConnector {
     tls: Arc<ClientConfig>,
 }
 impl MaxWebConnector {
+    /// Construct the fixed MAX transport using only the explicitly selected
+    /// certificate PEM. Bytes alone are not path custody; runtime caller
+    /// must first retain and recheck the selected process trust source.
+    pub fn from_selected_ca_pem(route: SelectedRoute, bytes: &[u8]) -> Result<Self, LinkError> {
+        let tls = selected_tls::selected_ca_config(bytes).map_err(|_| LinkError::Configuration)?;
+        Ok(Self { route, tls })
+    }
+
     pub fn from_selected_route(route: SelectedRoute, tls: Arc<ClientConfig>) -> Self {
         Self { route, tls }
     }
