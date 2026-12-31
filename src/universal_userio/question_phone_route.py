@@ -25,7 +25,7 @@ import uuid
 
 from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
                                  call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
-                                 parse_intent, readback_view, receipt_for, selected_dialogue, step)
+                                 parse_intent, readback_view, selected_dialogue, step)
 from .rust_core_binding import configured_read_evaluator
 
 MAX_EVENTS = 24
@@ -175,12 +175,15 @@ class QuestionCallRoute:
             return never_admitted(str(attempt_id))
         if row['status'] != 'admitted':
             return self._view(row)
+        # Bind the actual terminal receipt producer before claiming or dialing.
+        from .question_terminal_receipt import select_question_receipt
+        receipt_for = select_question_receipt()
         if not self.config.enabled:
             self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'), 'disabled', frm=('admitted',))
             return self.readback(attempt_id)
         intent, now = _intent(row), self.clock()
         if self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
-            self._call(intent, row['call_id'])
+            self._call(intent, row['call_id'], receipt_for)
         else:
             reason = ('store_generation_changed' if row['store_generation'] != self.config.store_generation
                       else 'not_after_passed' if now >= row['not_after'] else '')
@@ -189,10 +192,10 @@ class QuestionCallRoute:
                                   reason, frm=('admitted',))
         return self.readback(attempt_id)
 
-    def _call(self, intent: Intent, call_id: str):
+    def _call(self, intent: Intent, call_id: str, receipt_for):
         def finish(state, talk=None, reason=''):
             self.store.finish(intent.attempt_id, state, receipt_for(intent, call_id, state, talk), reason,
-                              owner=self.owner)
+                              owner=self.owner, frm=('in_call',) if talk is not None else ('dialling', 'in_call'))
 
         if self.clock() >= intent.not_after:  # claim and dial are adjacent; re-check anyway
             return finish('not_dialled', reason='not_after_passed')
@@ -208,8 +211,11 @@ class QuestionCallRoute:
         if outcome != 'answered' or result.get('handle') is None:
             return finish('unknown', reason='unrecognised_provider_result')
         handle = result['handle']
-        self.store.move(intent.attempt_id, self.owner, 'dialling', 'in_call')
         try:
+            if not self.store.move(intent.attempt_id, self.owner, 'dialling', 'in_call'):
+                # The original handle must still close, but a lost durable
+                # claim may not start a dialogue or publish a terminal answer.
+                return
             talk = converse(intent, handle)
         except Exception:
             return finish('unknown', reason='conversation_failed')

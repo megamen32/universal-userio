@@ -268,6 +268,9 @@ def receipt_for(intent: Intent, call_id: str, state: str, talk: Talk | None = No
     receipt = {'protocol': PROTOCOL, 'event': _EVENT[state], 'callId': call_id, 'call_id': call_id,
                'request_id': intent.request_id, 'attempt_id': intent.attempt_id, 'actor': intent.actor}
     if state == 'confirmed':
+        if (talk is None or talk.phase != 'done' or talk.outcome != 'confirmed'
+                or (talk.value, talk.label) not in intent.choices or talk.method not in {'dtmf', 'speech'}):
+            raise ValueError('unconfirmed question receipt')
         receipt.update(value=talk.value, input_method=talk.method, method=talk.method,
                        readback=True, confirmed=True, confirmation=True)
     return {**receipt, 'state': state}

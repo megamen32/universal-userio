@@ -108,6 +108,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_question_receipt;
+pub use voice_question_receipt::{voice_question_receipt,QuestionTalkEvidence};
 mod voice_question_custody;
 pub use voice_question_custody::VoiceQuestionCustody;
 mod voice_terminal_plan;
