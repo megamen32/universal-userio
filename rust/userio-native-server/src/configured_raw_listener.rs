@@ -11,6 +11,9 @@ use std::{
 use userio_native_server::{InFlightRequests, Reply};
 use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply};
 
+#[path = "receiver_finally.rs"]
+mod receiver_finally;
+
 fn reply_from_read(reply: NativeReadReply) -> Reply {
     Reply {
         status: reply.status,
@@ -197,28 +200,39 @@ pub(super) fn run(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sy
         stdout.flush()?;
     }
     let inflight = InFlightRequests::new();
-    while !STOP.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) if !STOP.load(Ordering::Relaxed) => {
-                let _request = inflight
-                    .track()
-                    .map_err(|_| io::Error::other("request lifecycle unavailable"))?;
-                serve_one(&runtime, stream);
+    receiver_finally::run_accept_and_drain(
+        || {
+            while !STOP.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) if !STOP.load(Ordering::Relaxed) => {
+                        let _request = inflight
+                            .track()
+                            .map_err(|_| io::Error::other("request lifecycle unavailable"))?;
+                        serve_one(&runtime, stream);
+                    }
+                    Ok(_) => break,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(STOP_POLL)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
             }
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(STOP_POLL),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    // Accept loop is finished. This receiver is still synchronous; the
-    // retained guard tracks the real request and does not claim concurrency.
-    let abandoned = inflight
-        .drain_current_process_shutdown()
-        .map_err(|_| io::Error::other("request drain unavailable"))?;
-    if abandoned != 0 {
-        eprintln!("userio-native-server: {abandoned} requests remain after drain");
-    }
+            Ok(())
+        },
+        || {
+            // No new accepts after return, including a fatal accept/track
+            // failure. Run the existing process-selected bounded drain once,
+            // just as legacy serve_forever's finally block does.
+            let abandoned = inflight
+                .drain_current_process_shutdown()
+                .map_err(|_| io::Error::other("request drain unavailable"))?;
+            if abandoned != 0 {
+                eprintln!("userio-native-server: {abandoned} requests remain after drain");
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
