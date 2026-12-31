@@ -16,7 +16,7 @@ FRONTEND = ("frontend",)
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
     "Dockerfile": "ddc7b08316cb6963fc2685157fc1e6c9d3b504b6eed842804963ba290c1d6acc",
-    ".dockerignore": "0170a5959975260087743ed67ca6d6094a0b37aee18b3735bafbbaec731bdd1a",
+    ".dockerignore": "77c6f62012c0e4d25e7a032f6d0a6400622d6bd13898a9a06eeb47b5c4bf824f",
 }
 
 

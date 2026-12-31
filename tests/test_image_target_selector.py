@@ -80,6 +80,20 @@ class ImageTargetSelector(unittest.TestCase):
             self.assertEqual(choose(repo, dict(env, BASE=head, GITHUB_SHA=dataset_head)),
                              (("backend", "voice", "portable-voice", "native-server"), "reviewed_pr_inputs"))
             head = dataset_head
+            # The selected Yandex adapter is a reviewed build input; ignoring
+            # its generated target directory does not exclude its source.
+            write("rust/userio-yandex-adapter/src/lib.rs", b"fixture")
+            yandex_head = commit()
+            self.assertEqual(choose(repo, dict(env, BASE=head, GITHUB_SHA=yandex_head)),
+                             (("backend", "voice", "native-server"), "reviewed_pr_inputs"))
+            # A different ignore rule can exclude source; preserve fail-open
+            # behavior for any further unreviewed .dockerignore change.
+            write(".dockerignore", (ROOT / ".dockerignore").read_bytes() + b"\nrust/userio-yandex-adapter/src\n")
+            ignored = commit()
+            self.assertEqual(choose(repo, dict(env, BASE=yandex_head, GITHUB_SHA=ignored)),
+                             (ALL, "unreviewed_build_context"))
+            write(".dockerignore", (ROOT / ".dockerignore").read_bytes())
+            head = commit()
             # Rename across domains must include both deleted and new paths.
             git("mv", "rust/userio-core/src/lib.rs", "frontend.conf")  # unknown destination
             renamed = commit()
