@@ -89,21 +89,37 @@ def _envelope(scope: str, results: list[dict[str, Any]], options: Mapping[str, A
             "limit": options["limit"], "next_offset": options["offset"] + len(results)}
 
 
+def with_chat_results(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep the channels.list chat shape when the list is a search."""
+    if result.get("scope") == "conversation":
+        result["chats"] = [
+            {**row, "channel": row["source"],
+             "title": row["display_name"] or row["identity_id"] or row["sender"],
+             "last_message_snippet": row["preview"], "unread": row["unread_count"]}
+            for row in result["results"]
+        ]
+    return result
+
+
 def search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: str | None,
                          source: str | None = None, ignored: Sequence[str] = (),
-                         query: str | None = None) -> dict[str, Any]:
+                         query: str | None = None,
+                         excluded_chats=(), chat_grants=None) -> dict[str, Any]:
     options = normalize_search_arguments(arguments)
     if options['scope'] == 'conversation':
         with store._lock:
             return _search_tool_response(store, arguments, user_id=user_id,
-                                         source=source, ignored=ignored, query=query)
+                                         source=source, ignored=ignored, query=query,
+                                         excluded_chats=excluded_chats, chat_grants=chat_grants)
     return _search_tool_response(store, arguments, user_id=user_id,
-                                 source=source, ignored=ignored, query=query)
+                                 source=source, ignored=ignored, query=query,
+                                 excluded_chats=excluded_chats, chat_grants=chat_grants)
 
 
 def _search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: str | None,
                           source: str | None = None, ignored: Sequence[str] = (),
-                          query: str | None = None) -> dict[str, Any]:
+                          query: str | None = None,
+                          excluded_chats=(), chat_grants=None) -> dict[str, Any]:
     """Run the shared core and return the agent-facing envelope.
 
     Three ways in, one shape out: free text, an exact conversation id, or an
@@ -118,26 +134,32 @@ def _search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: 
     allowed = set(options["conversation_ids"])
     blocked = set(ignored)
     semantic = _semantic_availability(store, user_id=user_id)
+    restricted = chat_grants is not None or bool(excluded_chats)
+    policy = {"excluded_chats": excluded_chats, "chat_grants": chat_grants}
+
+    def coverage_payload():
+        return {} if restricted else search_coverage_payload(
+            store, user_id=user_id, conversation_ids=options["conversation_ids"],
+        )
 
     if options["conversation_id"]:
         row = lookup_conversation(
             store, options["conversation_id"], user_id=user_id, source=source,
-            account_ref=options["account_ref"] or None)
+            account_ref=options["account_ref"] or None, **policy)
         keep = row is not None and row["id"] not in blocked and (not allowed or row["id"] in allowed)
-        coverage = search_coverage_payload(store, user_id=user_id,
-                                           conversation_ids=options["conversation_ids"])
+        coverage = coverage_payload()
         return _envelope("conversation", [row] if keep else [], options, semantic, coverage,
                          mode_used="exact_id")
 
     if options["message_id"]:
         row = lookup_message(store, options["message_id"], source=source, user_id=user_id,
-                             account_ref=options["account_ref"] or None)
+                             account_ref=options["account_ref"] or None,
+                             conversation_ids=options["conversation_ids"] if restricted else (), **policy)
         if row is not None:
             conversation_id = str(row.get("conversation_id") or "")
             if conversation_id in blocked or (allowed and conversation_id not in allowed):
                 row = None
-        coverage = search_coverage_payload(store, user_id=user_id,
-                                           conversation_ids=options["conversation_ids"])
+        coverage = coverage_payload()
         return _envelope("message", [row] if row else [], options, semantic, coverage,
                          mode_used="exact_id")
 
@@ -149,7 +171,7 @@ def _search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: 
             store, text, source=source, account_ref=options["account_ref"] or None,
             limit=options["limit"], user_id=user_id, match_type=options["match_type"],
             offset=options["offset"], conversation_ids=options["conversation_ids"],
-            mode=options["mode"],
+            mode=options["mode"], **policy,
         )
         results = [row for row in found["results"] if row["conversation_id"] not in blocked]
         return _envelope("message", results, options, found["semantic"], found["coverage"],
@@ -159,11 +181,11 @@ def _search_tool_response(store: Any, arguments: Mapping[str, Any], *, user_id: 
         store, text, source=source, account_ref=options["account_ref"] or None,
         limit=options["limit"], user_id=user_id, match_type=options["match_type"],
         offset=options["offset"],
+        conversation_ids=options["conversation_ids"] if restricted else (), **policy,
     )
     results = [row for row in rows
                if row["id"] not in blocked and (not allowed or str(row["id"]) in allowed)]
-    coverage = search_coverage_payload(store, user_id=user_id,
-                                       conversation_ids=options["conversation_ids"])
+    coverage = coverage_payload()
     return _envelope("conversation", results, options, semantic, coverage, mode_used="text")
 
 

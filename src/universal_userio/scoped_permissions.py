@@ -346,11 +346,21 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
     if name == 'userio.channels.read':
         ignored = scoped_ignored_chats(store, principal, arguments)
         adapter = channels.adapter(channel)
+        before_id = arguments.get('before_id')
+        history_limit = arguments.get('history_limit')
         if channel == 'telegram':
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'),
-                before_id=arguments.get('before_id'), history_limit=arguments.get('history_limit',50))
+                before_id=before_id, history_limit=arguments.get('history_limit', 50))
         else:
+            if principal.hidden_chats and (before_id is not None or history_limit is not None):
+                if channel != 'max' or before_id is not None:
+                    raise ValueError('history pagination requires channel=telegram')
+                if type(history_limit) is not int or not 1 <= history_limit <= 100:
+                    raise ValueError('history_limit must be between 1 and 100')
             result = adapter.read(chat_id=arguments.get('chat_id'), message_id=arguments.get('message_id'))
+        if (principal.hidden_chats and channel in {'telegram', 'max'}
+                and before_id is None and history_limit is not None and 'chat' in result):
+            result['chat']['messages'] = result['chat'].get('messages', [])[-history_limit:]
         record = result.get('chat') or result.get('message') or {}
         if str(record.get('conversation_id') or record.get('id') or '') in ignored:
             raise KeyError('chat_not_found')

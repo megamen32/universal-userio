@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from universal_userio.contracts import ConversationPolicy, InboxMessage
 from universal_userio.http_api import handler
 from universal_userio.personal_tokens import PersonalTokens
 from universal_userio.service import UserIOService
@@ -68,6 +69,21 @@ def test_personal_tokens_multiple_clients_revocation_and_user_isolation(tmp_path
         assert call("GET", "/v1/conversations/fixture-closed", second["token"])[0] == 404
         assert call("GET", "/v1/conversations", first["token"])[1] == {"conversations": []}
         assert call("GET", "/v1/search?q=fixture-closed", first["token"])[1]["results"] == []
+        visible = store.create_conversation("max", "visible-fixture", user_id=alice.user_id)
+        visible_path = "/v1/conversations/" + visible["id"]
+        assert call("GET", visible_path, first["token"])[:2] == call("GET", visible_path, second["token"])[:2]
+        listing = "/v1/conversations?source=max&exact_source=true"
+        assert call("GET", listing, first["token"])[:2] == call("GET", listing, second["token"])[:2]
+        assert call("GET", visible_path, first["token"])[1]["id"] == visible["id"]
+        assert call("GET", listing, first["token"])[1]["conversations"][0]["source"] == "max"
+        for cid, received_at in ((visible["id"], 1), ("fixture-other-hidden", 2)):
+            store.ingest(InboxMessage("max", f"fixture-message-{received_at}", cid, "needle", received_at),
+                         conversation_id=cid, policy=ConversationPolicy("max"), user_id=alice.user_id)
+        assert call("POST", setting, login, {"hidden_chats": ["fixture-closed", "fixture-other-hidden"]})[0] == 200
+        listed = call("GET", listing, first["token"])[1]["conversations"]
+        assert [(row["id"], row["account_last_at"]) for row in listed] == [(visible["id"], 1)]
+        found = call("GET", "/v1/search?q=needle&limit=1&source=max", first["token"])[1]["results"]
+        assert [row["id"] for row in found] == [visible["id"]]
         assert call("POST", setting, first["token"], {"hidden_chats": []})[0] == 403
         assert call("POST", setting, login, {"hidden_chats": []})[0] == 200
         assert call("GET", "/v1/conversations/fixture-closed", first["token"])[0] == 404

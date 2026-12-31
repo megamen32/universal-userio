@@ -6729,6 +6729,7 @@ class SQLiteUserIOStore:
         account_ref: str | None = None,
         conversation_ids: list[str] | None = None,
         hidden_chats: tuple[str, ...] = (),
+        chat_grants=None,
     ) -> list[dict[str, object]]:
         if conversation_ids is not None and not conversation_ids:
             return []
@@ -6748,6 +6749,26 @@ class SQLiteUserIOStore:
             values.extend(conversation_ids)
         source_sql += _exclude_chats('c.id', hidden_chats)
         values.extend(hidden_chats)
+        activity_join = ""
+        activity_scope = ""
+        activity_values = []
+        if hidden_chats or chat_grants is not None:
+            # Account activity is part of the list row, so it must not report
+            # timestamps from conversations outside this connection's view.
+            activity_join = "JOIN conversations mc ON mc.user_id=m.user_id AND mc.id=m.conversation_id"
+            activity_scope = (
+                " AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
+                " WHERE a.user_id=mc.user_id AND a.old_id=mc.id)"
+            ) + _exclude_chats('mc.id', hidden_chats)
+            activity_values.extend(hidden_chats)
+        if chat_grants is not None:
+            from .connection_visibility import chat_grants_sql
+            predicate, bindings = chat_grants_sql(chat_grants)
+            source_sql += " AND " + predicate
+            values.append(bindings)
+            predicate, bindings = chat_grants_sql(chat_grants, alias="mc")
+            activity_scope += " AND " + predicate
+            activity_values.append(bindings)
         # Sort strictly by the latest message timestamp so the UI's "fresh on top"
         # rule never drifts because of bookkeeping fields like updated_at.
         # `preview` is the latest body; if that happens to be an attachment
@@ -6787,8 +6808,8 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       (SELECT MAX(m.received_at) FROM messages m
-                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
+                       (SELECT MAX(m.received_at) FROM messages m {activity_join}
+                        WHERE m.user_id=c.user_id AND m.source=c.source{activity_scope}) AS account_last_at
                 FROM conversations c LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
@@ -6799,7 +6820,7 @@ class SQLiteUserIOStore:
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [self._user(user_id), *values, limit],
+                [*activity_values, self._user(user_id), *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 
