@@ -213,6 +213,37 @@ class HostedWorkflowTest(unittest.TestCase):
 
 
 class NativeCoreImageTest(unittest.TestCase):
+    def test_wheel_builder_copies_transitive_local_cargo_dependencies(self):
+        import re
+
+        repo = ROOT.parents[2]
+        docker = (ROOT / 'Dockerfile').read_text()
+        stage = docker.split('AS qa-core-wheel', 1)[1].split('\nFROM ', 1)[0]
+        copied = {}
+        for line in stage.splitlines():
+            if line.startswith('COPY '):
+                *sources, destination = line.split()[1:]
+                for source in sources:
+                    copied[source] = (destination.rstrip('/') + '/' + Path(source).name
+                                      if destination.endswith('/') else destination)
+        pending = [repo / 'rust/userio-core-python']
+        visited = set()
+        while pending:
+            crate = pending.pop().resolve()
+            if crate in visited:
+                continue
+            visited.add(crate)
+            manifest = crate / 'Cargo.toml'
+            for item in ('Cargo.toml', 'Cargo.lock', 'src'):
+                source = str((crate / item).relative_to(repo))
+                self.assertEqual(copied.get(source), '/build/' + source,
+                                 f'QA wheel build is missing {source}')
+            # Local inline Cargo dependencies; registry dependencies are resolved by Cargo.
+            for path in re.findall(r'path\s*=\s*"([^"]+)"', manifest.read_text()):
+                self.assertTrue((crate / path / 'Cargo.toml').is_file(),
+                                f'missing local dependency: {crate.name}/{path}')
+                pending.append(crate / path)
+
     def test_exact_native_wheel_is_packaged_and_checked_before_media(self):
         repo = ROOT.parents[2]
         docker = (ROOT / 'Dockerfile').read_text()
