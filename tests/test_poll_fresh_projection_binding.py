@@ -37,7 +37,7 @@ def load_entry(clock):
     return env["refresh_history"]
 
 
-def run_page(*, selected=True, alter=None, reply=None):
+def run_page(*, selected=True, alter=None, reply=None, shape_reply=None):
     events = []
     calls = []
     imported = []
@@ -54,6 +54,16 @@ def run_page(*, selected=True, alter=None, reply=None):
         calls.append((op,payload))
         if op == "history.validate_refresh_identities":
             result = {"valid": True}
+        elif op == "history.validate_refresh_item_shape":
+            result = {"valid": all(payload["source"].get(k) == v for k,v in payload["scope"].items())
+                      and isinstance(payload["author_id_chars"], int) and 0 < payload["author_id_chars"] <= 512
+                      and isinstance(payload["text_chars"], int) and payload["text_chars"] <= 1000000
+                      and isinstance(payload["media_count"], int) and payload["media_count"] <= 100
+                      and payload["source"]["direction"] in {"incoming","outgoing","system"}
+                      and payload["reply_to_is_string"] is True and payload["thread_id_is_string"] is True
+                      and isinstance(payload["at"], (int,float)) and payload["at"] > 0}
+            if shape_reply is not None:
+                result = shape_reply
         else:
             assert op == "history.project_poll_observation"
             events.append("project_poll")
@@ -129,5 +139,45 @@ def test_foreign_account_never_reaches_poll_projection():
 def test_missing_poll_is_not_a_zero_observation():
     result, failure, _, calls, imported, _ = run_page(alter=lambda row: row.pop("poll"))
     assert failure is None and "poll" not in result["messages"][0]
-    assert [op for op, _ in calls] == ["history.validate_refresh_identities"]
+    assert [op for op, _ in calls] == [
+        "history.validate_refresh_identities", "history.validate_refresh_item_shape"]
     assert len(imported) == 1
+
+
+def test_selected_ordinary_telegram_shape_bridge_keeps_content_out_of_metadata_boundary():
+    result, failure, _, calls, imported, row = run_page()
+    assert failure is None and result["messages"][0]["poll"] == POLL and len(imported) == 1
+    assert [op for op, _ in calls] == [
+        "history.validate_refresh_identities", "history.validate_refresh_item_shape",
+        "history.project_poll_observation"]
+    shape = calls[1][1]
+    assert shape == {
+        "scope": {k: SOURCE[k] for k in ("account_ref","conversation_id","peer_id","channel")},
+        "source": {**SOURCE,"direction":"incoming"},
+        "author_id_chars": len(row["author"]["id"]), "text_chars": len(row["text"]),
+        "media_count": len(row["media"]), "reply_to_is_string": True,
+        "thread_id_is_string": True, "at": row["at"],
+    }
+    assert row["text"] not in json.dumps(shape) and row["author"]["id"] not in json.dumps(shape)
+    for reply in ({"valid":False}, {"valid":True,"unexpected":True}, {"valid":1}):
+        result, failure, _, calls, imported, _ = run_page(shape_reply=reply)
+        assert result is None and failure == "invalid_provider_history" and not imported
+        assert calls[-1][0] == "history.validate_refresh_item_shape"
+
+def test_selected_shape_refusal_and_missing_poll_remain_distinct():
+    for alter in (lambda row: row.update(text=None),
+                  lambda row: row["source"].update(direction="other"),
+                  lambda row: row["source"].update(thread_id=None)):
+        result, failure, _, calls, imported, _ = run_page(alter=alter)
+        assert result is None and failure == "invalid_provider_history" and not imported
+        assert calls[-1][0] == "history.validate_refresh_item_shape"
+        legacy, legacy_failure, _, legacy_calls, legacy_imported, _ = run_page(selected=False,alter=alter)
+        assert legacy is None and legacy_failure == failure and not legacy_calls and not legacy_imported
+    foreign, foreign_failure, _, foreign_calls, foreign_imported, _ = run_page(
+        alter=lambda row: row["source"].update(account_ref="foreign-account"),
+        shape_reply={"valid": True})
+    assert foreign is None and foreign_failure == "invalid_provider_history" and not foreign_imported
+    assert [op for op,_ in foreign_calls] == ["history.validate_refresh_identities"]
+    result, failure, _, calls, imported, _ = run_page(alter=lambda row: row.pop("poll"))
+    assert failure is None and "poll" not in result["messages"][0] and len(imported) == 1
+    assert [op for op,_ in calls] == ["history.validate_refresh_identities", "history.validate_refresh_item_shape"]

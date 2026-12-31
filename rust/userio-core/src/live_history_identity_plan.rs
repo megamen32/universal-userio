@@ -30,15 +30,9 @@ fn exact_keys(value: &Value, required: &[&str], extra: &[&str]) -> bool {
     })
 }
 
-fn bounded_nonempty(value: &Value, max: usize) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|s| !s.is_empty() && s.chars().count() <= max)
-}
-
-fn optional_string(object: &Value, key: &str) -> bool {
-    object.get(key).is_none_or(Value::is_string)
-}
+#[path = "live_history_row_shape.rs"]
+pub(crate) mod row_shape;
+use row_shape::RowShape;
 
 struct ValidatedIdentity<'a> {
     message_id: &'a str,
@@ -53,40 +47,8 @@ fn validate_item<'a>(
     evidence: &Value,
 ) -> Result<ValidatedIdentity<'a>, &'static str> {
     let invalid = "invalid_provider_history";
-    let source = &item["source"];
-    let author = &item["author"];
-    if !item.is_object() || !source.is_object() || !author.is_object() {
-        return Err(invalid);
-    }
-    // The provider item cannot choose a scope, including peer or account.
-    if !SCOPE_KEYS[1..]
-        .iter()
-        .all(|key| source[*key] == scope[*key])
-    {
-        return Err(invalid);
-    }
-    let message_id = bounded_nonempty(&source["message_id"], 512).ok_or(invalid)?;
-    let provider_message_id =
-        bounded_nonempty(&source["provider_message_id"], 256).ok_or(invalid)?;
-    if bounded_nonempty(&author["id"], 512).is_none()
-        || !item["text"]
-            .as_str()
-            .is_some_and(|s| s.chars().count() <= 1_000_000)
-        || !item["media"]
-            .as_array()
-            .is_some_and(|media| media.len() <= 100)
-        || !matches!(
-            source["direction"].as_str(),
-            Some("incoming" | "outgoing" | "system")
-        )
-        || !optional_string(source, "reply_to_provider_message_id")
-        || !optional_string(source, "thread_id")
-        || !item["at"]
-            .as_f64()
-            .is_some_and(|at| at.is_finite() && at > 0.0)
-    {
-        return Err(invalid);
-    }
+    let shape = RowShape::from_item(item).ok_or(invalid)?;
+    let (message_id, provider_message_id) = shape.validate(scope).ok_or(invalid)?;
 
     // Only the trusted caller may construct this evidence from the exact
     // scoped lookup/project; a missing field is unknown, not "no stored row".

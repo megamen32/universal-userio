@@ -15,7 +15,8 @@ pub use restricted_route_policy::{
     observe_stored_http_refusal, observe_stored_mcp_refusal, HttpRestrictionRefusal,
     RestrictionRefusalObservation, StoredHttpStage, StoredRestrictionScope,
 };
-// Internal live-page identity planning; no dispatcher or store effect.
+// Full live-page identity plan remains internal; pure row shape has a selected
+// command boundary, with no store effect or authority.
 #[allow(dead_code)]
 mod live_history_identity_plan;
 // Internal pure display projection; no dispatcher activation.

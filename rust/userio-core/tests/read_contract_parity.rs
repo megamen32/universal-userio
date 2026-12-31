@@ -183,3 +183,22 @@ fn stored_chat_fields_reject_malformed_or_identity_bearing_input() {
             "error":{"code":"invalid_request"}}));
     }
 }
+
+
+#[test]
+fn exact_live_history_item_shape_dispatch_keeps_only_validity() {
+    let shape=json!({"scope":{"account_ref":"telegram:fixture","conversation_id":"room","peer_id":"peer","channel":"telegram"},
+        "source":{"account_ref":"telegram:fixture","conversation_id":"room","peer_id":"peer","channel":"telegram",
+            "message_id":"fixture:77","provider_message_id":"77","direction":"incoming"},
+        "author_id_chars":1,"text_chars":0,"media_count":0,"reply_to_is_string":true,
+        "thread_id_is_string":true,"at":1700000077});
+    let mut request=json!({"version":1,"request_id":"poll-shape-fixture","operation":"history.validate_refresh_item_shape",
+        "input":shape});
+    assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"poll-shape-fixture","ok":true,
+        "result":{"valid":true}}));
+    request["input"]["source"]["account_ref"]=json!("foreign");
+    assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"poll-shape-fixture","ok":true,
+        "result":{"valid":false}}));
+    request["input"]["raw_body"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
+}

@@ -65,6 +65,38 @@ def _identity_pair(item):
     return [source.get('message_id'), source.get('provider_message_id')] if isinstance(source, dict) else None
 
 
+def _selected_refresh_item_shape(evaluator, account_ref, conv, item):
+    """Selected core validates the existing ordinary row's metadata shape only.
+
+    The registry caller already owns account/conversation admission. Raw body,
+    media, author value and poll stay out of this structural ABI. The existing
+    canonical provider-ID/current stored conversation checks remain mandatory.
+    """
+    source, author = item['source'], item['author']
+    scope = {'account_ref': account_ref, 'conversation_id': conv['id'],
+             'peer_id': conv['peer_id'], 'channel': conv['source']}
+    # Wrong-type claims become null, never copied as arbitrary provider JSON.
+    coordinates = {key: source.get(key) if isinstance(source.get(key), str) else None
+                   for key in (*scope, 'message_id', 'provider_message_id')}
+    direction = source.get('direction')
+    coordinates['direction'] = direction if isinstance(direction, str) and direction in {
+        'incoming', 'outgoing', 'system'} else None
+    at = item.get('at')
+    try:
+        valid_at = type(at) in (int, float) and math.isfinite(at)
+    except OverflowError:
+        valid_at = False
+    return valid_read(evaluator, 'history.validate_refresh_item_shape', {
+        'scope': scope, 'source': coordinates,
+        'author_id_chars': len(author['id']) if isinstance(author.get('id'), str) else None,
+        'text_chars': len(item['text']) if isinstance(item.get('text'), str) else None,
+        'media_count': len(item['media']) if isinstance(item.get('media'), list) else None,
+        'reply_to_is_string': isinstance(source.get('reply_to_provider_message_id', ''), str),
+        'thread_id_is_string': isinstance(source.get('thread_id', ''), str),
+        'at': at if valid_at else None,
+    })
+
+
 def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connector=None):
     evaluator = store_read_evaluator(api.store)
     try:
@@ -116,11 +148,20 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             raise ValueError('invalid_provider_history')
         source, author = item['source'], item['author']
         mid, provider_id = source.get('message_id'), source.get('provider_message_id')
+        # Keep the existing independent scope/identity fence before the
+        # selected core or any same-owner message lookup. A malformed native
+        # evaluator cannot turn a foreign page claim into account authority.
         if ((source.get('account_ref'), source.get('conversation_id'), source.get('peer_id'), source.get('channel'))
                 != (account_ref, conv['id'], conv['peer_id'], conv['source'])
                 or not isinstance(mid, str) or not mid or len(mid) > 512
-                or not isinstance(provider_id, str) or not provider_id or len(provider_id) > 256
-                or not isinstance(author.get('id'), str) or not author['id'] or len(author['id']) > 512
+                or not isinstance(provider_id, str) or not provider_id or len(provider_id) > 256):
+            raise ValueError('invalid_provider_history')
+        if evaluator is not None and conv['source'] == 'telegram' and not relay and not mirror:
+            if not _selected_refresh_item_shape(evaluator, account_ref, conv, item):
+                raise ValueError('invalid_provider_history')
+        # REMOVE_AFTER 2027-03-31: retain unselected and other-channel row
+        # validation until their native parity and caller binding are proven.
+        elif (not isinstance(author.get('id'), str) or not author['id'] or len(author['id']) > 512
                 or not isinstance(item.get('text'), str) or len(item['text']) > 1000000
                 or not isinstance(item.get('media'), list) or len(item['media']) > 100
                 or not isinstance(source.get('direction'), str) or source['direction'] not in {'incoming','outgoing','system'}
