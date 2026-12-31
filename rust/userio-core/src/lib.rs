@@ -105,6 +105,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_transcription_segments;
+pub use voice_transcription_segments::{recognized_voice_segments,VoiceProviderSegment,VoiceTranscriptSegment};
 mod voice_transcription_chunk;
 pub use voice_transcription_chunk::{VoiceTranscriptionCursor, voice_digital_silence};
 mod voice_transcription_claim;

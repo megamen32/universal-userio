@@ -6,7 +6,6 @@ It survives gateway restarts; no model/tool turn or phone action is replayed.
 from functools import lru_cache
 import io
 import json
-import math
 import os
 from pathlib import Path
 import struct
@@ -21,6 +20,7 @@ from universal_userio.limits import Limits, limits_from_sources
 from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
 from universal_userio.voice.agentcall_transcription_chunk import CHUNK_SECONDS, create_transcription_cursor, digital_silence
+from universal_userio.voice.agentcall_transcription_segments import recognized_segments
 
 
 def write_bytes(path, payload):
@@ -176,30 +176,6 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     result=json.loads(raw)
     text=result.get('text')
     if not isinstance(text,str):raise ValueError('STT response missing text')
-    return result
-
-
-def recognized_segments(value, offset, duration):
-    if isinstance(value,str):value={'text':value}
-    if not isinstance(value,dict) or not isinstance(value.get('text'),str):
-        raise ValueError('STT text contract')
-    if 'segments' not in value:
-        # Preserve text-only responses, but never call their whole chunk a
-        # speech interval or infer overlap from it.
-        return [{'start':offset,'end':offset+duration,'text':value['text'].strip(),
-                 'timingSource':'chunk'}] if value['text'].strip() else []
-    items=value['segments']
-    if not isinstance(items,list) or len(items)>1000:raise ValueError('STT segment capacity')
-    result=[]
-    for item in items:
-        if not isinstance(item,dict) or not isinstance(item.get('text'),str):raise ValueError('STT segment text')
-        begin,end=item.get('start'),item.get('end')
-        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (begin,end)):
-            raise ValueError('STT segment timestamp')
-        if not 0<=begin<min(end,duration) or end>duration+0.02:raise ValueError('STT segment outside audio')
-        if item['text'].strip():result.append({'start':offset+begin,'end':offset+min(end,duration),
-            'text':item['text'].strip(),'timingSource':'provider_segment'})
-    if value['text'].strip() and not result:raise ValueError('STT text without timed segments')
     return result
 
 
