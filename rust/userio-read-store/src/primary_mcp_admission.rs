@@ -41,6 +41,7 @@ enum PrimaryReadTool {
     WorkspaceExclusionsList,
     WorkspaceClaimLog,
     WorkspacePolicyGet,
+    WorkspacePolicyEvaluate,
 }
 
 impl PrimaryReadTool {
@@ -51,6 +52,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
+            Some("userio.workspace.policy.evaluate") => Ok(Self::WorkspacePolicyEvaluate),
             _ => Err(forbidden()),
         }
     }
@@ -62,6 +64,7 @@ impl PrimaryReadTool {
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
+            Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate",
         }
     }
 
@@ -72,6 +75,7 @@ impl PrimaryReadTool {
         match self {
             Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet => "",
             Self::WorkspaceClaimLog => "event_seq",
+            Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -250,6 +254,25 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspacePolicyEvaluate => {
+                    // Validate all policy/alias/join tables and retain the
+                    // same snapshot for alias resolution and actual policy.
+                    if !store
+                        .inspect_core_read_schema()
+                        .map_err(|_| unavailable())?
+                        .issues()
+                        .is_empty()
+                    {
+                        return Err(unavailable());
+                    }
+                    ReadStore::owner_workspace_policy_evaluate_mcp_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        arguments,
+                        &snapshot,
+                    )
+                    .map_err(|_| unavailable())?
                 }
                 PrimaryReadTool::WorkspacePolicyGet => {
                     // Both defaults and revision come from the same
@@ -489,6 +512,11 @@ impl NativeReadRuntimeHandle {
             ) if args.is_empty() => (),
             (PrimaryReadTool::WorkspaceClaimLog, Some(args))
                 if args.len() == 1 && args.contains_key("event_seq") =>
+            {
+                ()
+            }
+            (PrimaryReadTool::WorkspacePolicyEvaluate, Some(args))
+                if args.len() == 1 && args.contains_key("conversation_id") =>
             {
                 ()
             }

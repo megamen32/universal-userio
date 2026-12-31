@@ -5,8 +5,8 @@
 use crate::{
     conversations::ConversationListRow,
     workspace_chat_policy::{
-        project_workspace_policy_for_scope, ConversationKind, ExplicitRule, LegacyExclusion, PolicyAction,
-        ReadCapabilityFact, VerifiedWorkspacePolicyFacts, WorkspacePolicyScope,
+        project_workspace_policy_for_scope, ConversationKind, ExplicitRule, LegacyExclusion,
+        PolicyAction, ReadCapabilityFact, VerifiedWorkspacePolicyFacts, WorkspacePolicyScope,
         WorkspaceProjectionError,
     },
     AdmittedOwner, ReadStore,
@@ -174,27 +174,48 @@ impl ReadStore {
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
         let snapshot = self.connection.unchecked_transaction()?;
+        let result = Self::workspace_policy_for_conversation_id_in_snapshot(
+            owner, decoded_id, read, &snapshot,
+        )?;
+        snapshot.commit()?;
+        Ok(result)
+    }
+
+    /// The caller retains the actual same-store read admission and snapshot.
+    pub(crate) fn workspace_policy_for_conversation_id_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        decoded_id: &str,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
         let resolved: Option<String> = snapshot.query_row(
             "SELECT canonical_id FROM phone_conversation_aliases WHERE user_id=?1 AND old_id=?2",
             params![owner.user_id(), decoded_id],
             |r| r.get(0),
         ).optional()?;
-        let canonical = resolved.as_deref().unwrap_or(decoded_id)
+        let canonical = resolved
+            .as_deref()
+            .unwrap_or(decoded_id)
             .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
         if canonical.is_empty() || canonical.chars().count() > 128 {
             return Err(WorkspacePolicyReadError::InvalidConversationId);
         }
-        let result = read_snapshot(&snapshot, owner, canonical, None, read)?;
-        snapshot.commit()?;
-        Ok(result)
+        read_snapshot(snapshot, owner, canonical, None, read)
     }
 }
 
-pub(crate) fn require_verified_read(read: ReadCapabilityFact) -> Result<(), WorkspacePolicyReadError> {
+pub(crate) fn require_verified_read(
+    read: ReadCapabilityFact,
+) -> Result<(), WorkspacePolicyReadError> {
     match read {
         ReadCapabilityFact::Enabled => Ok(()),
-        ReadCapabilityFact::Disabled => Err(WorkspaceProjectionError::ReadCapabilityDisabled.into()),
-        ReadCapabilityFact::Unverified => Err(WorkspaceProjectionError::ReadCapabilityUnverified.into()),
+        ReadCapabilityFact::Disabled => {
+            Err(WorkspaceProjectionError::ReadCapabilityDisabled.into())
+        }
+        ReadCapabilityFact::Unverified => {
+            Err(WorkspaceProjectionError::ReadCapabilityUnverified.into())
+        }
     }
 }
 
@@ -314,7 +335,11 @@ fn read_snapshot_with_revision(
         account_pref_is_one,
         revision,
     };
-    Ok(project_workspace_policy_for_scope(owner, expected_scope.unwrap_or(scope), facts)?)
+    Ok(project_workspace_policy_for_scope(
+        owner,
+        expected_scope.unwrap_or(scope),
+        facts,
+    )?)
 }
 
 #[path = "workspace_policy_chat_list.rs"]

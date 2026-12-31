@@ -62,3 +62,13 @@ def test_native_consumer_reuses_actual_verified_query_no_new_sql_or_owner():
     assert "AdmittedOwner::from_admission" not in source
     assert "SELECT " not in source and "INSERT " not in source and "UPDATE " not in source
     assert 'json!({"ok":true,"chat":chat})' in "".join(source.split())
+
+def test_primary_raw_dispatch_reaches_exact_policy_evaluation_and_terminal_gate():
+    surface=(ROOT/"src/universal_userio/mcp_surface.py").read_text()
+    assert '"userio.workspace.policy.evaluate": "read"' in surface
+    source=(P/"primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.policy.evaluate")' in source
+    assert 'Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate"' in source
+    assert "owner_workspace_policy_evaluate_mcp_in_snapshot(" in source
+    post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::WorkspacePolicyEvaluate" in post and 'contains_key("conversation_id")' in post

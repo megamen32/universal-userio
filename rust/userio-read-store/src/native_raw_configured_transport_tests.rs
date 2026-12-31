@@ -1356,3 +1356,111 @@ fn raw_secretary_job_detail_requires_actual_configured_service_owner_and_read() 
     assert_eq!(other.serve_received(req).unwrap().status, 403);
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn actual_primary_workspace_policy_evaluate_owner_alias_and_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+        ('fictional-other-owner','same','own','route','telegram','Own chat',1,'telegram:10','p1','direct'),
+        ('fictional-configured-owner','same','foreign','route','telegram','Foreign same id',99,'telegram:10','p2','direct'),
+        ('fictional-configured-owner','foreign-only','foreign-only','route','telegram','Foreign only',99,'telegram:10','p3','direct');
+        INSERT INTO phone_conversation_aliases(user_id,old_id,canonical_id) VALUES
+        ('fictional-other-owner','old','same'),('fictional-configured-owner','old','foreign-only'),
+        ('fictional-other-owner','chain','old');
+        INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason,created_at,updated_at) VALUES
+        ('fictional-configured-owner','same','ignore','Foreign rule',1,99);
+        INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','workspace_policy_revision','7',1),('fictional-configured-owner','workspace_policy_revision','99',99);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.workspace.policy.evaluate","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"conversation_id":" old\u{1c} ","user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    let body = &reply.body["result"]["structuredContent"];
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["chat"]["conversation_id"], "same");
+    assert_eq!(body["chat"]["chat_name"], "Own chat");
+    assert_eq!(body["chat"]["allowed"], true);
+    assert_eq!(body["chat"]["policy_revision"], 7);
+    assert_eq!(
+        body["warnings"],
+        json!(["field user_id is unknown and was ignored; known: conversation_id"])
+    );
+    assert!(!body.to_string().contains("Foreign"));
+    for (id, error) in [
+        (json!("foreign-only"), "conversation not found"),
+        (json!("chain"), "conversation not found"),
+        (
+            json!(" "),
+            "field conversation_id: expected a required value",
+        ),
+        (
+            json!(null),
+            "field conversation_id: expected a required value",
+        ),
+        (
+            json!("x".repeat(129)),
+            "conversation_id must be at most 128 characters",
+        ),
+    ] {
+        let reply = primary_request(&transport, good, &call(json!({"conversation_id":id})), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":error})
+        );
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({"conversation_id":"same"})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(
+            &transport,
+            &headers,
+            &call(json!({"conversation_id":"same"})),
+            false,
+        );
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE phone_conversation_aliases RENAME TO old_aliases;
+        CREATE TABLE phone_conversation_aliases(user_id TEXT COLLATE NOCASE NOT NULL,old_id TEXT NOT NULL,canonical_id TEXT NOT NULL,PRIMARY KEY(user_id,old_id));").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"conversation_id":"same"})),
+        true,
+    );
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}
