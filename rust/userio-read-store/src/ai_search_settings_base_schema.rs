@@ -174,6 +174,38 @@ pub(crate) fn stage_ai_search_settings_base(
     Ok(())
 }
 
+const ADD_LIMITS_JSON: &str =
+    "ALTER TABLE main.user_search_settings ADD COLUMN limits_json TEXT NOT NULL DEFAULT ''";
+
+fn limits_present(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('user_search_settings','main')
+            WHERE name='limits_json' COLLATE BINARY)",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Separate fixed later legacy ALTER, not part of earlier base CREATEs.
+/// Existing compatible definitions are unchanged; no row values are read.
+pub(crate) fn stage_search_limits_additive(
+    tx: &mut Transaction<'_>,
+) -> Result<bool, SettingsBaseSchemaError> {
+    require_isolated(tx)?;
+    let phase = tx.savepoint()?;
+    validate(&phase, SEARCH)?;
+    let added = !limits_present(&phase)?;
+    if added {
+        phase.execute_batch(ADD_LIMITS_JSON)?;
+    }
+    validate(&phase, SEARCH)?;
+    if !limits_present(&phase)? {
+        return Err(SettingsBaseSchemaError::Incompatible(SEARCH));
+    }
+    phase.commit()?;
+    Ok(added)
+}
+
 #[cfg(test)]
 #[path = "ai_search_settings_base_schema_tests.rs"]
 mod tests;

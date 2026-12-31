@@ -68,3 +68,22 @@ def test_nested_savepoint_rollback_no_outer_commit():
     db.execute("RELEASE phase")
     assert db.in_transaction
     assert not db.execute("PRAGMA table_info(user_ai_settings)").fetchall()
+
+
+def test_separate_exact_legacy_limits_additive_metadata_and_rollback():
+    sql=fixed_sql("ADD_LIMITS_JSON")
+    assert normalized(sql) in normalized(LEGACY)
+    db=sqlite3.connect(":memory:")
+    db.execute(fixed_sql("CREATE_SEARCH").replace("    limits_json TEXT NOT NULL DEFAULT '',\n",""))
+    v=db.execute("PRAGMA schema_version").fetchone()[0]
+    db.execute("BEGIN")
+    db.execute("SAVEPOINT phase")
+    db.execute(sql)
+    fields=db.execute("PRAGMA table_xinfo(user_search_settings)").fetchall()
+    assert fields[-1][1:]==("limits_json","TEXT",1,"''",0,0)
+    assert db.execute("PRAGMA schema_version").fetchone()[0]==v+1
+    db.execute("ROLLBACK TO phase")
+    db.execute("RELEASE phase")
+    assert db.in_transaction
+    assert not any(r[1]=="limits_json" for r in db.execute("PRAGMA table_xinfo(user_search_settings)"))
+    assert db.execute("PRAGMA schema_version").fetchone()[0]==v
