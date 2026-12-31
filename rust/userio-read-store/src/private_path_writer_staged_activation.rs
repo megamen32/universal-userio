@@ -266,6 +266,34 @@ impl ActivatedPrimaryStage {
         self.writer.recheck(Some(&self.read), false)?;
         Ok((self.writer.marker, self.writer.stage.backup.evidence().3))
     }
+    #[cfg(feature = "raw-http-transport")]
+    pub(crate) fn verify_poll_read_owner(&self, store: &ReadStore)
+        -> Result<(&str, &str), StagedRehearsalError> {
+        if !std::ptr::eq(store, &self.read.store) {
+            return Err(StagedRehearsalError::ActivationIndeterminate);
+        }
+        self.writer.recheck(Some(&self.read), false)?;
+        Ok((&self.writer.owner.id, &self.writer.owner.username))
+    }
+
+    #[cfg(feature = "raw-http-transport")]
+    pub(crate) fn with_connected_owner<R>(
+        &mut self,
+        call: impl FnOnce(
+            &ReadStore, &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+            &mut Connection,
+        ) -> R,
+    ) -> Result<R, StagedRehearsalError> {
+        let store = &self.read.store;
+        let owner = store.observe_retained_stage_owner(self)
+            .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
+        let result = call(store, &owner, &mut self.writer.stage.connection);
+        self.writer.recheck(Some(&self.read), false)?;
+        owner.current_identity(store)
+            .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
+        Ok(result)
+    }
+
     // Only the actual stage producer creates this handle. Every dispatch
     // receives the exact read connection and still-retained writer together.
     pub(crate) fn with_primary<R>(

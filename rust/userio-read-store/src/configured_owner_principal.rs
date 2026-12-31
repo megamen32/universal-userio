@@ -48,13 +48,13 @@ impl ConfiguredOwnerFacts {
 /// an admitted owner, service capability or route permission.
 pub(crate) struct VerifiedConfiguredOwner<'s> {
     store: &'s ReadStore,
-    _matched: ConfiguredServiceMatch,
+    matched: Option<ConfiguredServiceMatch>,
     facts: ConfiguredOwnerFacts,
 }
 
 impl VerifiedConfiguredOwner<'_> {
     pub(crate) fn matches_presented_authorization(&self, authorization: &str) -> bool {
-        self._matched.matches_presented_authorization(authorization)
+        self.matched.as_ref().is_some_and(|matched| matched.matches_presented_authorization(authorization))
     }
 
     /// A later internal consumer must use the same store and reobserve the
@@ -166,13 +166,32 @@ fn lookup_owner_rows(
 }
 
 impl ReadStore {
+    // Background selected-stage work has no HTTP request. Only the exact
+    // activated owner's retained read store can supply this observation;
+    // it deliberately cannot satisfy any HTTP authorization check.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64",
+        any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+    pub(crate) fn observe_retained_stage_owner(
+        &self,
+        stage: &crate::read_process_startup::trusted_composition::ActivatedPrimaryStage,
+    ) -> Result<VerifiedConfiguredOwner<'_>, ConfiguredOwnerError> {
+        let (id, username) = stage.verify_poll_read_owner(self)
+            .map_err(|_| ConfiguredOwnerError::StoreMismatch)?;
+        let facts = lookup_owner(&self.connection)?;
+        if facts.user_id() != id || facts.username() != username {
+            return Err(ConfiguredOwnerError::OwnerChanged);
+        }
+        Ok(VerifiedConfiguredOwner { store: self, matched: None, facts })
+    }
+
     pub(crate) fn observe_configured_owner(
         &self,
         matched: ConfiguredServiceMatch,
     ) -> Result<VerifiedConfiguredOwner<'_>, ConfiguredOwnerError> {
         Ok(VerifiedConfiguredOwner {
             store: self,
-            _matched: matched,
+            matched: Some(matched),
             facts: lookup_owner(&self.connection)?,
         })
     }
