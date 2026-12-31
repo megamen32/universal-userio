@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 
 pub mod bound_history;
 pub mod bound_catalog;
+mod ingress_metadata;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadError<E = Infallible> {
