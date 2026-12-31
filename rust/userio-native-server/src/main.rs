@@ -11,6 +11,10 @@ use tiny_http::{Header, Response, Server};
 use userio_native_server::route;
 use userio_native_server::{local_host, parse_startup_port, BootstrapRuntime, Reply};
 
+// Private parser observation for a future receiver, currently uncalled.
+#[allow(dead_code)]
+mod private_request_context;
+
 // A signal requests normal shutdown; the handler never performs I/O or
 // touches a listener/resource handle. Linux AtomicBool is lock-free.
 static STOP: AtomicBool = AtomicBool::new(false);
