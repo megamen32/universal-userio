@@ -166,6 +166,9 @@ pub mod whatsapp_queue_read;
 #[cfg(unix)]
 pub mod himalaya_read_process;
 pub mod email_imap_read;
+#[cfg(feature = "gmail-native-imap")]
+#[allow(dead_code)]
+pub(crate) mod gmail_imap_wire;
 pub mod email_rfc822_decode;
 #[allow(dead_code)]
 mod sms_read_sdk_bridge;

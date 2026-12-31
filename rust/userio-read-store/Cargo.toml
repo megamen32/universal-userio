@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+gmail-native-imap = ["dep:rustls"]
 max-native-provider-config = ["dep:userio-max-adapter"]
 audited-writer-sqlite = ["rusqlite/bundled"]
 telegram-native-registry-http = ["dep:url", "dep:ureq"]
@@ -18,6 +19,7 @@ sms-native-provider-config = ["dep:userio-provider-http"]
 raw-http-transport = ["dep:httparse"]
 
 [dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"], optional = true }
 userio-max-adapter = { path = "../userio-max-adapter", optional = true }
 url = { version = "=2.5.9", optional = true }
 ureq = { version = "=2.12.1", optional = true }
