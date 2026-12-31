@@ -13,11 +13,15 @@ pub(crate) fn ordinary_rest_conversation_id(raw: &str) -> Option<&str> {
             && !matches!(*id, "." | "..")
     })
 }
+fn phone_history_id(raw:&str)->Option<&str>{
+    let path=raw.split_once('?').map_or(raw,|(path,_)|path);
+    ordinary_rest_conversation_id(path.strip_suffix("/phone-history")?)
+}
 pub(crate) fn expiring_owner_get_target(raw: &str) -> bool {
     matches!(
         raw.split_once('?').map_or(raw, |(path, _)| path),
         "/v1/drafts/pending" | "/v1/drafts/status"
-    ) || ordinary_rest_conversation_id(raw).is_some()
+    ) || ordinary_rest_conversation_id(raw).is_some() || phone_history_id(raw).is_some()
 }
 fn status_arguments(raw: &str) -> Result<serde_json::Value, crate::NativeReadReply> {
     use serde_json::{json, Map, Value};
@@ -105,6 +109,7 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
             return Err(refusal(404, "not found"));
         }
         let id = ordinary_rest_conversation_id(raw);
+        let phone=phone_history_id(raw).map(crate::private_read_target::decode_path);
         let path = raw.split_once('?').map_or(raw, |(path, _)| path);
         let witness = policy
             .empty_inbound_registration_witness()
@@ -179,6 +184,27 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
             })
         };
         read(&store.connection)?;
+        // Legacy phone history reads the page before invoking conversation()
+        // (which expires drafts), so invalid cursors must not trigger expiry.
+        let phone_query=if phone.is_some(){
+            let parsed=crate::private_read_target::parse_read_target(raw).map_err(|_|refusal(400,"invalid phone history cursor"))?;
+            Some(crate::read_contract::parse_query(&parsed.query_pairs()).map_err(|error|refusal(error.status,error.error))?)
+        }else{None};
+        let phone_page=|id:&str,query:&crate::read_contract::PhoneHistoryQuery|{
+            let page=store.phone_history_page(&owner,id,&query.before_message_id,i64::from(query.limit));
+            let canonical=page.as_ref().map(|p|p.conversation_id.clone()).unwrap_or_default();
+            let response=crate::phone_history_response::project_phone_history_response(query,&canonical,page);
+            NativeReadReply{status:response.status,body:response.body}
+        };
+        let before_phone=if let (Some(id),Some(query))=(phone.as_deref(),phone_query.as_ref()){
+            let reply=phone_page(id,query);
+            if reply.status!=200{return Err(reply);}
+            // The archive adapter is not yet attached. Genuine no-op
+            // enrichment is safe only when the legacy predicate excludes
+            // every message; never infer missing recording from unavailable I/O.
+            if reply.body["messages"].as_array().ok_or_else(unavailable)?.iter().any(|message|crate::call_audio_projection::eligible_message("phone",message)){return Err(unavailable());}
+            Some(reply.body)
+        }else{None};
         let status_query = status_args
             .as_ref()
             .map(validate_status_arguments)
@@ -233,6 +259,13 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
                 status: 409,
                 body: staged,
             });
+        }
+        if let (Some(id),Some(query),Some(expected_page))=(phone.as_deref(),phone_query.as_ref(),before_phone){
+            let observed=phone_page(id,query);
+            if observed.status!=200||observed.body!=expected_page{return Err(unavailable());}
+            if read_expiring_owner_get_credential(store,policy,headers,path,clock()?)?!=expected{return Err(unavailable());}
+            read(&store.connection)?;
+            return Ok(observed);
         }
         let body=match id{
             Some(id)=>crate::ordinary_stored_history::enrichment::completion::direct_http_ordinary_projection(store,&owner,id).map_err(|_|unavailable())?,
