@@ -70,3 +70,15 @@ fn actual_passive_photo_document_ordinals_without_locator_or_enrichment() {
     frame["message"]["attachments"][0]["src"] = json!("https://example.invalid/fixture");
     assert!(project_passive_incoming(&frame, 1730000000.0).is_err());
 }
+
+#[test]
+fn actual_passive_direct_profile_uses_existing_canonical_whitelist() {
+    let frame = json!({"route_id":"telegram","account_id":"telegram:fixture","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:fixture|88:31","sender":"88","sender_name":"  Fixture name  ","peer_id":"88","body":"synthetic","direction":"incoming","peer_profile":{"username":"fixture_handle","first_name":"Fictional","unknown":"discarded"}}});
+    let observed = project_passive_incoming(&frame, 1730000000.0).unwrap();
+    let profile = observed.profile.unwrap();
+    assert_eq!(profile.username, "fixture_handle");
+    assert_eq!(profile.first_name, "Fictional");
+    assert_eq!(profile.last_name, "");
+    assert_eq!(profile.phone, "");
+    assert_eq!(observed.sender_name, "Fixture name");
+}

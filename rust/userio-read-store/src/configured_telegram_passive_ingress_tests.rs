@@ -381,3 +381,69 @@ fn actual_passive_attachment_metadata_replay_summary_and_rollback() {
         0
     );
 }
+
+#[test]
+fn actual_passive_profile_contact_rollback_replay_and_explicit_precedence() {
+    fn profile(name: &str, first: &str) -> PassiveTelegramIncoming {
+        project_passive_incoming(&json!({"route_id":"telegram","account_id":"telegram:fixture","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:fixture|88:31","sender":"88","sender_name":name,"peer_id":"88","body":"synthetic profile","direction":"incoming","peer_profile":{"first_name":first,"unknown":"ignored"}}}),1730000000.0).unwrap()
+    }
+    let mut db = fixture();
+    let input = profile("Remote name", "Fictional");
+    let mut tx = db.transaction().unwrap();
+    let staged = stage_passive(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        &input,
+        1730000000.0,
+        |_| Ok(()),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    staged.verify(&db).unwrap();
+    let changed = profile("Updated remote", "Updated fictional");
+    let mut tx = db.transaction().unwrap();
+    assert!(stage_passive(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        &changed,
+        1730000001.0,
+        |_| Err(Error::Scope)
+    )
+    .is_err());
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT first_name FROM search_profiles", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Fictional"
+    );
+    db.execute("UPDATE contact_names SET name='Pinned',is_explicit=1", [])
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let staged = stage_passive(
+        &mut tx,
+        "fixture-owner",
+        "telegram:fixture",
+        &changed,
+        1730000002.0,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(staged.response()["accepted"], false);
+    tx.commit().unwrap();
+    staged.verify(&db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT first_name FROM search_profiles", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Updated fictional"
+    );
+    assert_eq!(
+        db.query_row("SELECT name FROM contact_names", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Pinned"
+    );
+}

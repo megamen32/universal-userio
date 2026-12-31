@@ -331,6 +331,109 @@ fn stage_passive_attachments(
     }
     Ok(changed)
 }
+type SearchProfileRow = [Option<String>; 4];
+type ContactNameRow = (String, i64, f64);
+/// Profile locator is the already selected conversation, never a caller
+/// supplied key; contact name uses the exact durable message sender.
+struct PassiveProfileEvidence {
+    sender: String,
+    profile: Option<SearchProfileRow>,
+    contact: Option<ContactNameRow>,
+}
+fn observe_passive_profile(
+    db: &Connection,
+    user: &str,
+    cid: &str,
+    sender: &str,
+) -> Result<PassiveProfileEvidence, Error> {
+    let mut statement=db.prepare("SELECT username,first_name,last_name,phone FROM main.search_profiles WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY LIMIT 2")?;
+    let mut rows = statement.query(params![user, cid])?;
+    let profile = rows
+        .next()?
+        .map(|r| Ok::<_, rusqlite::Error>([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))
+        .transpose()?;
+    if rows.next()?.is_some() {
+        return Err(Error::Conflict);
+    }
+    let mut statement=db.prepare("SELECT name,is_explicit,updated_at FROM main.contact_names WHERE user_id=?1 COLLATE BINARY AND source='telegram' AND sender=?2 COLLATE BINARY LIMIT 2")?;
+    let mut rows = statement.query(params![user, sender])?;
+    let contact = rows
+        .next()?
+        .map(|r| Ok::<_, rusqlite::Error>((r.get(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?)))
+        .transpose()?;
+    if rows.next()?.is_some()
+        || contact
+            .as_ref()
+            .is_some_and(|(_, explicit, at)| !matches!(*explicit, 0 | 1) || !at.is_finite())
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(PassiveProfileEvidence {
+        sender: sender.into(),
+        profile,
+        contact,
+    })
+}
+fn profile_requested(input: &PassiveTelegramIncoming) -> bool {
+    input.profile.is_some() || !input.sender_name.is_empty()
+}
+fn stage_passive_profile(
+    db: &Connection,
+    user: &str,
+    cid: &str,
+    sender: &str,
+    input: &PassiveTelegramIncoming,
+    now: f64,
+) -> Result<Option<PassiveProfileEvidence>, Error> {
+    if !profile_requested(input) {
+        return Ok(None);
+    }
+    if input.outgoing_origin.is_some() {
+        return Err(Error::Scope);
+    }
+    let mut expected = observe_passive_profile(db, user, cid, sender)?;
+    if let Some(fields) = &input.profile {
+        let values = [
+            &fields.username,
+            &fields.first_name,
+            &fields.last_name,
+            &fields.phone,
+        ];
+        if values.iter().any(|value| !value.is_empty()) {
+            // Legacy tuple comparison is SQL three-valued: a NULL alone
+            // cannot license replacement, but any concrete differing field can.
+            let changed = expected.profile.as_ref().map_or(true, |old| {
+                old.iter()
+                    .zip(values)
+                    .any(|(before, after)| before.as_ref().is_some_and(|v| v != after))
+            });
+            let count=db.execute("INSERT INTO main.search_profiles(user_id,conversation_id,username,first_name,last_name,phone) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(user_id,conversation_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,phone=excluded.phone WHERE (username,first_name,last_name,phone)!=(excluded.username,excluded.first_name,excluded.last_name,excluded.phone)",
+                params![user,cid,fields.username,fields.first_name,fields.last_name,fields.phone])?;
+            if count != if changed { 1 } else { 0 } {
+                return Err(Error::Readback);
+            }
+            if changed {
+                expected.profile = Some(values.map(|value| Some((*value).clone())));
+            }
+        }
+    }
+    if !input.sender_name.is_empty()
+        && expected
+            .contact
+            .as_ref()
+            .map_or(true, |(name, explicit, _)| {
+                *explicit == 0 && name != &input.sender_name
+            })
+    {
+        if db.execute("INSERT INTO main.contact_names(user_id,source,sender,name,updated_at,is_explicit) VALUES(?1,'telegram',?2,?3,?4,0) ON CONFLICT(user_id,source,sender) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at WHERE contact_names.is_explicit=0",params![user,sender,input.sender_name,now])?!=1{return Err(Error::Conflict);}
+        expected.contact = Some((input.sender_name.clone(), 0, now));
+    }
+    let actual = observe_passive_profile(db, user, cid, sender)?;
+    if actual.profile != expected.profile || actual.contact != expected.contact {
+        return Err(Error::Readback);
+    }
+    Ok(Some(expected))
+}
 #[derive(PartialEq)]
 struct OutgoingProvenance {
     origin: String,
@@ -406,6 +509,7 @@ struct StagedPassive {
     accepted: bool,
     provenance: Option<OutgoingProvenance>,
     attachment_summary_invalidated: bool,
+    profile_evidence: Option<PassiveProfileEvidence>,
 }
 impl StagedPassive {
     fn verify(&self, db: &Connection) -> Result<(), Error> {
@@ -423,6 +527,12 @@ impl StagedPassive {
         }
         if self.attachment_summary_invalidated && db.query_row("SELECT EXISTS(SELECT 1 FROM main.conversation_summaries WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY)",params![self.user,self.room.id],|r|r.get::<_,bool>(0))? {
             return Err(Error::Readback);
+        }
+        if let Some(expected) = &self.profile_evidence {
+            let actual = observe_passive_profile(db, &self.user, &self.room.id, &expected.sender)?;
+            if actual.profile != expected.profile || actual.contact != expected.contact {
+                return Err(Error::Readback);
+            }
         }
         if let Some(expected) = &self.provenance {
             if outgoing_provenance(db, &self.user, &self.account, &self.canonical)?.as_ref()
@@ -517,6 +627,16 @@ fn stage_passive(
             input.original_at,
             input.edited_at,
         ) {
+            let profile_evidence = if profile_requested(input) {
+                Some(observe_passive_profile(
+                    &phase,
+                    user,
+                    &room.id,
+                    &prior.sender,
+                )?)
+            } else {
+                None
+            };
             let staged = StagedPassive {
                 user: user.into(),
                 account: account.into(),
@@ -529,6 +649,7 @@ fn stage_passive(
                 accepted: false,
                 provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
                 attachment_summary_invalidated: false,
+                profile_evidence,
             };
             guard(&phase)?;
             staged.verify(&phase)?;
@@ -608,6 +729,7 @@ fn stage_passive(
     {
         return Err(Error::Readback);
     }
+    let profile_evidence = stage_passive_profile(&phase, user, &room.id, &sender, input, now)?;
     let attachment_summary_invalidated =
         stage_passive_attachments(&phase, user, stored_id, &room.id, input, &mut other)?;
     let accepted = receipt.inserted == 1;
@@ -633,6 +755,7 @@ fn stage_passive(
         accepted,
         provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
         attachment_summary_invalidated,
+        profile_evidence,
     };
     guard(&phase)?;
     staged.verify(&phase)?;

@@ -36,6 +36,14 @@ pub struct PassiveTelegramAttachment {
     pub size: Option<i64>,
     pub provider_media_id: Option<String>,
 }
+/// Existing normalized Telegram contact search fields, not account identity
+/// or route authority. Only the retained selected writer may consume them.
+pub struct PassiveTelegramProfile {
+    pub username: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub phone: String,
+}
 pub struct PassiveTelegramIncoming {
     pub account: String,
     pub message_id: String,
@@ -53,6 +61,8 @@ pub struct PassiveTelegramIncoming {
     pub cursor: Option<String>,
     pub outgoing_origin: Option<PassiveOutgoingOrigin>,
     pub attachments: Vec<PassiveTelegramAttachment>,
+    pub profile: Option<PassiveTelegramProfile>,
+    pub sender_name: String,
 }
 fn scalar(v: &Value) -> Result<String, ()> {
     match v {
@@ -167,8 +177,8 @@ fn finish(
         || m.reconciliation != outgoing_origin.is_some()
         || m.sender_is_bot
         || (outgoing_origin.is_some() && !message.attachments.is_empty())
-        || message.peer_profile.is_some()
-        || !m.sender_name.is_empty()
+        || (outgoing_origin.is_some()
+            && (message.peer_profile.is_some() || !m.sender_name.is_empty()))
         || !message.conversation_title.is_empty()
         || !message.outbox_receipt.is_empty()
         || (!message.provider_reply_to.is_empty() && !positive_id(&message.provider_reply_to))
@@ -213,6 +223,16 @@ fn finish(
         cursor,
         outgoing_origin,
         attachments: passive_attachments(message)?,
+        profile: message.peer_profile.as_ref().map(|fields| {
+            let get = |key| fields.get(key).cloned().unwrap_or_default();
+            PassiveTelegramProfile {
+                username: get("username"),
+                first_name: get("first_name"),
+                last_name: get("last_name"),
+                phone: get("phone"),
+            }
+        }),
+        sender_name: m.sender_name.clone(),
     })
 }
 pub fn project_passive_incoming(
