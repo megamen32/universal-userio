@@ -531,6 +531,7 @@ name = "userio-native-server"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde",
  "serde_json",
  "tiny_http",
  "userio-core",

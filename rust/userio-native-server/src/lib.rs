@@ -3,6 +3,11 @@
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 mod read_store_startup;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod backend_process_config_custody;
+#[allow(dead_code)]
+mod backend_process_topology;
 mod voice_runtime_selection;
 // Actual nonsecret selection for future full constructor only.
 #[allow(dead_code)]
