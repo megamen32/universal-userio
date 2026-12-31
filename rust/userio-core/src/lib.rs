@@ -108,6 +108,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_hangup_request;
+pub use voice_hangup_request::voice_hangup_request;
 mod voice_reasoning_mode;
 pub use voice_reasoning_mode::voice_reasoning_mode;
 mod voice_recognition_batch;

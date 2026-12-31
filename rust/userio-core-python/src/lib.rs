@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_hangup_request_binding;
+use voice_hangup_request_binding::voice_hangup_request;
 mod voice_reasoning_mode_binding;
 use voice_reasoning_mode_binding::voice_reasoning_mode;
 mod voice_recognition_batch_binding;
@@ -1165,6 +1167,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_hangup_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_reasoning_mode, module)?)?;
     module.add_function(wrap_pyfunction!(voice_recognition_batch, module)?)?;
     module.add_class::<NativeVoiceTurnStreamState>()?;

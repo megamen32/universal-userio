@@ -52,11 +52,12 @@ fn status(words: &[&str]) -> bool {
         _ => false,
     }
 }
+pub(crate) fn russian_voice_fold(raw: &str) -> String {
+    // Existing pinned default full casefold, without NFKC.
+    crate::search_raw_normalize::default_full_casefold(raw.chars(), raw.len()).replace('ё', "е")
+}
 pub fn voice_reasoning_mode(raw: &str, effort: &str) -> (Option<String>, String) {
-    // The existing pinned default full casefold is shared with peer identity;
-    // unlike search, do not apply NFKC to this exact lexical contract.
-    let folded = crate::search_raw_normalize::default_full_casefold(raw.chars(), raw.len())
-        .replace('ё', "е");
+    let folded = russian_voice_fold(raw);
     let words: Vec<_> = folded
         .split(|c| !('а'..='я').contains(&c))
         .filter(|word| !word.is_empty())
