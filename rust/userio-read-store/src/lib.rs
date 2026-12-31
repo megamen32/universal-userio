@@ -475,6 +475,8 @@ mod phone_archive_receipt;
 mod phone_archive_receipt_decoder;
 #[allow(dead_code)]
 mod phone_archive_claim_decoder;
+#[cfg(unix)]
+mod phone_archive_read;
 mod phone_history_response;
 mod phone_history_handler;
 mod phone_history_admission;
