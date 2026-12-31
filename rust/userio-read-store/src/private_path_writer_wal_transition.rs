@@ -167,6 +167,10 @@ impl PendingWalTransition<'_> {
     }
 }
 
+#[path = "private_path_writer_wal_runtime.rs"]
+#[allow(dead_code)]
+mod runtime_identity;
+
 #[cfg(test)]
 #[path = "private_path_writer_wal_transition_tests.rs"]
 mod tests;
