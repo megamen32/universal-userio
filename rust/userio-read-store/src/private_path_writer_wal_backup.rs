@@ -387,3 +387,7 @@ impl<'a, 'plan, 'scope> PendingBackupRecovery<'a, 'plan, 'scope> {
 #[cfg(test)]
 #[path = "private_path_writer_wal_backup_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "private_path_writer_wal_backup_destination_tests.rs"]
+mod destination_tests;
