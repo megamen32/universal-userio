@@ -67,3 +67,67 @@ fn exact_terminal_missed_receipt_only() {
     bad["relay_terminal_missed"] = Value::Null;
     assert!(!valid(bad));
 }
+
+fn selected_valid(operation: &str, input: Value) -> bool {
+    let result = execute_pure(&json!({
+        "version":1,"request_id":"terminal-fixture",
+        "operation":operation,"input":input
+    }));
+    assert_eq!(result["ok"], true);
+    result["result"]["valid"].as_bool().unwrap()
+}
+
+#[test]
+fn request_call_peer_and_discard_ack_are_exact() {
+    let peer = json!({"type":"phoneCallWaiting","admin_id":"100","participant_id":"200",
+                      "id":"11","access_hash":"-9223372036854775808"});
+    let input = |receipt: Value| json!({"caller":"100","target":"200","receipt":receipt});
+    assert!(selected_valid(
+        "telegram.validate_call_peer",
+        input(peer.clone())
+    ));
+    for (field, value) in [
+        ("type", json!("phoneCallDiscarded")),
+        ("admin_id", json!("101")),
+        ("participant_id", json!("201")),
+        ("id", json!("0")),
+        ("id", json!(11)),
+        ("access_hash", json!("9223372036854775808")),
+        ("access_hash", json!("-01")),
+        ("access_hash", json!("+1")),
+        ("access_hash", json!("--1")),
+    ] {
+        let mut bad = peer.clone();
+        bad[field] = value;
+        assert!(
+            !selected_valid("telegram.validate_call_peer", input(bad)),
+            "{field}"
+        );
+    }
+    let mut zero = peer;
+    zero["access_hash"] = json!("-0");
+    assert!(selected_valid("telegram.validate_call_peer", input(zero)));
+    let expected = json!({"receipt_type":"telegram-relay-discard-fenced-v1",
+        "admission_id":"admission","account_id":"telegram:100","recipient_id":"200",
+        "call_id":"11","request_id":"rpc-00000002","discarded":true});
+    let discard = |receipt: Value| json!({"expected":expected,"receipt":receipt});
+    assert!(selected_valid(
+        "telegram.validate_discard_receipt",
+        discard(expected.clone())
+    ));
+    for (field, value) in [
+        ("call_id", json!("12")),
+        ("discarded", json!(1)),
+        ("discarded", json!(false)),
+        ("request_id", json!("rpc-00000003")),
+        ("recipient_id", json!("201")),
+        ("extra", json!(true)),
+    ] {
+        let mut bad = expected.clone();
+        bad[field] = value;
+        assert!(
+            !selected_valid("telegram.validate_discard_receipt", discard(bad)),
+            "{field}"
+        );
+    }
+}

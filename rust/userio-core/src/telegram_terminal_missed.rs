@@ -73,3 +73,56 @@ fn valid(identity: &str, record: &Value) -> bool {
             "noticeplace_request_id":request,"store_generation":generation
         })
 }
+
+fn signed_long(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty()
+        && digits.len() <= 19
+        && (digits.len() == 1 || !digits.starts_with('0'))
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<i64>().is_ok()
+}
+
+pub(crate) fn validate_peer(input: &Value) -> Result<Value, &'static str> {
+    if !crate::command::keys(input, &["caller", "target", "receipt"]) {
+        return Err("invalid_request");
+    }
+    let (Some(caller), Some(target)) = (input["caller"].as_str(), input["target"].as_str()) else {
+        return Err("invalid_request");
+    };
+    let receipt = &input["receipt"];
+    let valid = matches!(
+        receipt["type"].as_str(),
+        Some("phoneCallWaiting" | "phoneCallAccepted" | "phoneCall")
+    ) && receipt["admin_id"].as_str() == Some(caller)
+        && receipt["participant_id"].as_str() == Some(target)
+        && receipt["id"].as_str().is_some_and(positive_long)
+        && receipt["access_hash"].as_str().is_some_and(signed_long);
+    Ok(json!({"valid":valid}))
+}
+
+pub(crate) fn validate_discard(input: &Value) -> Result<Value, &'static str> {
+    if !crate::command::keys(input, &["expected", "receipt"]) {
+        return Err("invalid_request");
+    }
+    let expected = &input["expected"];
+    let valid = crate::command::keys(
+        expected,
+        &[
+            "receipt_type",
+            "admission_id",
+            "account_id",
+            "recipient_id",
+            "call_id",
+            "request_id",
+            "discarded",
+        ],
+    ) && expected["receipt_type"].as_str() == Some("telegram-relay-discard-fenced-v1")
+        && expected["discarded"].as_bool() == Some(true)
+        && ["admission_id", "account_id", "recipient_id", "request_id"]
+            .iter()
+            .all(|key| expected[*key].is_string())
+        && expected["call_id"].as_str().is_some_and(positive_long)
+        && input["receipt"] == *expected;
+    Ok(json!({"valid":valid}))
+}
