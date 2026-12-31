@@ -329,6 +329,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_backfill_private_plan.rs',
     'rust/userio-read-store/src/search_backfill_private_plan_tests.rs',
     'rust/userio-read-store/src/writer_connection_policy.rs',
+    'rust/userio-read-store/src/writer_startup_descriptor.rs',
+    'rust/userio-read-store/src/writer_startup_descriptor_tests.rs',
     'rust/userio-read-store/src/writer_connection_policy_tests.rs',
     'rust/userio-read-store/src/wal_checkpoint_policy.rs',
     'rust/userio-read-store/src/wal_checkpoint_policy_tests.rs',

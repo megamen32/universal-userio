@@ -480,6 +480,11 @@ fn compose_read_runtime(
     compose_startup(selection, proof)?.into_read_runtime()
 }
 
+// Dedicated dormant writer descriptor path; no SQLite writer or readiness.
+#[allow(dead_code)]
+#[path = "writer_startup_descriptor.rs"]
+mod writer_startup_descriptor;
+
 #[path = "read_configured_metadata.rs"]
 mod configured_metadata;
 
