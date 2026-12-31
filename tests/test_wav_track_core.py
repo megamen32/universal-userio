@@ -413,6 +413,23 @@ class ArchiveTrackCore(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 core.archive_track_reserve(stream,44,2*reservation,reservation,8000)
 
+    def test_native_capture_packet_observation_actual_abi(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        packet = core.archive_recording_packets
+        def frame(kind, payload):
+            return bytes([kind]) + len(payload).to_bytes(2, "big") + payload
+        a = frame(0x10, b"xy")
+        b = frame(0x16, b"")
+        nonaudio = frame(3, b"ignored")
+        self.assertEqual(packet(b"", a[:1]), (a[:1], []))
+        self.assertEqual(packet(a[:1], a[1:] + nonaudio + b + a[:4]),
+                         (a[:4], [b"xy", b""]))
+        self.assertEqual(packet(a[:4], a[4:]), (b"", [b"xy"]))
+        with self.assertRaises(ValueError):
+            packet(a, b"")
+
     def test_native_descriptor_binding_rejects_non_fileio_and_preserves_position(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
             self.skipTest("native extension build gate not requested")

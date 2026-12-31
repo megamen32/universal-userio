@@ -59,6 +59,7 @@ class CallRecorder:
         self.path=self.root/self.call_id
         self.clock=clock;self.origin=clock();self.started_at=datetime.now(timezone.utc).isoformat()
         self.failure='';self.finished=False;self.result=None;self.created=False
+        self._recording_evaluator=None
         self.tracks={};self.samples={'caller':0,'assistant':0};self.recorded_frames={'caller':0,'assistant':0}
         try:
             from universal_userio.rust_core_binding import (
@@ -66,6 +67,7 @@ class CallRecorder:
                 native_archive_track_reserver_for,
             )
             evaluate=configured_read_evaluator()
+            self._recording_evaluator=evaluate
             writer_factory=native_archive_track_writer_for(evaluate)
             self._reserve_track=native_archive_track_reserver_for(evaluate)
             if evaluate is not None and (writer_factory is None or self._reserve_track is None):
@@ -189,16 +191,33 @@ class RecordingWriter:
     """Observe only complete AudioSocket packets accepted by the real writer."""
     def __init__(self,writer,recorder,on_failure=None):
         self.writer=writer;self.recorder=recorder;self.pending=bytearray();self.on_failure=on_failure
+        evaluate=getattr(recorder,'_recording_evaluator',None)
+        self.native_packets=evaluate is not None;self.observe=None
+        if self.native_packets:
+            from universal_userio.rust_core_binding import (
+                CoreBindingError, native_archive_recording_packets_for,
+            )
+            try:
+                self.observe=native_archive_recording_packets_for(evaluate)
+                if self.observe is None:raise CoreBindingError()
+            except Exception as error:self.recorder.fail(error)
     def __getattr__(self,name):return getattr(self.writer,name)
     def write(self,data):
         self.writer.write(data)  # A rejected write must never become recorded speech.
-        self.pending.extend(data)
-        while len(self.pending)>=3:
-            length=int.from_bytes(self.pending[1:3],'big')
-            if len(self.pending)<3+length:break
-            kind=self.pending[0];pcm=bytes(self.pending[3:3+length]);del self.pending[:3+length]
-            if 0x10<=kind<=0x16:
-                self.recorder.outgoing(pcm)
+        if self.native_packets:
+            if self.observe is not None and not self.recorder.failure:
+                try:
+                    self.pending,packets=self.observe(bytes(self.pending),bytes(data))
+                    for pcm in packets:self.recorder.outgoing(pcm)
+                except Exception as error:self.recorder.fail(error)
+        else:  # explicit Python rollback
+            self.pending.extend(data)
+            while len(self.pending)>=3:
+                length=int.from_bytes(self.pending[1:3],'big')
+                if len(self.pending)<3+length:break
+                kind=self.pending[0];pcm=bytes(self.pending[3:3+length]);del self.pending[:3+length]
+                if 0x10<=kind<=0x16:
+                    self.recorder.outgoing(pcm)
         if self.recorder.failure and self.on_failure:self.on_failure()
     def finish(self):
         if self.pending:self.recorder.fail(ValueError('partial AudioSocket write'))

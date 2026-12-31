@@ -12,6 +12,12 @@ mod archive_track_fd;
 mod archive_track_writer;
 #[cfg(unix)]
 mod archive_track_reservation;
+#[path = "archive_recording_packets.rs"]
+mod archive_recording_packet_core;
+mod archive_recording_packets_binding;
+use archive_recording_packets_binding::archive_recording_packets;
+#[cfg(test)]
+mod archive_recording_packets_tests;
 mod message_projection;
 use message_projection::evaluate_message_pairs;
 
@@ -756,6 +762,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(archive_track_writer, module)?)?;
         module.add_function(wrap_pyfunction!(archive_track_reserve, module)?)?;
     }
+    module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;

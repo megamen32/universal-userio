@@ -146,6 +146,12 @@ def native_matrix_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_archive_recording_packets_for(evaluate):
+    """Fixed pure packet observation in the selected runtime."""
+    selected = _native_companion_for(evaluate, "archive_recording_packets")
+    return selected[1] if selected is not None else None
+
+
 def native_archive_track_writer_for(evaluate):
     """Fixed local producer on an already-owned reserved track descriptor."""
     selected = _native_companion_for(evaluate, "archive_track_writer")
