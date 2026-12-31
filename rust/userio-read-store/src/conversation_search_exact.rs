@@ -7,6 +7,8 @@ use crate::{
 };
 use rusqlite::{params, Transaction};
 use serde_json::{json, Value};
+#[path = "conversation_search_fuzzy.rs"]
+mod fuzzy;
 use std::collections::{BTreeMap, BTreeSet};
 use userio_core::{
     search_normalized_terms::prepare_normalized_query, search_raw_normalize::normalize_search_text,
@@ -156,6 +158,7 @@ struct Hit {
     body: Option<String>,
     received: Option<f64>,
     display: Option<String>,
+    match_type: &'static str,
 }
 pub(crate) fn search_in_snapshot(
     snapshot: &Transaction<'_>,
@@ -168,7 +171,7 @@ pub(crate) fn search_in_snapshot(
     let Some(terms) = prepare_normalized_query(&normalized).map_err(|_| Unavailable)? else {
         return Ok(json!({"results":[],"scope":"conversation"}));
     };
-    if terms.requires_unindexed() || options.match_type == "fuzzy" {
+    if terms.requires_unindexed() {
         return Err(Unsupported);
     }
     let tokens = json!(terms.tokens).to_string();
@@ -180,7 +183,9 @@ pub(crate) fn search_in_snapshot(
         &tokens,
         download,
     )?;
-    let hits = {
+    let mut hits = if options.match_type == "fuzzy" {
+        Vec::new()
+    } else {
         let mut stmt = snapshot.prepare(include_str!("conversation_search_exact.sql"))?;
         let rows = stmt
             .query_map(
@@ -207,14 +212,26 @@ pub(crate) fn search_in_snapshot(
                         body: r.get(8)?,
                         received: r.get(9)?,
                         display: r.get(10)?,
+                        match_type: "exact",
                     })
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
-    if options.match_type == "all" && hits.len() != options.limit as usize {
-        return Err(Unsupported);
+    if options.match_type == "fuzzy"
+        || (options.match_type == "all" && hits.len() < options.limit as usize)
+    {
+        let additional = fuzzy::rank(
+            snapshot,
+            owner,
+            options,
+            &terms,
+            &tokens,
+            attachments,
+            &hits,
+        )?;
+        hits.extend(additional);
     }
     let ids = json!(hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>()).to_string();
     let mut latest = BTreeMap::new();
@@ -287,7 +304,7 @@ pub(crate) fn search_in_snapshot(
         }
         result.push(json!({"id":h.id,"source":h.source,"sender":h.sender,"identity_id":h.identity,"display_name":h.display,"account_ref":h.account,
             "preview":body.chars().take(300).collect::<String>(),"unread_count":unread.get(&h.id).copied().unwrap_or(0),"last_at":if at==0.{h.updated}else{at},
-            "match_message_id":mid,"match_body":body.chars().take(500).collect::<String>(),"match_type":"exact","match_field":h.kind,"analysis_policy":policy}));
+            "match_message_id":mid,"match_body":body.chars().take(500).collect::<String>(),"match_type":h.match_type,"match_field":h.kind,"analysis_policy":policy}));
     }
     Ok(json!({"results":result,"scope":"conversation"}))
 }
