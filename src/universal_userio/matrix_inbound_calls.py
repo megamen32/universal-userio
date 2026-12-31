@@ -23,6 +23,7 @@ import os
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -65,12 +66,14 @@ class InboundMatrixCall:
     joined: tuple[str, ...] = ()
     caller_device: str = ""
     membership_id: str = ""
+    device_session: str = ""
 
     @property
     def key(self) -> str:
-        """Stable identity of this call event; the same event is never answered twice."""
+        """Stable engine identity, using the session for device-scoped memberships."""
         digest = hashlib.sha256(
-            json.dumps([self.room_id, self.event_id, self.call_id], sort_keys=True).encode()
+            json.dumps([self.room_id, self.device_session or self.event_id, self.call_id],
+                       sort_keys=True).encode()
         ).hexdigest()
         return digest
 
@@ -80,12 +83,9 @@ class InboundMatrixCall:
         The identity is the call itself, not the notification: the same call may
         be announced again, and a restart must still find the same receipt.
         """
-        # The membership id is the session identity of this very call: it is
-        # stable for its keepalives and notifications, and a new call on the
-        # same device publishes a new one.
         return str(uuid.uuid5(uuid.NAMESPACE_URL, "\0".join(
             [account_ref, self.room_id, self.caller,
-             self.membership_id or self.call_id or self.event_id])))
+             self.device_session or self.membership_id or self.call_id or self.event_id])))
 
 
 class MatrixCallReader:
@@ -182,6 +182,33 @@ class MatrixCallReader:
             if key.startswith("_" + caller + "_")
             and str(value.get("sender") or "") == caller), None)
 
+    def _session_member(self, room_id: str, member: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """Find the initial membership for a device-scoped ID without created_ts."""
+        if not _device_scoped_membership(member):
+            return member
+        # Synapse exposes the replaced state event. Follow contiguous live
+        # memberships to make the origin_server_ts fallback restart-safe.
+        for _ in range(16):
+            if _created_ts(member):
+                return member
+            previous_id = (member.get("unsigned") or {}).get("replaces_state")
+            if not previous_id:
+                return member
+            try:
+                previous = self._event(room_id, previous_id)
+            except urllib.error.HTTPError as error:
+                if error.code not in (403, 404):
+                    raise
+                return None
+            if (previous.get("event_id") != previous_id or previous.get("type") != MEMBER
+                    or previous.get("sender") != member.get("sender")
+                    or previous.get("state_key") != member.get("state_key")):
+                return None
+            if not _continues_membership(previous, member):
+                return member
+            member = previous
+        return None  # Do not answer if the session start cannot be established.
+
     def poll(self, cursor: str | None, *, limit: int = DEFAULT_LIMIT) -> tuple[list[InboundMatrixCall], str]:
         query = {"timeout": "0", "filter": json.dumps({"types": [MEMBER, RING]}, separators=(",", ":"))}
         if cursor:
@@ -215,20 +242,37 @@ class MatrixCallReader:
             # call membership of the other participant. A real client publishes
             # the membership and no notification at all, so the membership is
             # a call signal of its own.
-            signals: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
-            signalled: set[str] = set()
+            signals: list[tuple[str, Mapping[str, Any], Mapping[str, Any], str]] = []
+            signalled: set[tuple[str, str]] = set()
+            sessions: dict[str, Mapping[str, Any] | None] = {}
+
+            def add_signal(caller: str, event: Mapping[str, Any],
+                           member: Mapping[str, Any]) -> None:
+                member_id = str(member.get("event_id") or "")
+                if not member_id:
+                    log.warning("matrix inbound call skipped reason=missing_membership_event_id")
+                    return
+                if member_id not in sessions:
+                    sessions[member_id] = self._session_member(room_id, member)
+                session_member = sessions[member_id]
+                if session_member is None:
+                    log.warning("matrix inbound call skipped reason=unresolved_membership_start")
+                    return
+                identity = _call_identity(session_member)
+                if (caller, identity) not in signalled:
+                    signalled.add((caller, identity))
+                    device_session = identity if _device_scoped_membership(member) else ""
+                    signals.append((caller, event, member, device_session))
+
             for ring in rings:
                 # The call notification names the caller; the call membership
                 # belongs to that same caller and to no one else.
                 caller = str(ring.get("sender") or "")
                 member = self._call_member(room_id, room, ring, caller)
                 if member is None:
+                    log.warning("matrix inbound call skipped reason=missing_ring_membership")
                     continue
-                identity = _call_identity(member)
-                if identity in signalled:
-                    continue
-                signalled.add(identity)
-                signals.append((caller, ring, member))
+                add_signal(caller, ring, member)
             delta_members = self._delta_members(room)
             for member in delta_members.values():
                 caller = str(member.get("sender") or "")
@@ -238,19 +282,16 @@ class MatrixCallReader:
                 if not content.get("foci_preferred"):
                     # A cleared membership is the end of a call, not a call.
                     continue
-                identity = _call_identity(member)
-                if identity in signalled:
-                    continue
-                signalled.add(identity)
-                signals.append((caller, member, member))
+                add_signal(caller, member, member)
             if not signals:
                 continue
             joined = self._joined_members(room_id, room)
-            for caller, event, member in signals:
+            for caller, event, member, device_session in signals:
                 content = member.get("content") or {}
                 focus = next((item for item in content.get("foci_preferred", [])
                               if isinstance(item, dict) and item.get("type") == "livekit"), None)
                 if focus is None:
+                    log.warning("matrix inbound call skipped reason=no_livekit_focus")
                     continue
                 calls.append(InboundMatrixCall(
                     room_id=str(room_id),
@@ -263,6 +304,7 @@ class MatrixCallReader:
                     joined=joined,
                     caller_device=_caller_device(str(member.get("state_key") or ""), caller),
                     membership_id=str(content.get("membershipID") or ""),
+                    device_session=device_session,
                 ))
                 if len(calls) >= limit:
                     break
@@ -271,14 +313,36 @@ class MatrixCallReader:
         return [call for call in calls if call.event_id and call.caller], next_batch
 
 
-def _call_identity(member: Mapping[str, Any]) -> str:
-    """The identity of one call of a caller.
+def _created_ts(member: Mapping[str, Any]) -> int:
+    stamp = (member.get("content") or {}).get("created_ts")
+    return stamp if type(stamp) is int and stamp > 0 else 0
 
-    The state key of the membership is the same for every call of a device, so
-    the identity of a call is the session it belongs to.
-    """
+
+def _device_scoped_membership(member: Mapping[str, Any]) -> bool:
+    content = member.get("content") or {}
+    sender = str(member.get("sender") or "")
+    device = content.get("device_id") or _caller_device(str(member.get("state_key") or ""), sender)
+    return bool(sender and device and content.get("membershipID") == f"{sender}:{device}")
+
+
+def _continues_membership(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    before = previous.get("content") or {}
+    after = current.get("content") or {}
+    start = int(previous.get("origin_server_ts") or 0)
+    gap = int(current.get("origin_server_ts") or 0) - start
+    return bool(before.get("foci_preferred")
+                and before.get("membershipID") == after.get("membershipID")
+                and before.get("call_id") == after.get("call_id")
+                and start and 0 <= gap < int(before.get("expires") or 0))
+
+
+def _call_identity(member: Mapping[str, Any]) -> str:
+    """Identify a session from its membership, never from a ring timestamp."""
     content = member.get("content") or {}
     session = str(content.get("membershipID") or "")
+    if _device_scoped_membership(member):
+        started = _created_ts(member) or member.get("origin_server_ts") or member.get("event_id")
+        return "device-session:" + json.dumps([session, started], separators=(",", ":"))
     if session:
         return session
     return str(member.get("state_key") or "") + ":" + str(content.get("call_id") or "")
@@ -719,6 +783,8 @@ class MatrixInboundCallWorker:
                         if action == "stop":
                             return answered
                         if action == "project_previous":
+                            log.warning("matrix inbound call skipped reason=existing_receipt receipt=%s",
+                                        receipt_id)
                             # An exact new verified receipt may need local projection,
                             # even after expiry; an existing call is never reanswered.
                             self._project_verified_history(previous, account=account,
