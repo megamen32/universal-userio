@@ -87,6 +87,8 @@ impl ActivatedStageWriter {
                 == Some(&read.descriptor)
             && read.runtime.retained_stage_store().connection.path() == self.stage.selected.absolute.to_str()
             && read.runtime.retained_stage_store().connection.is_readonly("main").ok() == Some(true)
+            && read.runtime.retained_stage_store().connection.is_autocommit()
+            && read.runtime.retained_stage_store().connection.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0)).ok()==Some(true)
     }
     pub(in super::super) fn attach_read_store(
         self,
