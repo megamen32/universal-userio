@@ -310,3 +310,26 @@ fn whatsapp_original_readback_v1() {
     request["input"]["raw_body"]=json!("fictional body");
     assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
 }
+
+#[test]
+fn matrix_original_readback_v1() {
+    let digest = "a".repeat(64);
+    let mut request=json!({"version":1,"request_id":"matrix-readback-fixture",
+        "operation":"matrix.validate_original_readback","input":{
+        "event_type":"m.room.message","msgtype":"m.text","sender_matches":true,
+        "room_matches":true,"body_sha256":digest,"expected_body_sha256":digest,
+        "transaction_sha256":digest,"expected_transaction_sha256":digest,
+        "relation_absent":true,"event_id":"$fixture-event"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"event_id":"$fixture-event"}));
+    for (field, invalid) in [("event_type",json!("m.room.encrypted")),("msgtype",json!("m.file")),
+        ("sender_matches",json!(false)),("room_matches",json!(1)),
+        ("body_sha256",json!("b".repeat(64))),("transaction_sha256",json!("b".repeat(64))),
+        ("relation_absent",json!(false)),("expected_body_sha256",json!(null)),
+        ("event_id",json!("invalid")),("event_id",json!("$invalid space"))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"event_id":null}),"{field}");
+    }
+    request["input"]["raw_body"]=json!("fictional body");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}

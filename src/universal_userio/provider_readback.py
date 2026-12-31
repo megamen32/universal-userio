@@ -108,7 +108,7 @@ def yandex_payload_readback(read: Callable[..., dict], account: dict, *,
 def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
                                 transaction_id: str, body: str,
                                 runner: Callable[..., Any] | None = None,
-                                pages: int = 3) -> str | None:
+                                pages: int = 3, evaluator=None) -> str | None:
     """GET only, using the connected account's token and Matrix transaction ID."""
     from .channels.matrix import _matrix_open
     if not (homeserver.startswith('https://') or homeserver.startswith(('http://127.0.0.1:', 'http://localhost:'))) or not token or not room_id or not transaction_id:
@@ -155,12 +155,51 @@ def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
             content = event.get('content') or {}
             unsigned = event.get('unsigned') or {}
             event_id = event.get('event_id')
-            if (event.get('type') == 'm.room.message' and event.get('sender') == sender
-                    and event.get('room_id', room_id) == room_id
-                    and content.get('msgtype') == 'm.text' and content.get('body') == body
-                    and unsigned.get('transaction_id') == transaction_id
-                    and isinstance(event_id, str) and event_id.startswith('$')
-                    and 'm.relates_to' not in content):
+            # REMOVE_AFTER 2027-03-31: keep the exact rollback and final
+            # positive/ambiguity custody fence until native acceptance.
+            if not isinstance(content, dict) or not isinstance(unsigned, dict):
+                continue
+            exact = (event.get('type') == 'm.room.message' and event.get('sender') == sender
+                     and event.get('room_id', room_id) == room_id
+                     and content.get('msgtype') == 'm.text' and content.get('body') == body
+                     and unsigned.get('transaction_id') == transaction_id
+                     and isinstance(event_id, str) and event_id.startswith('$')
+                     and 'm.relates_to' not in content)
+            if evaluator is not None:
+                # The only native inputs are bounded receipt metadata, digests
+                # and comparisons against this already account-scoped GET.
+                def digest(value):
+                    if not isinstance(value, str):
+                        return None
+                    try:
+                        return hashlib.sha256(value.encode()).hexdigest()
+                    except UnicodeError:
+                        return None
+
+                payload = {
+                    'event_type': 'm.room.message' if event.get('type') == 'm.room.message' else None,
+                    'msgtype': 'm.text' if content.get('msgtype') == 'm.text' else None,
+                    'sender_matches': event.get('sender') == sender,
+                    'room_matches': event.get('room_id', room_id) == room_id,
+                    'body_sha256': digest(content.get('body')),
+                    'expected_body_sha256': digest(body),
+                    'transaction_sha256': digest(unsigned.get('transaction_id')),
+                    'expected_transaction_sha256': digest(transaction_id),
+                    'relation_absent': 'm.relates_to' not in content,
+                    'event_id': event_id if isinstance(event_id, str)
+                        and re.fullmatch(r'\$[!-~]{0,1023}', event_id) else None,
+                }
+                try:
+                    result = evaluate_result(evaluator, 'matrix.validate_original_readback', payload)
+                except CoreBindingError:
+                    return None
+                if (type(result) is not dict or set(result) != {'event_id'}
+                        or result['event_id'] != (event_id if exact else None)
+                        or (exact and payload['event_id'] is None)):
+                    # Do not silently drop a candidate: that could hide a
+                    # conflicting second receipt on another event or page.
+                    return None
+            if exact:
                 matches.append('matrix:' + event_id)
         cursor = page.get('end')
         if len(chunk) < 100 or not isinstance(cursor, str) or not cursor:
@@ -453,5 +492,6 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
         txn = 'userio-' + hashlib.sha256(draft.id.encode()).hexdigest()[:32]
         return matrix_transaction_readback(str(secret.get('homeserver') or ''),
             str(secret.get('access_token') or ''), room_id=peer,
-            transaction_id=txn, body=draft.body)
+            transaction_id=txn, body=draft.body,
+            evaluator=store_read_evaluator(service._store))
     return None

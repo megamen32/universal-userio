@@ -472,6 +472,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.validate_original_readback") => match crate::matrix_original_readback::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("delivery.record_reconciliation") => match delivery_command::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
