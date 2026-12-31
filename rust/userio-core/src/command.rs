@@ -438,6 +438,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Some(value) => value,
             None => return error(id, "invalid_request"),
         },
+        Some("archive.decode_wav_header") => match archive_wav::decode_header(input) {
+            Some(value) => value,
+            None => return error(id, "invalid_request"),
+        },
         Some("archive.wav_track") => match archive_wav::evaluate(input) {
             Some(value) => value,
             None => return error(id, "invalid_request"),

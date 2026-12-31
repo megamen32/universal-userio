@@ -51,11 +51,30 @@ class ArchiveTrackCore(unittest.TestCase):
             return (call_audio.recorded_track_bytes(self.call_id, "caller", self.root),
                     call_audio.recording(self.conversation, self.message, self.root))
 
+    def test_selected_native_reader_decodes_header_without_python_wave_or_pcm(self):
+        seen = []
+        expected = (self.folder / "caller.wav").read_bytes()[:44]
+        def evaluate(raw):
+            request = json.loads(raw)
+            self.assertEqual(request["operation"], "archive.decode_wav_header")
+            data = request["input"]
+            self.assertEqual(set(data), {"header", "initial_file_bytes", "manifest_rate"})
+            self.assertEqual(bytes(data["header"]), expected)
+            self.assertEqual(data["initial_file_bytes"], 124)
+            seen.append(data["manifest_rate"])
+            return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                               "result":{"valid":True,"frames":40,"pcm_bytes":80}}).encode()
+        with patch.object(call_audio.wave, "open", side_effect=AssertionError("legacy WAV parser invoked")):
+            count, recording = self.inspect(evaluate)
+        self.assertEqual(count, 80)
+        self.assertTrue(recording["complete"])
+        self.assertEqual(seen, [None, 8000, 8000])
+
     def test_selected_core_receives_only_metadata_and_drives_both_outer_paths(self):
         seen = []
         def evaluate(raw):
             request = json.loads(raw)
-            self.assertEqual(request["operation"], "archive.wav_track")
+            self.assertEqual(request["operation"], "archive.decode_wav_header")
             self.assertEqual(request["version"], 1)
             seen.append(request["input"])
             return json.dumps({"version": 1, "request_id": request["request_id"], "ok": True,
@@ -65,8 +84,8 @@ class ArchiveTrackCore(unittest.TestCase):
         self.assertEqual(count, 80)
         self.assertTrue(recording["complete"])
         self.assertEqual(recording["duration"], 40 / 8000)
-        common = {"initial_file_bytes": 124, "channels": 1, "sample_width": 2,
-                  "sample_rate": 8000, "frames": 40}
+        common = {"initial_file_bytes": 124,
+                  "header": list((self.folder / "caller.wav").read_bytes()[:44])}
         self.assertEqual(seen, [dict(common, manifest_rate=None),
                                 dict(common, manifest_rate=8000),
                                 dict(common, manifest_rate=8000)])
@@ -84,7 +103,24 @@ class ArchiveTrackCore(unittest.TestCase):
             with self.subTest(evaluate=evaluate):
                 self.assertEqual(self.inspect(evaluate), (0, None))
 
-    def test_python_reference_preserves_synthetic_recording_semantics(self):
+    def test_native_reader_refuses_symlink_and_foreign_owned_message_before_decode(self):
+        seen = []
+        def evaluate(raw):
+            seen.append(raw)
+            raise AssertionError("unadmitted read must not enter native decoder")
+        target = self.folder / "caller.wav"
+        outside = self.root / "other.wav"
+        target.rename(outside)
+        target.symlink_to(outside)
+        self.assertEqual(self.inspect(evaluate), (0, None))
+        target.unlink()
+        outside.rename(target)
+        with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluate):
+            self.assertIsNone(call_audio.recording(dict(self.conversation, account_ref="foreign"),
+                                                   self.message, self.root))
+        self.assertEqual(seen, [])
+
+
         count, recording = self.inspect(None)
         self.assertEqual((count, recording["complete"]), (80, True))
         self.wav("assistant", frames=41)
@@ -112,7 +148,7 @@ class ArchiveTrackCore(unittest.TestCase):
             with patch.dict(sys.modules, {"_userio_core": SimpleNamespace(evaluate=evaluate)}):
                 self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 80)
                 self.assertTrue(call_audio.recording(self.conversation, self.message, self.root)["complete"])
-            self.assertEqual(seen, ["archive.wav_track"] * 3)
+            self.assertEqual(seen, ["archive.decode_wav_header"] * 3)
             call_audio._archive_read_evaluator.cache_clear()
             with patch.dict(sys.modules, {"_userio_core": None}):
                 self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
