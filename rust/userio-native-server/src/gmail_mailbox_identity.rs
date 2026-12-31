@@ -17,11 +17,12 @@ use userio_core::native_himalaya_sender::canonical_sender_address;
 
 pub(in super::super) struct MailboxIdentity {
     address: String,
+    plain_identity_matches: bool,
 }
 
 impl MailboxIdentity {
     pub(in super::super) fn matches_expected(&self, expected: &str) -> bool {
-        self.address == expected
+        self.plain_identity_matches && self.address == expected
     }
 }
 
@@ -35,13 +36,73 @@ struct SelectedAccount {
 struct ImapFields {
     sasl: Option<SaslFields>,
 }
-#[derive(Deserialize)]
 struct SaslFields {
     plain: Option<PlainFields>,
+    other_present: bool,
+}
+impl<'de> Deserialize<'de> for SaslFields {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct SaslVisitor;
+        impl<'de> Visitor<'de> for SaslVisitor {
+            type Value = SaslFields;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("SASL mechanism table")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut plain = None;
+                let mut other_present = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "plain" {
+                        if plain.is_some() {
+                            return Err(serde::de::Error::custom("duplicate PLAIN mechanism"));
+                        }
+                        plain = Some(map.next_value::<PlainFields>()?);
+                    } else {
+                        // Other mechanism contents are not read or retained
+                        // as typed fields. They cannot prove PLAIN identity.
+                        map.next_value::<IgnoredAny>()?;
+                        other_present = true;
+                    }
+                }
+                Ok(SaslFields {
+                    plain,
+                    other_present,
+                })
+            }
+        }
+        d.deserialize_map(SaslVisitor)
+    }
 }
 #[derive(Deserialize)]
 struct PlainFields {
     username: Option<String>,
+    authcid: Option<String>,
+    authzid: Option<String>,
+}
+
+// Pinned Himalaya 2.0.0 PLAIN accepts username as authcid's serde alias,
+// shell-expands authcid, and passes optional authorization identity through.
+// The ordinary legacy Gmail enrollment writes exactly plain.username=email.
+// No unsupported mechanism or expansion proves this expected identity.
+fn pinned_plain_matches(sasl: Option<&SaslFields>, expected: &str) -> bool {
+    let Some(sasl) = sasl else { return false };
+    if sasl.other_present {
+        return false;
+    }
+    let Some(plain) = &sasl.plain else {
+        return false;
+    };
+    let authcid = match (plain.username.as_deref(), plain.authcid.as_deref()) {
+        (Some(named), None) | (None, Some(named)) => named,
+        _ => return false,
+    };
+    if authcid != expected || authcid.contains('$') || authcid.starts_with('~') {
+        return false;
+    }
+    plain
+        .authzid
+        .as_deref()
+        .is_none_or(|identity| identity.is_empty() || identity == expected)
 }
 
 // Only retain whether all case-folded Inbox targets in this one scope are
@@ -170,10 +231,12 @@ fn selected_mailbox(bytes: &[u8], alias: &str) -> Result<MailboxIdentity, Custod
     }
     // Existing legacy chooses email, then imap.sasl.plain.username, then
     // empty. A whitespace-only email is truthy in Python before strip.
+    let sasl = account.imap.as_ref().and_then(|imap| imap.sasl.as_ref());
     let address = account
         .email
+        .as_deref()
         .filter(|value| !value.is_empty())
-        .or_else(|| account.imap?.sasl?.plain?.username)
+        .or_else(|| sasl?.plain.as_ref()?.username.as_deref())
         .ok_or(CustodyError::InvalidManifest)?;
     let trimmed =
         address.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'));
@@ -188,6 +251,9 @@ fn selected_mailbox(bytes: &[u8], alias: &str) -> Result<MailboxIdentity, Custod
     }
     Ok(MailboxIdentity {
         address: trimmed.to_owned(),
+        // Keep legacy lexical observation separate from the pinned PLAIN
+        // identity proof; never retain the actual authcid/authzid/password.
+        plain_identity_matches: pinned_plain_matches(sasl, trimmed),
     })
 }
 impl GmailMailboxConfigCustody {
@@ -234,7 +300,7 @@ mod tests {
     use super::*;
     #[test]
     fn pinned_inbox_alias_must_resolve_to_same_raw_imap_folder() {
-        let ordinary = "[accounts.fixture]\nemail='fixture@example.invalid'\n";
+        let ordinary = "[accounts.fixture]\nemail='fixture@example.invalid'\nimap.sasl.plain.username='fixture@example.invalid'\n";
         // Pinned Himalaya raw IMAP search/fetch select the literal name,
         // shared message read resolves it through the merged casefolded map.
         for (global, selected, accepted) in [
@@ -302,6 +368,53 @@ mod tests {
     }
 
     #[test]
+    fn pinned_plain_identity_must_match_expected_without_expansion_or_delegation() {
+        let baseline = "[accounts.fixture]\nemail='fixture@example.invalid'\n";
+        for (fields, bindable) in [
+            ("imap.sasl.plain.username='fixture@example.invalid'\n", true),
+            ("imap.sasl.plain.authcid='fixture@example.invalid'\n", true),
+            ("imap.sasl.plain.username='other@example.invalid'\n", false),
+            ("imap.sasl.plain.authcid='Fixture@example.invalid'\n", false),
+            ("imap.sasl.plain.authcid='fixture@example.invalid'\nimap.sasl.plain.authzid=''\n", true),
+            ("imap.sasl.plain.authcid='fixture@example.invalid'\nimap.sasl.plain.authzid='fixture@example.invalid'\n", true),
+            ("imap.sasl.plain.authcid='fixture@example.invalid'\nimap.sasl.plain.authzid='other@example.invalid'\n", false),
+            ("imap.sasl.plain.username='fixture@example.invalid'\nimap.sasl.plain.authcid='fixture@example.invalid'\n", false),
+            ("imap.sasl.plain.authcid=' fixture@example.invalid '\n", false),
+            ("imap.sasl.login.username='fixture@example.invalid'\n", false),
+            ("imap.sasl.plain.authcid='fixture@example.invalid'\nimap.sasl.login.username='fixture@example.invalid'\n", false),
+            ("", false),
+        ] {
+            let config = format!("{baseline}{fields}");
+            let identity = selected_mailbox(config.as_bytes(), "fixture").ok().unwrap();
+            assert_eq!(identity.address, "fixture@example.invalid");
+            assert_eq!(identity.matches_expected("fixture@example.invalid"), bindable, "{fields}");
+            assert!(!identity.matches_expected("other@example.invalid"));
+        }
+        for address in ["$FIXTURE@example.invalid", "~fixture@example.invalid"] {
+            let config = format!(
+                "[accounts.fixture]\nemail='{address}'\nimap.sasl.plain.authcid='{address}'\n"
+            );
+            let identity = selected_mailbox(config.as_bytes(), "fixture").ok().unwrap();
+            assert!(!identity.matches_expected(address));
+        }
+        assert!(selected_mailbox(
+            b"[accounts.fixture]\nemail='fixture@example.invalid'\nimap.sasl.plain.authcid=1",
+            "fixture"
+        )
+        .is_err());
+        let generated = br#"[accounts.fixture]
+imap.server = "imaps://fixture.invalid:993"
+imap.sasl.plain.username = "fixture@example.invalid"
+imap.sasl.plain.password.command = ["fixture-helper", "fixture"]
+mailbox.alias.inbox = "INBOX"
+"#;
+        assert!(selected_mailbox(generated, "fixture")
+            .ok()
+            .unwrap()
+            .matches_expected("fixture@example.invalid"));
+    }
+
+    #[test]
     fn selected_alias_exact_precedence_and_no_other_config_materialization() {
         let bytes = br#"[accounts.fixture]
 email=" fixture@example.invalid "
@@ -316,7 +429,9 @@ email="other@example.invalid"
             "fixture@example.invalid"
         );
         let identity = selected_mailbox(bytes, "fixture").ok().unwrap();
-        assert!(identity.matches_expected("fixture@example.invalid"));
+        // The legacy email projection still wins, but the pinned child
+        // would authenticate another identity, so neither exact binding passes.
+        assert!(!identity.matches_expected("fixture@example.invalid"));
         assert!(!identity.matches_expected("other@example.invalid"));
         let fallback = br#"[accounts.fixture.imap.sasl.plain]
 username="fallback@example.invalid"
@@ -326,6 +441,10 @@ password="fictional"
             selected_mailbox(fallback, "fixture").ok().unwrap().address,
             "fallback@example.invalid"
         );
+        assert!(selected_mailbox(fallback, "fixture")
+            .ok()
+            .unwrap()
+            .matches_expected("fallback@example.invalid"));
         assert!(selected_mailbox(bytes, "missing").is_err());
         assert!(selected_mailbox(
             b"[accounts.fixture]\nemail=' display <x@example.invalid>'",
