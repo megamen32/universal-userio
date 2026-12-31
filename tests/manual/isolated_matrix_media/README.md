@@ -23,7 +23,9 @@ probes. No test audio, credentials or conversations are published.
 
 The public `Isolated Matrix media QA` workflow runs on the exact reviewed
 PR head (or exact manual-dispatch commit), not a moving branch checkout.
-It builds the QA Dockerfile, verifies the source label, and uploads **only**
+It builds the production Dockerfile's locked `native-core-wheel` stage from the
+same reviewed checkout, installs that actual ABI3 wheel in the QA image using
+the production installed-package check, verifies the source label, and uploads **only**
 a Docker-loadable zstd image archive and image receipt (source SHA/tree,
 immutable image ID, image archive SHA-256) before any runtime data exists.
 The same image ID is then launched in the disposable hosted Docker stand.
@@ -44,7 +46,9 @@ power policy; the non-creator must receive a real 403 for an unrelated state
 event. The room remains private, nonfederated and restricted to the exact pair.
 All these preflight checks must pass before the single call admission.
 
-The runner executes exactly one existing synthetic scenario, including
+Before contacting the synthetic services, the runtime repeats the isolated
+installed-package check. Missing or invalid native ABI fails before admission
+without selecting a Python fallback. The runner executes exactly one existing synthetic scenario, including
 same-request replay and hang-up checks. Only a whitelisted JSON receipt
 is uploaded separately from the pre-run image. An error reports only a
 fixed phase/method/route template, HTTP status and recognized Matrix errcode
@@ -82,8 +86,7 @@ does **not** establish K3s CNI isolation or authorize cluster activation.
 
 ```sh
 # On an approved build host, from the reviewed checkout:
-docker build -f tests/manual/isolated_matrix_media/Dockerfile \
-  -t userio-matrix-media-qa:local .
+bash tests/manual/isolated_matrix_media/build_image.sh
 ```
 
 `k3s.json` describes the namespace, deny-all ingress/egress policy and bounded

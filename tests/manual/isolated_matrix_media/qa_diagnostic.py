@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 PHASES = frozenset({
-    'unknown', 'namespace', 'service_readiness', 'register_a', 'register_b',
+    'unknown', 'namespace', 'native_core_preflight', 'service_readiness', 'register_a', 'register_b',
     'whoami_a', 'whoami_b', 'create_room', 'join_room', 'auth_server',
     'openid_verify', 'caller_setup', 'room_membership', 'room_state_before',
     'room_power_policy', 'room_power_before', 'room_power_override', 'room_power_readback',
@@ -23,7 +23,8 @@ REASONS = frozenset({
     'fixture_process_failed',
 })
 FAILURE_CODES = frozenset({
-    'local_services_not_ready', 'real_matrix_ring_missing', 'qa_receive_budget_exceeded',
+    'qa_native_core_unavailable', 'local_services_not_ready', 'real_matrix_ring_missing',
+    'qa_receive_budget_exceeded',
     'caller_probe_not_recognized', 'unexpected_worker_event', 'qa_worker_failed',
     'qa_dispatch_failed', 'qa_call_not_accepted', 'qa_duplicate_changed_call',
     'qa_call_ended_before_media_proof', 'qa_peer_ended_early', 'qa_duplex_media_timeout',
