@@ -357,6 +357,8 @@ pub(crate) mod claim_log;
 #[path = "workspace_claim_transition.rs"]
 #[allow(dead_code)]
 pub(crate) mod claim_transition;
+#[path = "workspace_automatic_claim.rs"]
+pub(crate) mod automatic_claim;
 
 #[path = "workspace_triage_begin.rs"]
 #[allow(dead_code)]
