@@ -291,6 +291,22 @@ def check_activated_primary(binary: Path) -> None:
                     assert web_lifecycle("GET",prefix+name+"?v=1")== (200,None,None,expected)
             for path in ("/assets/../index.html","/assets/%2e%2e/index.html","/app-assets/unknown.js","/assets//userio-onboarding.css"):
                 assert web_lifecycle("GET",path)[0]!=200
+            def preference_post(path,payload,expected,headers=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("POST",path,json.dumps(payload),{"Content-Type":"application/json",**(headers or {"Cookie":value})})
+                    r=connection.getresponse(); result=json.loads(r.read())
+                    assert r.status==expected
+                    return result
+                finally: connection.close()
+            caps="/v1/preferences/capabilities"
+            send="/v1/preferences/send"
+            assert preference_post(send,{"enabled":False},200)=={"send_enabled":False}
+            assert preference_post(caps,{"capabilities":{"subscribe":False}},200)=={"capabilities":{"read":True,"subscribe":False,"download":True,"send":False}}
+            preference_post(caps,{"capabilities":{"download":False,"foreign_owner":True}},400)
+            preference_post(send,{"enabled":True},403,{"Authorization":"Bearer fictional-readonly"})
+            assert preference_post(caps,{"capabilities":{"subscribe":True,"send":True}},200)=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
+            preference_post(send,{"enabled":False},403,{"Cookie":value,"Origin":"https://fictional.invalid"})
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
