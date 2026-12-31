@@ -157,6 +157,12 @@ def native_sms_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_archive_track_reserver_for(evaluate):
+    """Fixed reservation effect; original producer retains archive quota lock."""
+    selected = _native_companion_for(evaluate, "archive_track_reserve")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

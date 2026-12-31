@@ -138,6 +138,70 @@ class ArchiveTrackCore(unittest.TestCase):
         with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluate):
             self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
 
+    def test_selected_reservation_effect_runs_inside_existing_quota_guard(self):
+        from contextlib import contextmanager
+        from universal_userio.voice import agentcall_recording as recording
+        seen = []
+        locked = []
+        original = recording.archive_guard
+        @contextmanager
+        def observed_guard(root, extra=0):
+            with original(root, extra):
+                locked.append(extra)
+                try:
+                    yield
+                finally:
+                    locked.pop()
+        def archive_track_writer(stream, rate):
+            writer = wave.open(stream, "wb")
+            writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            return writer
+        def archive_track_reserve(stream, requested, current, target, rate):
+            self.assertEqual(type(stream).__name__, "FileIO")
+            self.assertEqual(locked, [target-current])
+            self.assertEqual(os.fstat(stream.fileno()).st_size, current)
+            self.assertEqual(target, ((requested+recording.RESERVATION-1)
+                                    // recording.RESERVATION)*recording.RESERVATION)
+            seen.append((requested,current,target,rate))
+            os.ftruncate(stream.fileno(), target)
+            return target
+        core = SimpleNamespace(evaluate=lambda raw: None, archive_track_writer=archive_track_writer,
+                               archive_track_reserve=archive_track_reserve)
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
+                sys.modules, {"_userio_core": core}), patch.object(recording, "archive_guard", observed_guard):
+            rec = recording.CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
+                                          clock=lambda: 0.0, sample_rate=8000)
+            rec.incoming(bytes(recording.RESERVATION))
+            manifest = json.loads(rec.finish().read_text())
+        self.assertTrue(manifest["complete"], manifest["recordingFailure"])
+        self.assertEqual(seen, [(44,0,recording.RESERVATION,8000)]*2
+                + [(44+recording.RESERVATION,recording.RESERVATION,2*recording.RESERVATION,8000)]*2)
+        self.assertEqual(manifest["frames"],
+                         {"caller": recording.RESERVATION//2, "assistant": recording.RESERVATION//2})
+
+    def test_selected_reservation_missing_or_wrong_readback_never_uses_python_ftruncate(self):
+        from universal_userio.voice import agentcall_recording as recording
+        for reserve in (None, lambda *args: args[3]+1):
+            call_id = str(uuid.uuid4())
+            core = SimpleNamespace(evaluate=lambda raw: None,
+                archive_track_writer=lambda *args: self.fail("unverified reservation opened writer"))
+            if reserve is not None:
+                core.archive_track_reserve = reserve
+            with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
+                    sys.modules, {"_userio_core": core}):
+                rec = recording.CallRecorder(call_id, "incoming", {}, self.root,
+                                              clock=lambda: 0.0, sample_rate=8000)
+                failed = bool(rec.failure)
+                created = rec.created
+                if rec.created:
+                    manifest = json.loads(rec.finish().read_text())
+                    self.assertFalse(manifest["complete"])
+            self.assertTrue(failed)
+            if reserve is None:
+                self.assertFalse(created)
+            else:
+                self.assertEqual((self.root / call_id / "caller.wav").stat().st_size, 0)
+
     def test_selected_native_capture_effect_uses_existing_reserved_tracks(self):
         from universal_userio.voice.agentcall_recording import CallRecorder
         calls = []
@@ -152,9 +216,12 @@ class ArchiveTrackCore(unittest.TestCase):
             writer = wave.open(stream, "wb")
             writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
             return writer
+        def archive_track_reserve(stream, requested, current, target, rate):
+            os.ftruncate(stream.fileno(), target)
+            return target
         with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
                 sys.modules, {"_userio_core": SimpleNamespace(evaluate=evaluate,
-                archive_track_writer=archive_track_writer)}):
+                archive_track_writer=archive_track_writer, archive_track_reserve=archive_track_reserve)}):
             rec = CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
                                clock=lambda: clock[0], sample_rate=8000)
             clock[0] = 0.001
@@ -324,6 +391,27 @@ class ArchiveTrackCore(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     core.archive_track_writer(stream,16000)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_native_reservation_descriptor_actual_abi(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        reservation = 256*1024
+        path = self.folder / "reserve.fixture"
+        with path.open("xb", buffering=0) as stream:
+            self.assertEqual(core.archive_track_reserve(stream,44,0,reservation,8000), reservation)
+            self.assertEqual(os.fstat(stream.fileno()).st_size,reservation)
+            for args in ((44,0,reservation,8000), (44,reservation,2*reservation,8000),
+                         (45,reservation,reservation,8000), (44,reservation,reservation,True)):
+                with self.assertRaises((ValueError,RuntimeError)):
+                    core.archive_track_reserve(stream,*args)
+            self.assertEqual(os.fstat(stream.fileno()).st_size,reservation)
+            self.assertEqual(core.archive_track_reserve(
+                stream,reservation+44,reservation,2*reservation,8000),2*reservation)
+            self.assertEqual(stream.tell(),0)
+        with path.open("rb", buffering=0) as stream:
+            with self.assertRaises(RuntimeError):
+                core.archive_track_reserve(stream,44,2*reservation,reservation,8000)
 
     def test_native_descriptor_binding_rejects_non_fileio_and_preserves_position(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":

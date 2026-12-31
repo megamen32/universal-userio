@@ -63,10 +63,13 @@ class CallRecorder:
         try:
             from universal_userio.rust_core_binding import (
                 CoreBindingError, configured_read_evaluator, native_archive_track_writer_for,
+                native_archive_track_reserver_for,
             )
             evaluate=configured_read_evaluator()
             writer_factory=native_archive_track_writer_for(evaluate)
-            if evaluate is not None and writer_factory is None:raise CoreBindingError()
+            self._reserve_track=native_archive_track_reserver_for(evaluate)
+            if evaluate is not None and (writer_factory is None or self._reserve_track is None):
+                raise CoreBindingError()
             self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
             parent=self.root.stat()
             if self.root.is_symlink() or parent.st_mode & 0o077:raise PermissionError('archive must be private')
@@ -99,7 +102,13 @@ class CallRecorder:
         target=math.ceil(size/RESERVATION)*RESERVATION
         current=os.fstat(track['file'].fileno()).st_size
         with archive_guard(self.root,target-current):
-            os.ftruncate(track['file'].fileno(),target)
+            if self._reserve_track is None:  # explicit Python rollback
+                os.ftruncate(track['file'].fileno(),target)
+            else:
+                got=self._reserve_track(track['file'],size,current,target,self.sample_rate)
+                if (type(got) is not int or got!=target
+                        or os.fstat(track['file'].fileno()).st_size!=target):
+                    raise ValueError('invalid reservation readback')
             track['reserved']=target
 
     def _silence(self,name,count):

@@ -10,6 +10,8 @@ use serde_json::{Map, Number, Value};
 mod archive_track_fd;
 #[cfg(unix)]
 mod archive_track_writer;
+#[cfg(unix)]
+mod archive_track_reservation;
 mod message_projection;
 use message_projection::evaluate_message_pairs;
 
@@ -388,6 +390,26 @@ fn duplicate_archive_fileio(
     }
 }
 
+#[cfg(unix)]
+fn duplicate_writable_archive_fileio(
+    py: Python<'_>,
+    stream: &Bound<'_, PyAny>,
+) -> PyResult<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    let Some(file) = duplicate_archive_fileio(py, stream)? else {
+        return Ok(None);
+    };
+    // Existing exclusive tracks are writable and non-append. Linux append
+    // mode would otherwise make positioned output ignore the reserved offset.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 || flags & libc::O_APPEND != 0
+        || flags & libc::O_ACCMODE == libc::O_RDONLY
+    {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
 /// Local same-open WAV metadata reader. No path, permission, archive identity,
 /// caller impersonation, or media bytes are returned. The existing caller
 /// keeps its directory/name and archive ownership checks.
@@ -464,19 +486,36 @@ fn archive_track_writer(
         .map_err(|_| invalid_request())?.extract::<u32>()
         .map_err(|_| invalid_request())?;
     let unavailable = || pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_writer_unavailable");
-    let file = duplicate_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
-    use std::os::fd::AsRawFd;
-    // Linux positional writes on an O_APPEND fd would append despite the
-    // requested offset. The established exclusive recorder fd is not append.
-    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0 || flags & libc::O_APPEND != 0
-        || flags & libc::O_ACCMODE == libc::O_RDONLY
-    {
-        return Err(unavailable());
-    }
+    let file = duplicate_writable_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
     let writer = archive_track_writer::TrackWriter::new(file, rate)
         .map_err(|_| unavailable())?;
     Ok(NativeArchiveTrackWriter { writer })
+}
+
+/// Reservation effect inside the original caller's archive quota guard:
+/// exact required extent and expected current size, not arbitrary growth.
+#[cfg(unix)]
+#[pyfunction]
+fn archive_track_reserve(
+    py: Python<'_>,
+    stream: &Bound<'_, PyAny>,
+    required: &Bound<'_, PyAny>,
+    expected_current: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+    sample_rate: &Bound<'_, PyAny>,
+) -> PyResult<u64> {
+    let count = |value: &Bound<'_, PyAny>| {
+        value.cast_exact::<PyInt>().map_err(|_| invalid_request())?
+            .extract::<u64>().map_err(|_| invalid_request())
+    };
+    let required = count(required)?;
+    let expected_current = count(expected_current)?;
+    let target = count(target)?;
+    let rate = u32::try_from(count(sample_rate)?).map_err(|_| invalid_request())?;
+    let unavailable = || pyo3::exceptions::PyRuntimeError::new_err("native_archive_reservation_unavailable");
+    let file = duplicate_writable_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
+    archive_track_reservation::reserve(&file, required, expected_current, target, rate)
+        .map_err(|_| unavailable())
 }
 
 /// Existing private configured caller only; unlike evaluate(), this specific
@@ -715,6 +754,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         module.add_class::<NativeArchiveTrackWriter>()?;
         module.add_function(wrap_pyfunction!(archive_track_writer, module)?)?;
+        module.add_function(wrap_pyfunction!(archive_track_reserve, module)?)?;
     }
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
