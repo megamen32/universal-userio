@@ -658,12 +658,14 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
           ('fictional-owner','sms','owned-message','owned-chat','sender','fixture body','incoming',1),
           ('fictional-other','sms','foreign-message','foreign-chat','other','foreign body','incoming',2);
           INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
-          ('fictional-owner','phone-chat','phone-key','route','phone','fixture phone',NULL,'approve',4,'direct','44','phone:fixture');
+          ('fictional-owner','phone-chat','phone-key','route','phone','fixture phone',NULL,'approve',4,'direct','44','phone:fixture'),
+          ('fictional-owner','phone-ordinary','phone-ordinary-key','route','phone','fixture ordinary',NULL,'approve',2,'direct','45','phone:fixture');
           INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
           ('fictional-owner','phone','phone-a','phone-chat','fixture phone','ordinary older','incoming',1),
           ('fictional-owner','phone','phone-b','phone-chat','fixture phone','ordinary newer','incoming',2),
           ('fictional-owner','phone','phone-c','phone-chat','fixture phone','Звонок завершён','system',3),
-          ('fictional-owner','phone','phone-d','phone-chat','fixture phone','anchor','incoming',4);
+          ('fictional-owner','phone','phone-d','phone-chat','fixture phone','anchor','incoming',4),
+          ('fictional-owner','phone','phone-ordinary-a','phone-ordinary','fixture ordinary','ordinary text','incoming',2);
           INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript,transcription_status) VALUES
           ('fictional-owner','sms','owned-message',0,'voice','audio/ogg','fixture.ogg','fixture transcript','completed'),
           ('fictional-owner','sms','owned-message',1,'photo','image/png','fixture.png',NULL,NULL);
@@ -720,6 +722,9 @@ fn raw_selected_stage_stored_channel_chat_history_and_expiry() {
         let(mut stream,_)=listener.accept().unwrap();
         match transport.receive_dispatch_request(&mut stream){Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
     };
+    let detail=phone_get("/v1/conversations/phone-ordinary","fictional-chat-full");
+    assert_eq!(detail.status,200);assert_eq!(detail.body["id"],"phone-ordinary");assert_eq!(detail.body["messages"][0]["message_id"],"phone-ordinary-a");assert_eq!(detail.body["phone_history"]["oldest_id"],"phone-ordinary-a");assert_eq!(detail.body["phone_history"]["has_more"],false);
+    assert_eq!(phone_get("/v1/conversations/phone-chat","fictional-chat-full").status,503);
     let page=phone_get("/v1/conversations/phone-chat/phone-history?before=phone-c&limit=1","fictional-chat-full");
     assert_eq!(page.status,200);assert_eq!(page.body["conversation_id"],"phone-chat");assert_eq!(page.body["messages"][0]["message_id"],"phone-b");assert_eq!(page.body["oldest_id"],"phone-b");assert_eq!(page.body["has_more"],true);
     assert_eq!(phone_get("/v1/conversations/phone-chat/phone-history?before=phone-b&limit=1","fictional-chat-full").body["messages"][0]["message_id"],"phone-a");
