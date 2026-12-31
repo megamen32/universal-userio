@@ -62,9 +62,18 @@ fn select_startup(
     mut select: impl FnMut(&str) -> Option<OsString>,
 ) -> Result<ProcessSelectedReadStartup, ReadStartupError> {
     let paths = select_read_startup_paths(&mut select)?;
-    // The deployment supplies these two already-public model labels; a known
-    // absent value follows the legacy default. Invalid encoding does not
-    // manufacture a known snapshot, or affect the selected store paths.
+    Ok(with_selected_model_labels(select, |labels| ProcessSelectedReadStartup {
+        config: ReadStartupConfig::from_selected_paths(paths, labels),
+    }))
+}
+
+// The deployment supplies these two existing public labels. This same
+// selection is used by both the ordinary read startup and the protected
+// restored stage reader without selecting or reopening a database path.
+fn with_selected_model_labels<R>(
+    mut select:impl FnMut(&str)->Option<OsString>,
+    build:impl FnOnce(TrustedPublicModelLabelSnapshot<'_>)->R,
+)->R {
     let text = select(TEXT_MODEL).map(OsString::into_string).transpose();
     let image = select(IMAGE_MODEL).map(OsString::into_string).transpose();
     let labels = match (&text, &image) {
@@ -74,9 +83,13 @@ fn select_startup(
         },
         _ => TrustedPublicModelLabelSnapshot::Unavailable,
     };
-    Ok(ProcessSelectedReadStartup {
-        config: ReadStartupConfig::from_selected_paths(paths, labels),
-    })
+    build(labels)
+}
+pub(crate) fn current_public_context_model_labels()->Result<
+    crate::context_model_labels::PublicContextModelLabels,
+    crate::context_model_labels::ModelLabelSnapshotUnavailable,
+> {
+    with_selected_model_labels(|name|std::env::var_os(name),crate::context_model_labels::PublicContextModelLabels::from_startup_snapshot)
 }
 
 // Private combined selection retains existing configuration, not readiness.

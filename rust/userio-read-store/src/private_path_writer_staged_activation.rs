@@ -10,7 +10,7 @@ use super::{
     read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
     RetainedDatabaseDescriptor, StagedRehearsalError, StagedWal,
 };
-use crate::ReadStore;
+use crate::{ReadStore,read_process_startup::trusted_composition::NativeReadRuntimeHandle};
 use rusqlite::{Connection, OpenFlags};
 
 pub(in super::super) struct ActivatedStageWriter {
@@ -85,8 +85,8 @@ impl ActivatedStageWriter {
                 .ok()
                 .as_ref()
                 == Some(&read.descriptor)
-            && read.store.connection.path() == self.stage.selected.absolute.to_str()
-            && read.store.connection.is_readonly("main").ok() == Some(true)
+            && read.runtime.retained_stage_store().connection.path() == self.stage.selected.absolute.to_str()
+            && read.runtime.retained_stage_store().connection.is_readonly("main").ok() == Some(true)
     }
     pub(in super::super) fn attach_read_store(
         self,
@@ -126,7 +126,8 @@ impl ActivatedStageWriter {
             .ok_or(Refused)?;
         let descriptor =
             observe_database_role_descriptor(&now, number, libc::O_RDONLY).map_err(|_| Refused)?;
-        let store = ReadStore { connection: reader };
+        let runtime=NativeReadRuntimeHandle::from_retained_stage_reader(ReadStore {connection:reader})
+            .map_err(|_|Refused)?;
         let wal = observe_sidecar_roles(&suffix_path(&stage.selected.absolute, "-wal"), 2)
             .map_err(|_| Refused)?
             .ok_or(Refused)?;
@@ -134,7 +135,7 @@ impl ActivatedStageWriter {
             .map_err(|_| Refused)?
             .ok_or(Refused)?;
         let read = StageReadBinding {
-            store,
+            runtime,
             descriptor,
             wal,
             shm,
@@ -250,7 +251,7 @@ impl ActivatedStageWriter {
 }
 
 struct StageReadBinding {
-    store: ReadStore,
+    runtime: NativeReadRuntimeHandle,
     descriptor: RetainedDatabaseDescriptor,
     wal: ObservedSidecar,
     shm: ObservedSidecar,
@@ -269,7 +270,7 @@ impl ActivatedPrimaryStage {
     #[cfg(feature = "raw-http-transport")]
     pub(crate) fn verify_poll_read_owner(&self, store: &ReadStore)
         -> Result<(&str, &str, usize), StagedRehearsalError> {
-        if !std::ptr::eq(store, &self.read.store) {
+        if !std::ptr::eq(store, self.read.runtime.retained_stage_store()) {
             return Err(StagedRehearsalError::ActivationIndeterminate);
         }
         self.writer.recheck(Some(&self.read), false)?;
@@ -284,13 +285,21 @@ impl ActivatedPrimaryStage {
             &mut Connection,
         ) -> R,
     ) -> Result<R, StagedRehearsalError> {
-        let store = &self.read.store;
+        let store = self.read.runtime.retained_stage_store();
         let owner = store.observe_retained_stage_owner(self)
             .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
         let result = call(store, &owner, &mut self.writer.stage.connection);
         self.writer.recheck(Some(&self.read), false)?;
         owner.current_identity(store)
             .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
+        Ok(result)
+    }
+
+    pub(crate) fn with_read_runtime<R>(&self,call:impl FnOnce(&NativeReadRuntimeHandle)->R)
+        ->Result<R,StagedRehearsalError> {
+        self.writer.recheck(Some(&self.read),false)?;
+        let result=call(&self.read.runtime);
+        self.writer.recheck(Some(&self.read),false)?;
         Ok(result)
     }
 
@@ -301,7 +310,7 @@ impl ActivatedPrimaryStage {
         call: impl FnOnce(&ReadStore, &mut Connection) -> R,
     ) -> Result<R, StagedRehearsalError> {
         self.writer.recheck(Some(&self.read), false)?;
-        let result = call(&self.read.store, &mut self.writer.stage.connection);
+        let result = call(self.read.runtime.retained_stage_store(), &mut self.writer.stage.connection);
         self.writer.recheck(Some(&self.read), false)?;
         Ok(result)
     }
