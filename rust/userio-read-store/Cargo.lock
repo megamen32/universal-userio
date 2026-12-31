@@ -1579,6 +1579,16 @@ dependencies = [
  "userio-core",
  "userio-max-adapter",
  "userio-provider-http",
+ "userio-yandex-adapter",
+]
+
+[[package]]
+name = "userio-yandex-adapter"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]

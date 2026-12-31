@@ -280,6 +280,11 @@ impl<'a, 'owner, 'store> SelectedConnectedPollBatch<'a, 'owner, 'store> {
         let row=self.batch.selected.get(index).copied().ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
         Ok((row.category==ProviderCategory::Vk && row.can_read).then_some(SelectedVkSlot{source:self.source,row}))
     }
+    pub(crate) fn yandex_slot(&self,index:usize)->Result<Option<SelectedYandexSlot<'a,'owner,'store>>,ConnectedOwnerPollError>{
+        self.source.recheck()?;
+        let row=self.batch.selected.get(index).copied().ok_or(ConnectedOwnerPollError::SlotUnavailable)?;
+        Ok((row.category==ProviderCategory::Yandex && row.can_read).then_some(SelectedYandexSlot{source:self.source,row}))
+    }
     pub(crate) fn email_slot(
         &self,
         index: usize,
@@ -354,6 +359,19 @@ pub(crate) struct SelectedVkSlot<'a,'owner,'store>{
     row:&'a ConnectedPollRow,
 }
 impl SelectedVkSlot<'_,'_,'_>{
+    pub(super) fn recheck_scope(&self,store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>)->Result<(),ConnectedOwnerPollError>{
+        if !std::ptr::eq(self.source.store,store)||!std::ptr::eq(self.source.owner,owner){return Err(ConnectedOwnerPollError::ScopeMismatch);}
+        self.source.recheck()
+    }
+    pub(super) fn account_id(&self)->&str{&self.row.account_id}
+}
+
+/// Exact retained Yandex account, not arbitrary supplied identity.
+pub(crate) struct SelectedYandexSlot<'a,'owner,'store>{
+    source:&'a ConfiguredConnectedPollSource<'owner,'store>,
+    row:&'a ConnectedPollRow,
+}
+impl SelectedYandexSlot<'_,'_,'_>{
     pub(super) fn recheck_scope(&self,store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>)->Result<(),ConnectedOwnerPollError>{
         if !std::ptr::eq(self.source.store,store)||!std::ptr::eq(self.source.owner,owner){return Err(ConnectedOwnerPollError::ScopeMismatch);}
         self.source.recheck()

@@ -18,6 +18,7 @@ gmail-mailbox-config = ["dep:toml"]
 semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/semantic-custom-ca", "dep:ureq"]
 sms-native-provider-config = ["dep:userio-provider-http"]
 vk-native-provider-config = ["dep:userio-provider-http"]
+yandex-native-provider-config = ["dep:userio-yandex-adapter","dep:rustls"]
 raw-http-transport = ["dep:httparse"]
 
 whatsapp-native-draft-send = ["dep:userio-provider-http", "dep:url"]
@@ -27,6 +28,7 @@ sms-native-draft-send = ["dep:userio-provider-http", "dep:url"]
 [dependencies]
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"], optional = true }
 userio-max-adapter = { path = "../userio-max-adapter", optional = true }
+userio-yandex-adapter = { path = "../userio-yandex-adapter", optional = true }
 url = { version = "=2.5.9", optional = true }
 ureq = { version = "=2.12.1", optional = true }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }

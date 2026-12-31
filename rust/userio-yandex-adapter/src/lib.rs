@@ -2,6 +2,8 @@
 //! Messenger connector. A retained protected connector must establish the
 //! TLS WebSocket and own the fresh request IDs; no credential loading,
 //! active provider factory, mutation or production admission in this crate.
+mod selected_tls;
+pub use selected_tls::{open_selected_history, validate_cookie_header};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ pub enum ReadError {
     Authentication,
     Refused,
     Missing,
+    Changed,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Field {
@@ -210,6 +213,27 @@ pub fn read_history<S: Read + Write>(
     before: u64,
     limit: u8,
 ) -> Result<Value, ReadError> {
+    read_history_checked(
+        socket,
+        uid,
+        guid,
+        request_ids,
+        chat_id,
+        before,
+        limit,
+        &mut || Ok(()),
+    )
+}
+pub(crate) fn read_history_checked<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    uid: &str,
+    guid: &str,
+    request_ids: [&str; 2],
+    chat_id: &str,
+    before: u64,
+    limit: u8,
+    verify: &mut impl FnMut() -> Result<(), ReadError>,
+) -> Result<Value, ReadError> {
     if uid.is_empty()
         || !uid.bytes().all(|b| b.is_ascii_digit())
         || guid.is_empty()
@@ -228,7 +252,9 @@ pub fn read_history<S: Read + Write>(
         cfg.max_frame_size = Some(MAX_BYTES);
     });
     let deadline = Instant::now() + Duration::from_secs(35);
+    verify()?;
     subscribe(socket, deadline)?;
+    verify()?;
     let who = request(
         socket,
         deadline,
@@ -236,6 +262,7 @@ pub fn read_history<S: Read + Write>(
         "whoami",
         &json!({"RequestId":request_ids[0]}),
     )?;
+    verify()?;
     let user = who
         .get("UserInfo")
         .filter(|v| v.is_object())
@@ -253,7 +280,9 @@ pub fn read_history<S: Read + Write>(
     if before != 0 {
         query["MaxTimestamp"] = json!(before);
     }
+    verify()?;
     let response = request(socket, deadline, 2, "history", &query)?;
+    verify()?;
     let empty = Vec::new();
     let chats = match response.get("Chats") {
         None => &empty,
@@ -266,6 +295,7 @@ pub fn read_history<S: Read + Write>(
     }) {
         return Err(ReadError::Scope);
     }
+    verify()?;
     Ok(json!({"user":user,"chats":chats}))
 }
 
@@ -418,6 +448,30 @@ mod tests {
             ),
             Err(ReadError::Scope)
         );
+    }
+    #[test]
+    fn retained_source_change_stops_before_history() {
+        let mut socket = fixture("123", "fixture-peer");
+        let mut checks = 0;
+        let result = read_history_checked(
+            &mut socket,
+            "123",
+            "fixture-guid",
+            IDS,
+            "fixture-peer",
+            987,
+            20,
+            &mut || {
+                checks += 1;
+                if checks >= 3 {
+                    Err(ReadError::Changed)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, Err(ReadError::Changed));
+        assert_eq!(sent_packets(&socket.get_ref().sent).len(), 1);
     }
     #[test]
     fn exact_header_bounds_and_no_mutation() {

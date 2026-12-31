@@ -45,3 +45,30 @@ def test_actual_xiva_read_only_subscription_and_identity(monkeypatch):
     assert sent==[(1,"whoami",{})]
     source=ROOT/"rust/userio-yandex-adapter/src/lib.rs"
     assert source.exists() and "read_history" in source.read_text()
+
+def test_actual_yandex_registered_owner_local_route_and_fixed_cookie(monkeypatch,tmp_path):
+    from universal_userio.yandex import sync
+    from universal_userio.account_connections import ConnectorSecrets
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+    store=SQLiteUserIOStore(tmp_path/"fictional-yandex.db");svc=UserIOService(store,None,None)
+    owner=store.default_user_id
+    credentials={"uid":"123","guid":"fixture-guid","cookies":{"fixture":"synthetic"}}
+    def read(record,**kw):
+        assert record==credentials and kw=={"limit":1}
+        return {"user":{"Uid":"123","Guid":"fixture-guid","DisplayName":"Fixture"},"chats":[]}
+    monkeypatch.setattr(sync,"read",read)
+    vault=ConnectorSecrets(tmp_path/"fixture-vault")
+    try:
+        account,record=sync.connect(svc,user_id=owner,credentials=credentials,vault=vault)
+        assert account=="yandex:123"
+        row=next(a for a in store.accounts(user_id=owner) if a["id"]==account)
+        assert row["provider"]=="yandex" and row["enabled"] and "read" in row["capabilities"]
+        assert vault.load(row["credential_ref"],user_id=owner,provider="yandex")==record
+        with pytest.raises(PermissionError):vault.load(row["credential_ref"],user_id="foreign-owner",provider="yandex")
+        assert sync._read_command("1","foreign.invalid","fixture-python")==["fixture-python","-m","universal_userio.yandex.client"]
+        with pytest.raises(RuntimeError):sync._read_command("0","foreign.invalid","fixture-python")
+        assert "ssh" in sync._read_command("0","192.168.2.5","fixture-python")
+        source=ROOT/"rust/userio-read-store/src/configured_yandex_connected_source.rs"
+        assert source.exists() and "ProtectedVault" in source.read_text() and "RetainedCaSource" in source.read_text()
+    finally:store.close()

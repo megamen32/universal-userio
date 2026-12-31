@@ -18,6 +18,7 @@ gmail-mailbox-config = ["dep:toml", "userio-read-store/gmail-mailbox-config"]
 semantic-provider-endpoint = ["userio-read-store/semantic-provider-endpoint"]
 sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
 vk-native-provider-config = ["userio-read-store/vk-native-provider-config"]
+yandex-native-provider-config = ["userio-read-store/yandex-native-provider-config"]
 sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]
 configured-metadata-transport = ["userio-read-store/raw-http-transport"]
 
