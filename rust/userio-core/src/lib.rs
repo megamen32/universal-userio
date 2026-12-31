@@ -63,6 +63,39 @@ mod inbound_auth_contract;
 pub mod contact_projection;
 mod context_budget;
 mod draft_formatting;
+// Next-release ordinary adapter modules: compiled, not selected by a route.
+#[allow(dead_code)]
+mod email_read_adapter;
+#[allow(dead_code)]
+mod matrix_adapter_core;
+#[allow(dead_code)]
+mod whatsapp_read_adapter;
+#[allow(dead_code)]
+mod adapter_read_sdk;
+#[allow(dead_code)]
+mod gmail_poll_adapter;
+#[allow(dead_code)]
+mod yandex_messenger_adapter_core;
+#[allow(dead_code)]
+mod telemost_metadata_adapter;
+#[allow(dead_code)]
+mod telemost_metadata_http_bridge;
+#[allow(dead_code)]
+mod telegram_sdk_read;
+#[allow(dead_code)]
+mod telegram_whatsapp_sdk;
+#[allow(dead_code)]
+mod telegram_whatsapp_projection_commands;
+mod max_catalog_projection;
+mod vk_message_text;
+#[allow(dead_code)]
+mod dion_history_adapter;
+#[allow(dead_code)]
+mod dion_history_connector_v1;
+#[allow(dead_code)]
+mod matrix_yandex_adapter_commands;
+#[allow(dead_code)]
+mod mail_read_sdk_bridge;
 pub mod draft_edit_transition;
 pub mod draft_rejection_transition;
 mod delivery_command;

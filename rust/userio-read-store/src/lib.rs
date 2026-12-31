@@ -18,6 +18,15 @@ mod mcp_inbox_list;
 mod cursor_reads;
 mod message_history;
 mod message_reads;
+// Next-release captured VK read projection, no dispatcher or authority.
+#[allow(dead_code)]
+mod vk_captured_adapter;
+#[allow(dead_code)]
+mod sms_read_adapter;
+#[allow(dead_code)]
+mod sms_read_sdk_bridge;
+#[allow(dead_code)]
+mod vk_connector_v1_bridge;
 // Private ordinary stored history selection; no complete detail route or authority.
 #[allow(dead_code)]
 mod ordinary_stored_history;
