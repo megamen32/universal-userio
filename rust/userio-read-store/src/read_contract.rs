@@ -140,6 +140,20 @@ pub(crate) fn parse_claim_event_path(path: &str) -> Result<i64, HttpError> {
     if suffix.is_empty() || suffix.contains('/') {
         return Err(absent());
     }
+    parse_positive_event_integer(suffix)
+}
+
+/// Unlike claim-log GET, legacy preflight passes its complete suffix to
+/// int() without stripping slash delimiters or decoding escapes.
+pub(crate) fn parse_preflight_event_path(path: &str) -> Result<i64, HttpError> {
+    let suffix=path.strip_prefix("/v1/workspace/preflight/").ok_or_else(|| HttpError {
+        status: 404,
+        error: "not found".into(),
+    })?;
+    parse_positive_event_integer(suffix)
+}
+
+fn parse_positive_event_integer(suffix: &str) -> Result<i64, HttpError> {
     let text = suffix.trim();
     let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
         (true, rest)
@@ -337,4 +351,15 @@ fn legacy_inbox_channel_first_nonblank_without_normalization() {
     assert_eq!(legacy_http_inbox_channel(&[("channel"," gmail ")]), Some(" gmail "));
     assert_eq!(legacy_http_inbox_channel(&[("channel","legacy:unknown")]), Some("legacy:unknown"));
     assert_eq!(legacy_http_inbox_channel(&[("Channel","gmail"),("channel","MAIL")]), Some("MAIL"));
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_preflight_event_path_does_not_trim_slash_or_unquote() {
+    assert_eq!(parse_preflight_event_path("/v1/workspace/preflight/+1_000").unwrap(),1000);
+    assert_eq!(parse_preflight_event_path("/v1/workspace/preflight/٠١").unwrap(),1);
+    for path in ["/v1/workspace/preflight/1/","/v1/workspace/preflight//1",
+        "/v1/workspace/preflight/%31","/v1/workspace/preflight/0","/v1/workspace/preflight/"] {
+        assert_eq!(parse_preflight_event_path(path).unwrap_err().status,400);
+    }
 }

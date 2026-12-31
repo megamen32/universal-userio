@@ -285,6 +285,8 @@ mod workspace_draft_request;
 // Private scoped workspace policy reader, no AI or listener authority.
 #[allow(dead_code)]
 mod workspace_chat_policy_reader;
+mod workspace_automatic_preflight;
+mod workspace_automatic_preflight_contract;
 // Explicit startup configuration only; not a readiness or authority adapter.
 #[allow(dead_code)]
 mod read_startup_config;

@@ -2842,3 +2842,75 @@ fn actual_primary_channels_read_attachment_metadata_opt_out_and_audio_only() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn configured_automatic_preflight_get_exact_reason_precedence_and_owner_refusal() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE INDEX workspace_events_user_seq_idx ON workspace_events(user_id,seq);
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+        ('fictional-configured-owner','allow','allow','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','bot','bot','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','chatgpt','chatgpt','route','chatgpt:fixture','sender',1,'chatgpt:fixture','normal','direct'),
+        ('fictional-configured-owner','auto','auto','route','telegram','sender',1,'telegram:10','8810909089','direct'),
+        ('fictional-configured-owner','read','read','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','deleted','deleted','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','replied','replied','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','policy','policy','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-configured-owner','not-eligible','not-eligible','route','telegram','sender',1,'telegram:10','normal','direct'),
+        ('fictional-other-owner','foreign','foreign','route','telegram','foreign',1,'telegram:10','normal','direct');
+        INSERT INTO workspace_policy_defaults(user_id,conversation_kind,enabled,updated_at)
+        VALUES ('fictional-configured-owner','direct',1,0);
+        INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason,created_at,updated_at)
+        VALUES ('fictional-configured-owner','policy','ignore','fixture',0,0);
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,direction,sender_is_bot,provider_read,deleted_at) VALUES
+        ('fictional-configured-owner','telegram','allow','allow','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-configured-owner','telegram','bot','bot','sender','opaque',1,'incoming',1,1,NULL),
+        ('fictional-configured-owner','chatgpt:fixture','cg','chatgpt','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-configured-owner','telegram','auto','auto','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-configured-owner','telegram','read','read','sender','opaque',1,'incoming',0,1,NULL),
+        ('fictional-configured-owner','telegram','deleted','deleted','sender','opaque',1,'incoming',0,1,2),
+        ('fictional-configured-owner','telegram','replied-in','replied','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-configured-owner','telegram','replied-out','replied','sender','opaque',2,'outgoing',0,0,NULL),
+        ('fictional-configured-owner','telegram','policy','policy','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-configured-owner','telegram','no-eligible','not-eligible','sender','opaque',1,'incoming',0,0,NULL),
+        ('fictional-other-owner','telegram','foreign','foreign','foreign','opaque',1,'incoming',0,0,NULL);
+        INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id,eligible,reconciled) VALUES
+        (1,'fictional-configured-owner','telegram','allow','allow',1,0),
+        (2,'fictional-configured-owner','telegram','bot','bot',1,0),
+        (3,'fictional-configured-owner','chatgpt:fixture','cg','chatgpt',1,0),
+        (4,'fictional-configured-owner','telegram','auto','auto',1,0),
+        (5,'fictional-configured-owner','telegram','read','read',1,0),
+        (6,'fictional-configured-owner','telegram','deleted','deleted',1,0),
+        (7,'fictional-configured-owner','telegram','replied-in','replied',1,0),
+        (8,'fictional-configured-owner','telegram','policy','policy',1,0),
+        (9,'fictional-configured-owner','telegram','no-eligible','not-eligible',0,0),
+        (10,'fictional-other-owner','telegram','foreign','foreign',1,0);").unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let get = |target: &str, headers: &str| {
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
+    };
+    let route="/v1/workspace/preflight/1";
+    assert_eq!(get(route,&good).body,json!({"error":"service account with read capability required"}));
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
+    db.execute("UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='automatic_ai_paused'", []).unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    for (event,reason) in [(1,""),(2,"automated_source"),(3,"automated_source"),(4,"automated_source"),(5,"already_read"),(6,"source_deleted"),(7,"owner_already_replied"),(8,"workspace_policy_denied"),(9,"workspace_policy_denied")] {
+        let reply=get(&format!("/v1/workspace/preflight/{event}?user_id=fictional-other-owner"),&good);
+        assert_eq!((reply.status,reply.body),(200,json!({"needed":reason.is_empty(),"reason":reason,"event_seq":event})));
+    }
+    assert_eq!(get("/v1/workspace/preflight/10",&good).status,503);
+    assert_eq!(get("/v1/workspace/preflight/1/",&good).status,400);
+    assert_eq!(get(route,"Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST",route,&good).unwrap()).unwrap().status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='automatic_ai_paused'", []).unwrap();
+    drop(db);
+    assert_eq!(get("/v1/workspace/preflight/2",&good).body,json!({"needed":false,"reason":"automatic_ai_paused","event_seq":2}));
+    drop(transport);
+}

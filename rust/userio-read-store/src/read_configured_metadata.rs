@@ -31,6 +31,7 @@ enum ConfiguredMetadataTarget {
     AnalysisPolicy,
     WorkspaceEvents,
     WorkspaceClaimLog,
+    WorkspacePreflight,
     Inbox,
     SourceCursor,
     Accounts,
@@ -58,6 +59,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
+            _ if raw_target.starts_with("/v1/workspace/preflight/") => Some(Self::WorkspacePreflight),
             _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
             _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
@@ -87,6 +89,7 @@ impl ConfiguredMetadataTarget {
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
+            Self::WorkspacePreflight => "/v1/workspace/preflight/",
             Self::Inbox => "/v1/inbox",
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
@@ -101,7 +104,7 @@ impl ConfiguredMetadataTarget {
     fn matches_raw(self, raw_target: &str, parsed: &ParsedReadTarget<'_>) -> bool {
         if matches!(
             self,
-            Self::SecretaryJob | Self::WorkspaceClaimLog | Self::SourceCursor
+            Self::SecretaryJob | Self::WorkspaceClaimLog | Self::WorkspacePreflight | Self::SourceCursor
         ) {
             return parsed.path.starts_with(self.raw_target());
         }
@@ -147,6 +150,7 @@ impl ConfiguredMetadataTarget {
             | Self::AnalysisPolicy
             | Self::WorkspaceEvents
             | Self::WorkspaceClaimLog
+            | Self::WorkspacePreflight
             | Self::Inbox
             | Self::SourceCursor
             | Self::SecretaryJob
@@ -173,6 +177,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
+            | ConfiguredMetadataTarget::WorkspacePreflight
             | ConfiguredMetadataTarget::Inbox
             | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
@@ -644,9 +649,14 @@ impl NativeReadRuntimeHandle {
                 .into(),
             );
         }
-        if matches!(bound.target, ConfiguredMetadataTarget::WorkspaceClaimLog | ConfiguredMetadataTarget::Inbox) {
+        if matches!(
+            bound.target,
+            ConfiguredMetadataTarget::WorkspaceClaimLog
+                | ConfiguredMetadataTarget::WorkspacePreflight
+                | ConfiguredMetadataTarget::Inbox
+        ) {
             use crate::{
-                read_contract::{legacy_http_inbox_channel, parse_claim_event_path},
+                read_contract::{legacy_http_inbox_channel, parse_claim_event_path, parse_preflight_event_path},
                 workspace_chat_policy::ReadCapabilityFact,
                 workspace_chat_policy_reader::claim_log::ClaimLogReadError,
                 workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
@@ -658,14 +668,21 @@ impl NativeReadRuntimeHandle {
             if !capabilities.read {
                 return Ok(NativeReadReply {
                     status: 403,
-                    body: json!({"error":"read_capability_disabled"}),
+                    body: json!({"error":if bound.target == ConfiguredMetadataTarget::WorkspacePreflight {
+                        "service account with read capability required"
+                    } else { "read_capability_disabled" }}),
                 }
                 .into());
             }
             // The claim handler's error ordering stays unchanged. Inbox
             // has no integer selector and only its exact parsed channel.
-            let event_seq = if bound.target == ConfiguredMetadataTarget::WorkspaceClaimLog {
-                match parse_claim_event_path(bound.parsed.path) {
+            let event_seq = if bound.target != ConfiguredMetadataTarget::Inbox {
+                let selection = if bound.target == ConfiguredMetadataTarget::WorkspacePreflight {
+                    parse_preflight_event_path(bound.parsed.path)
+                } else {
+                    parse_claim_event_path(bound.parsed.path)
+                };
+                match selection {
                     Ok(value) => Some(value),
                     Err(err) => {
                         return Ok(NativeReadReply {
@@ -709,6 +726,13 @@ impl NativeReadRuntimeHandle {
                 snapshot.commit().map_err(|_| unavailable())?;
                 return Ok(NativeReadReply { status: 200, body }.into());
             };
+            if bound.target == ConfiguredMetadataTarget::WorkspacePreflight {
+                let body = store.configured_automatic_preflight_in_snapshot(
+                    &owner, event_seq, ReadCapabilityFact::Enabled, &snapshot,
+                ).map_err(|_| unavailable())?;
+                snapshot.commit().map_err(|_| unavailable())?;
+                return Ok(NativeReadReply { status: 200, body }.into());
+            }
             validate_workspace_claims_read_snapshot(&snapshot).map_err(|_| unavailable())?;
             let reply = match ReadStore::workspace_claim_log_read_in_snapshot(
                 &owner,

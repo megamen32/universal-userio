@@ -134,9 +134,25 @@ impl ReadStore {
         message_id: &str,
     ) -> Result<Vec<OwnerOutgoingMetadata>, OwnerMessagesAfterError> {
         let snapshot = self.connection.unchecked_transaction()?;
-        let result = read_snapshot(&snapshot, owner, conversation_id, message_id);
+        let result = Self::owner_messages_after_metadata_in_snapshot(
+            owner,
+            conversation_id,
+            message_id,
+            &snapshot,
+        );
         snapshot.rollback()?;
         result
+    }
+
+    /// Same exact bounded legacy observation for a caller retaining one
+    /// already admitted owner snapshot. This does not read message bodies.
+    pub(crate) fn owner_messages_after_metadata_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        conversation_id: &str,
+        message_id: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Vec<OwnerOutgoingMetadata>, OwnerMessagesAfterError> {
+        read_snapshot(snapshot, owner, conversation_id, message_id)
     }
 }
 
