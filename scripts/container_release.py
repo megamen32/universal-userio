@@ -723,6 +723,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_claim_transition_tests.rs',
     'rust/userio-read-store/src/workspace_claim_transition_update.sql',
     'rust/userio-read-store/src/workspace_default_effect.rs',
+    'rust/userio-read-store/src/workspace_default_effect_tests.rs',
     'rust/userio-read-store/src/workspace_default_effect_bot_remaining.sql',
     'rust/userio-read-store/src/workspace_default_effect_denied_remaining.sql',
     'rust/userio-read-store/src/workspace_default_effect_selected.sql',
