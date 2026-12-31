@@ -43,28 +43,38 @@ pub(super) enum SelectedIngressAccount<'a> {
         account_ref: &'a str,
         credential_ref: &'a str,
     },
+    Matrix {
+        account_ref: &'a str,
+        credential_ref: &'a str,
+        own_user: &'a str,
+    },
 }
 impl SelectedIngressAccount<'_> {
     fn account_ref(&self) -> &str {
         match self {
-            Self::Max { account_ref, .. } | Self::Gmail { account_ref, .. } => account_ref,
+            Self::Max { account_ref, .. }
+            | Self::Gmail { account_ref, .. }
+            | Self::Matrix { account_ref, .. } => account_ref,
         }
     }
     fn credential_ref(&self) -> &str {
         match self {
-            Self::Max { credential_ref, .. } | Self::Gmail { credential_ref, .. } => credential_ref,
+            Self::Max { credential_ref, .. }
+            | Self::Gmail { credential_ref, .. }
+            | Self::Matrix { credential_ref, .. } => credential_ref,
         }
     }
     fn provider(&self) -> &str {
         match self {
             Self::Max { .. } => "max",
             Self::Gmail { .. } => "email",
+            Self::Matrix { .. } => "matrix",
         }
     }
     fn source(&self) -> &str {
         match self {
             Self::Max { .. } => "max",
-            Self::Gmail { account_ref, .. } => account_ref,
+            Self::Gmail { account_ref, .. } | Self::Matrix { account_ref, .. } => account_ref,
         }
     }
     fn valid_key(&self, peer: &str, id: &str) -> bool {
@@ -82,6 +92,23 @@ impl SelectedIngressAccount<'_> {
                     && canonical_peer(peer_id)
                     && peer == *peer_id
                     && id.strip_prefix(&prefix).is_some_and(canonical_positive)
+            }
+            Self::Matrix {
+                account_ref,
+                own_user,
+                ..
+            } => {
+                let valid = account_ref.strip_prefix("matrix:").is_some_and(|v| {
+                    v.len() == 28
+                        && v.bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                });
+                valid
+                    && canonical_matrix_user(own_user)
+                    && canonical_matrix_room(peer)
+                    && id
+                        .strip_prefix(&format!("{peer}:"))
+                        .is_some_and(|event| matrix_lexeme(event, '$'))
             }
             Self::Gmail { account_ref, .. } => {
                 let valid = account_ref.strip_prefix("email:").is_some_and(|v| {
@@ -108,6 +135,22 @@ fn canonical_positive(raw: &str) -> bool {
 }
 fn canonical_peer(raw: &str) -> bool {
     raw.parse::<i64>().is_ok_and(|v| v.to_string() == raw)
+}
+
+fn matrix_lexeme(raw: &str, prefix: char) -> bool {
+    raw.len() > 1
+        && raw.len() <= 1024
+        && raw.starts_with(prefix)
+        && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+fn canonical_matrix_room(raw: &str) -> bool {
+    matrix_lexeme(raw, '!')
+}
+fn canonical_matrix_user(raw: &str) -> bool {
+    matrix_lexeme(raw, '@')
+        && raw
+            .split_once(':')
+            .is_some_and(|(local, server)| local.len() > 1 && !server.is_empty())
 }
 
 /// Normalized text row from actual selected provider observation. Attachment
@@ -155,6 +198,12 @@ fn account_current(
         || rows.next()?.is_some()
     {
         return Err(InboundWriteError::Scope);
+    }
+    if let SelectedIngressAccount::Matrix { own_user, .. } = account {
+        let display: String = db.query_row("SELECT display_name FROM main.provider_accounts WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY", params![owner, account.account_ref()], |r|r.get(0))?;
+        if display != own_user || !canonical_matrix_user(own_user) {
+            return Err(InboundWriteError::Scope);
+        }
     }
     Ok(())
 }
@@ -247,6 +296,14 @@ fn apply_row(
     }
     if matches!(account, SelectedIngressAccount::Gmail { .. }) && row.sender != row.peer_id {
         return Err(Scope);
+    }
+    if let SelectedIngressAccount::Matrix { own_user, .. } = account {
+        if !canonical_matrix_user(row.sender)
+            || (row.direction == "outgoing") != (row.sender == own_user)
+            || row.attachments_present
+        {
+            return Err(Scope);
+        }
     }
     if row.peer_id.is_empty()
         || row.sender.is_empty()

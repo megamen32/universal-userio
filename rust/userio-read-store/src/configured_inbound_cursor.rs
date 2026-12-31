@@ -15,6 +15,10 @@ pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
     },
     /// Exact selected initial empty mailbox observation, never a normal
     /// message-page UID candidate. Only the sealed provider chooses this.
+    Matrix {
+        prior: Option<&'a str>,
+        candidate: Option<&'a str>,
+    },
     GmailEmptyInitial {
         prior: Option<&'a str>,
         candidate: &'a str,
@@ -175,6 +179,23 @@ pub(super) fn prepare_cursor(
                 format!("source_cursor:{account_ref}"),
                 prior,
                 Some(candidate.to_owned()),
+            )
+        }
+        (
+            SelectedIngressAccount::Matrix { account_ref, .. },
+            SelectedPageCursor::Matrix { prior, candidate },
+        ) => {
+            // Matrix sync tokens are opaque. Preserve exact provider
+            // next_batch, including punctuation, never parse or synthesize.
+            if prior.is_some_and(|v| v.len() > 64 * 1024)
+                || candidate.is_some_and(|v| v.is_empty() || v.len() > 64 * 1024)
+            {
+                return Err(Scope);
+            }
+            (
+                format!("source_cursor:{account_ref}"),
+                prior,
+                candidate.map(str::to_owned),
             )
         }
         _ => return Err(Scope),

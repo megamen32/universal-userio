@@ -114,7 +114,10 @@ pub(super) fn prepare_attachment_page(
     {
         return Err(Conflict);
     }
-    if matches!(account, SelectedIngressAccount::Gmail { .. }) {
+    if matches!(
+        account,
+        SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. }
+    ) {
         if msg.attachments_present || !row.attachments.is_empty() {
             return Err(Unsupported);
         }

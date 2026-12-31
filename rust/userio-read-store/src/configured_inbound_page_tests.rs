@@ -552,3 +552,121 @@ fn actual_ordinary_listener_queue_acceptance_and_rollback() {
     assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name='post_ingress_listener_queue'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert_eq!(db.query_row("SELECT COUNT(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
+
+#[test]
+fn actual_matrix_complete_rows_room_identity_and_opaque_cursor() {
+    let mut db = fixture();
+    db.execute_batch("ALTER TABLE provider_accounts ADD COLUMN display_name TEXT;
+        INSERT INTO provider_accounts(user_id,id,provider,enabled,can_read,credential_ref,display_name) VALUES('owner','matrix:0000000000000000000000000001','matrix',1,1,'connector:fixture','@owner:fixture.invalid');").unwrap();
+    let account = SelectedIngressAccount::Matrix {
+        account_ref: "matrix:0000000000000000000000000001",
+        credential_ref: "connector:fixture",
+        own_user: "@owner:fixture.invalid",
+    };
+    let make = |id: &'static str,
+                peer: &'static str,
+                sender: &'static str,
+                direction: &'static str| CompleteTextIngressRow {
+        message: InboundMessageRow {
+            message_id: id,
+            peer_id: peer,
+            sender,
+            body: "  fixture  ",
+            direction,
+            received_at: 1.0,
+            sender_is_bot: false,
+            edited_at: None,
+            provider_read: None,
+            provider_reply_to: "",
+            provider_thread_id: "",
+            reconciliation: true,
+            attachments_present: false,
+        },
+        sender_name: "",
+        conversation_title: "",
+        conversation_kind: "unknown",
+        attachments: &[],
+    };
+    let rows = [
+        make(
+            "!one:fixture.invalid:$one",
+            "!one:fixture.invalid",
+            "@sender:fixture.invalid",
+            "incoming",
+        ),
+        make(
+            "!one:fixture.invalid:$two",
+            "!one:fixture.invalid",
+            "@owner:fixture.invalid",
+            "outgoing",
+        ),
+        make(
+            "!two:fixture.invalid:$three",
+            "!two:fixture.invalid",
+            "@sender:fixture.invalid",
+            "incoming",
+        ),
+    ];
+    let tx = db.transaction().unwrap();
+    let receipt =
+        stage_complete_text_rows(&tx, "owner", account, &rows, &mut || Ok(100.0)).unwrap();
+    assert_eq!(receipt.counts(), (3, 0, 0));
+    let rooms: Vec<(String, String, String)> = {
+        let mut s=tx.prepare("SELECT peer_id,conversation_kind,route_id FROM conversations WHERE source='matrix:0000000000000000000000000001' ORDER BY peer_id").unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rooms,
+        vec![
+            (
+                "!one:fixture.invalid".into(),
+                "unknown".into(),
+                "matrix-read-only".into()
+            ),
+            (
+                "!two:fixture.invalid".into(),
+                "unknown".into(),
+                "matrix-read-only".into()
+            )
+        ]
+    );
+    let cursor = prepare_cursor(
+        &tx,
+        "owner",
+        account,
+        SelectedPageCursor::Matrix {
+            prior: None,
+            candidate: Some("opaque:/+?=sync"),
+        },
+        &rows,
+    )
+    .unwrap();
+    apply_cursor(&tx, "owner", cursor, 101.0).unwrap();
+    tx.commit().unwrap();
+    db.execute(
+        "UPDATE conversations SET conversation_kind='group' WHERE peer_id='!one:fixture.invalid'",
+        [],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    assert!(stage_complete_text_rows(&tx, "owner", account, &rows, &mut || Ok(200.0)).is_ok());
+    let kind: String = tx
+        .query_row(
+            "SELECT conversation_kind FROM conversations WHERE peer_id='!one:fixture.invalid'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "group");
+    let wrong = make(
+        "!other:fixture.invalid:$bad",
+        "!one:fixture.invalid",
+        "@sender:fixture.invalid",
+        "incoming",
+    );
+    assert!(stage_complete_text_rows(&tx, "owner", account, &[wrong], &mut || Ok(200.0)).is_err());
+    tx.rollback().unwrap();
+}

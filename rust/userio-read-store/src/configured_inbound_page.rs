@@ -44,6 +44,7 @@ struct ReceiptScope {
     source: String,
     credential_reference: String,
     peer: Option<String>,
+    matrix_own_user: Option<String>,
 }
 impl ReceiptScope {
     fn capture(
@@ -66,7 +67,13 @@ impl ReceiptScope {
             credential_reference: account.credential_ref().to_owned(),
             peer: match account {
                 SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id.to_owned()),
-                SelectedIngressAccount::Gmail { .. } => None,
+                SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } => {
+                    None
+                }
+            },
+            matrix_own_user: match account {
+                SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user.to_owned()),
+                _ => None,
             },
         }
     }
@@ -91,7 +98,13 @@ impl ReceiptScope {
             && self.peer.as_deref()
                 == match account {
                     SelectedIngressAccount::Max { peer_id, .. } => Some(peer_id),
-                    SelectedIngressAccount::Gmail { .. } => None,
+                    SelectedIngressAccount::Gmail { .. }
+                    | SelectedIngressAccount::Matrix { .. } => None,
+                }
+            && self.matrix_own_user.as_deref()
+                == match account {
+                    SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user),
+                    _ => None,
                 }
     }
 }

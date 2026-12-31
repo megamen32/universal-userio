@@ -28,6 +28,12 @@ fn canonical_key(
             }
             (peer, "", "")
         }
+        SelectedIngressAccount::Matrix { .. } => {
+            if !super::canonical_matrix_room(peer) {
+                return Err(Scope);
+            }
+            (peer, "", "")
+        }
         SelectedIngressAccount::Gmail { .. } => {
             if !peer.is_ascii()
                 || userio_core::native_himalaya_sender::canonical_sender_address(peer)
@@ -89,7 +95,9 @@ fn require_scope(
 ) -> Result<(), InboundWriteError> {
     use InboundWriteError::Scope;
     let peer_matches = match account {
-        SelectedIngressAccount::Max { .. } => actual.peer == peer,
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => {
+            actual.peer == peer
+        }
         SelectedIngressAccount::Gmail { .. } => {
             actual.peer.is_empty()
                 || actual.peer == peer
@@ -157,7 +165,7 @@ pub(super) fn conversation(
     peer: &str,
 ) -> Result<String, InboundWriteError> {
     let existing = resolve(db, owner, account, peer)?.ok_or(InboundWriteError::Unsupported)?;
-    if existing.kind == "unknown" {
+    if existing.kind == "unknown" && !matches!(account, SelectedIngressAccount::Matrix { .. }) {
         return Err(InboundWriteError::Unsupported);
     }
     Ok(existing.id)
@@ -193,6 +201,7 @@ fn policy_for(
             match account {
                 SelectedIngressAccount::Max { .. } => "max",
                 SelectedIngressAccount::Gmail { .. } => "email-read-only",
+                SelectedIngressAccount::Matrix { .. } => "matrix-read-only",
             }
             .to_owned(),
             "approve".to_owned(),
@@ -269,13 +278,22 @@ pub(super) fn ensure_first_contact(
         || row.sender.is_empty()
         || !account.valid_key(row.peer_id, row.message_id)
         || !matches!(row.direction, "incoming" | "outgoing")
-        || !matches!(kind, "direct" | "group")
+        || if matches!(account, SelectedIngressAccount::Matrix { .. }) {
+            kind != "unknown"
+        } else {
+            !matches!(kind, "direct" | "group")
+        }
         || matches!(account, SelectedIngressAccount::Gmail { .. })
             && (kind != "direct" || row.sender != row.peer_id)
     {
         return Err(Scope);
     }
     if let Some(existing) = resolve(db, owner, account, row.peer_id)? {
+        // Connected Matrix has no actual room kind beyond legacy unknown.
+        // Preserve any existing user/provider-known kind and policy.
+        if matches!(account, SelectedIngressAccount::Matrix { .. }) {
+            return Ok(existing.id);
+        }
         if existing.kind == "unknown" {
             return promote_unknown_kind(db, owner, account, row.peer_id, existing, kind);
         }
@@ -298,7 +316,7 @@ pub(super) fn ensure_first_contact(
     }
     let policy = policy_for(db, owner, account, row.sender)?;
     let stored_peer = match account {
-        SelectedIngressAccount::Max { .. } => row.peer_id,
+        SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Matrix { .. } => row.peer_id,
         SelectedIngressAccount::Gmail { .. } => "",
     };
     if db.execute(
