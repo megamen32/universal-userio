@@ -31,9 +31,10 @@ def test_actual_legacy_auto_reply_schema_and_exact_owner_ordered_get():
 def test_personal_rest_rule_list_has_exact_service_denial_and_actual_native_capability():
     direct=(RUST/"read_staged_direct_metadata.rs").read_text().split("fn direct_target",1)[1]
     assert "ConfiguredMetadataTarget::AutoReplyRules" in direct
-    source=(RUST/"read_configured_metadata.rs").read_text()
-    assert 'bound.target==ConfiguredMetadataTarget::AutoReplyRules' in source and "personal_login_required" in source
-    assert "selected_target==ConfiguredMetadataTarget::AutoReplyRules" in source
-    assert "auto_reply_rules_in_snapshot(" in source
+    completion=(RUST/"read_configured_metadata_completion.rs").read_text()
+    dispatch=(RUST/"read_configured_metadata_owner_dispatch.rs").read_text()
+    assert "bound.target==ConfiguredMetadataTarget::AutoReplyRules" in "".join(completion.split()) and "personal_login_required" in completion
+    assert "selected_target==ConfiguredMetadataTarget::AutoReplyRules" in "".join(dispatch.split())
+    assert "auto_reply_rules_in_snapshot(" in dispatch
     assert '"chatgpt_live":false' in (RUST/"auto_reply_schema.rs").read_text()
     assert "stage_auto_reply_schema(tx)" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
