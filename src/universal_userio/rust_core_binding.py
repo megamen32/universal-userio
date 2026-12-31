@@ -167,6 +167,18 @@ def native_matrix_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_pcm_convert_for(evaluate):
+    """Fixed conversion of already decoded speech PCM."""
+    selected = _native_companion_for(evaluate, "speech_pcm_convert")
+    return selected[1] if selected is not None else None
+
+
+def native_speech_pcm_quality_for(evaluate):
+    """Fixed speech readiness validation of the existing 8k copy."""
+    selected = _native_companion_for(evaluate, "speech_pcm_quality")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_prepared_registry_for(evaluate):
     """Fixed factory for existing voice producer's prepared registry."""
     selected = _native_companion_for(evaluate, "voice_prepared_registry")

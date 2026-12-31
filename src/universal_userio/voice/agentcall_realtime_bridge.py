@@ -1289,13 +1289,8 @@ def wav_to_native_pcm(content: bytes) -> SpeechPCM:
     with wave.open(io.BytesIO(content), "rb") as wav:
         channels, width, rate = wav.getnchannels(), wav.getsampwidth(), wav.getframerate()
         pcm = wav.readframes(wav.getnframes())
-    if width != 2:
-        pcm = audioop.lin2lin(pcm, width, 2)
-    if channels == 2:
-        pcm = audioop.tomono(pcm, 2, 0.5, 0.5)
-    elif channels != 1:
-        raise ValueError(f"unsupported WAV channel count: {channels}")
-    return SpeechPCM(pcm,rate)
+    from universal_userio.voice.agentcall_speech_pcm import convert_speech_pcm
+    return SpeechPCM(convert_speech_pcm(pcm, width, channels),rate)
 
 
 def wav_to_pcm8k(content: bytes) -> bytes:
@@ -2705,20 +2700,19 @@ class CallController:
         # stubs for long texts). Short words can legitimately last less than
         # one second; energy checks still reject silence. Keep a text-scaled
         # floor for long answers without rejecting audible short replies.
-        floor = 30000
-        if text:
-            floor = max(3200, min(60000, len(text) * 450))
         # Preserve the original 8k duration/energy policy using a validation
         # copy. The native samples returned here reach atempo unchanged.
         checked=pcm
         rate=getattr(pcm,'sample_rate',8000)
         if rate != 8000:checked,_=resample_pcm16(pcm,rate,8000,None)
-        if len(checked) < floor:
+        from universal_userio.voice.agentcall_speech_pcm import speech_pcm_quality
+        decision, floor = speech_pcm_quality(len(pcm), checked, len(text) if text else 0)
+        if decision == 1:
             raise ValueError(
                 f"{tag}: stub audio ({len(checked) // 2} samples, floor {floor // 2})")
-        if len(pcm) % 2 or audioop.rms(checked, 2) < 50 or audioop.max(checked, 2) < 200:
+        if decision == 2:
             raise ValueError(f"{tag}: silent or invalid PCM")
-        if len(checked) > 960000:
+        if decision == 3:
             raise ValueError(f'{tag}: voice PCM exceeds the 60-second buffer capacity')
         return pcm
 

@@ -54,7 +54,7 @@ def select_native(monkeypatch, states):
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION", "rust")
     monkeypatch.setitem(sys.modules, "_userio_core", SimpleNamespace(
         evaluate=lambda _: None, voice_gateway_lifecycle=TrackingLifecycle,
-        voice_prepared_registry=factory))
+        voice_prepared_registry=factory, speech_pcm_quality=lambda *_: (0, 3200)))
 
 
 def test_selected_controller_owns_actual_preparation_prune_and_audio_consumption(monkeypatch):
