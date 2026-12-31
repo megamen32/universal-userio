@@ -142,3 +142,18 @@ def test_real_docker_role_stop_order_and_pre_candidate_rollback(tmp_path):
         ("docker","start",plan.backend_id),("docker","start",plan.voice_id)]
     assert actions[-2:] == [("health",),("voice","open")]
     assert (receipt/"legacy-restarted.json").is_file()
+
+
+def test_stage_only_candidate_never_admits_promotion(tmp_path, monkeypatch):
+    from scripts import native_writer_promotion as promotion
+    plan, _, _ = fixture(tmp_path)
+    receipt = tmp_path / "candidate"
+    receipt.mkdir(mode=0o700)
+    value = {"status":"stage_candidate_running","runtime_activation":"stage_only","production_ready":False,
+             "revision":plan.revision,"image_id":"sha256:"+"f"*64,"container_id":"1"*64,
+             "binary_sha256":"2"*64,"source_backup_sha256":"3"*64,
+             "activation_intent_sha256":"4"*64,"activated_receipt_sha256":"5"*64,"loopback_port":19000}
+    cutover._write_private_receipt(receipt,"candidate-receipt.json",value)
+    monkeypatch.setattr(promotion.candidate,"_inspect",lambda *_:pytest.fail("stage-only receipt cannot reach Docker inspection"))
+    with pytest.raises(RuntimeError,match="full native"):
+        promotion.verify_promotion_preflight(plan,receipt,repo=tmp_path,git_argv=lambda *args:None)
