@@ -41,7 +41,8 @@ class NamedDotRoute(unittest.TestCase):
         self.assertIsNone(dot.named_phone_dot("1" + SECOND))
         for bad in (f"{SECOND} on\n", f"{SECOND} Missing\n", f"{SECOND} First\n",
                     f"{SECOND} Second\n{SECOND} Second\n",
-                    f"{SECOND} First\n{SECOND} Second\n"):
+                    f"{SECOND} First\n{SECOND} Second\n",
+                    f"{SECOND} Second\n{UNKNOWN} Second\n"):
             self.mapping.write_text(bad)
             with self.assertRaisesRegex(ValueError, "named_dot_route_unavailable"):
                 dot.named_phone_dot(SECOND)

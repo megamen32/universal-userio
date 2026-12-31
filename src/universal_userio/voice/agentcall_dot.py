@@ -82,6 +82,7 @@ def named_phone_dot(caller_digits: str) -> Dot | None:
     except (OSError, UnicodeError):
         raise ValueError("named_dot_route_unavailable") from None
     routes = {}
+    names = set()
     for line in lines:
         if not line.strip():
             continue
@@ -92,9 +93,10 @@ def named_phone_dot(caller_digits: str) -> Dot | None:
         # The private map uses canonical normalized ASCII digits only.
         if (not re.fullmatch(r"[1-9][0-9]{7,14}", number)
                 or (len(number) == 11 and number.startswith("8"))
-                or name == "on" or number in routes):
+                or name == "on" or number in routes or name in names):
             raise ValueError("named_dot_route_unavailable")
         routes[number] = name
+        names.add(name)
     name = routes.get(caller_digits)
     if name is None:
         return None
