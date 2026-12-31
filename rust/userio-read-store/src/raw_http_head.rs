@@ -171,7 +171,7 @@ fn parse_head_for(
             BodyPolicy::WebSessionLogin if method!="POST" || target!="/auth/session" => return Err(UnsupportedRoute),
             BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
-            BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send"|"/v1/preferences/reading") => return Err(UnsupportedRoute),
+            BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send"|"/v1/preferences/reading"|"/v1/preferences/ai") => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryProgress if method!="POST" || !secretary_progress_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryDeep if method!="POST" || !secretary_deep_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::ConversationAccountPin if method!="POST" || target!="/v1/conversations/set-account" => return Err(UnsupportedRoute),
@@ -616,7 +616,7 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WebSessionLogin)?;
         if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
         Ok(RawDispatch::WebSessionLogin(PendingPrimaryMcp {stream,deadline,pending}))
-    } else if [b"POST /v1/preferences/capabilities HTTP/1.1\r\n".as_slice(),b"POST /v1/preferences/capabilities HTTP/1.0\r\n",b"POST /v1/preferences/send HTTP/1.1\r\n",b"POST /v1/preferences/send HTTP/1.0\r\n",b"POST /v1/preferences/reading HTTP/1.1\r\n",b"POST /v1/preferences/reading HTTP/1.0\r\n"].iter().any(|line|head.starts_with(line)) {
+    } else if [b"POST /v1/preferences/capabilities HTTP/1.1\r\n".as_slice(),b"POST /v1/preferences/capabilities HTTP/1.0\r\n",b"POST /v1/preferences/send HTTP/1.1\r\n",b"POST /v1/preferences/send HTTP/1.0\r\n",b"POST /v1/preferences/reading HTTP/1.1\r\n",b"POST /v1/preferences/reading HTTP/1.0\r\n",b"POST /v1/preferences/ai HTTP/1.1\r\n",b"POST /v1/preferences/ai HTTP/1.0\r\n"].iter().any(|line|head.starts_with(line)) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PreferencesWrite)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::PreferencesWrite(PendingPrimaryMcp{stream,deadline,pending}))

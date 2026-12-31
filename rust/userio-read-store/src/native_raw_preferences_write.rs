@@ -38,6 +38,17 @@ fn patch(path: &str, body: &Value) -> Result<BTreeMap<&'static str, bool>, Nativ
         .as_object()
         .ok_or_else(|| reply(400, "JSON object required"))?;
     let mut result = BTreeMap::new();
+    if path == "/v1/preferences/ai" {
+        if obj.len() != 1 || !obj.contains_key("paused") {
+            return Err(reply(400, "paused boolean required"));
+        }
+        let paused = obj
+            .get("paused")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| reply(400, "paused must be a boolean"))?;
+        result.insert("automatic_ai_paused", paused);
+        return Ok(result);
+    }
     if path == "/v1/preferences/reading" {
         let enabled = obj
             .get("auto_read")
@@ -76,7 +87,7 @@ fn patch(path: &str, body: &Value) -> Result<BTreeMap<&'static str, bool>, Nativ
 type ScopeRows = BTreeMap<String, (String, f64)>;
 fn observe(db: &Connection, owner: &str) -> Result<ScopeRows, NativeReadReply> {
     validate_preference_schema(db).map_err(|_| unavailable())?;
-    let mut stmt=db.prepare("SELECT key,value,updated_at FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key COLLATE BINARY IN ('capability:read','capability:subscribe','capability:download','capability:send','send_enabled','auto_read')").map_err(|_|unavailable())?;
+    let mut stmt=db.prepare("SELECT key,value,updated_at FROM main.user_preferences WHERE user_id=?1 COLLATE BINARY AND key COLLATE BINARY IN ('capability:read','capability:subscribe','capability:download','capability:send','send_enabled','auto_read','automatic_ai_paused')").map_err(|_|unavailable())?;
     let rows = stmt
         .query_map([owner], |row| {
             Ok((
@@ -105,7 +116,10 @@ fn serve(
     if pending.head().method() != "POST"
         || !matches!(
             path.as_str(),
-            "/v1/preferences/capabilities" | "/v1/preferences/send" | "/v1/preferences/reading"
+            "/v1/preferences/capabilities"
+                | "/v1/preferences/send"
+                | "/v1/preferences/reading"
+                | "/v1/preferences/ai"
         )
     {
         return Err(reply(404, "not found"));
@@ -150,6 +164,9 @@ fn serve(
     }
     let started = clock()?;
     let expected = read_credential(store, policy, &headers, &path, started)?;
+    if path == "/v1/preferences/ai" && !expected.is_personal() {
+        return Err(reply(409, "personal login required"));
+    }
     if read_credential(store, policy, &headers, &path, started)? != expected {
         return Err(unavailable());
     }
@@ -180,6 +197,8 @@ fn serve(
         };
         let changed=if *key=="auto_read"{
             tx.execute(include_str!("owner_reading_preference_write.sql"),params![owner,value,now])
+        }else if *key=="automatic_ai_paused" {
+            tx.execute(include_str!("owner_ai_preference_write.sql"),params![owner,value,now])
         }else{
             tx.execute("INSERT OR REPLACE INTO main.user_preferences(user_id,key,value,updated_at) VALUES(?1,?2,?3,?4)",params![owner,key,value,now])
         }.map_err(|_|unavailable())?;
@@ -200,6 +219,17 @@ fn serve(
         || read_credential(store, policy, &headers, &path, clock()?)? != expected
     {
         return Err(unavailable());
+    }
+    if path == "/v1/preferences/ai" {
+        let paused = retained
+            .get("automatic_ai_paused")
+            .ok_or_else(unavailable)?
+            .0
+            == "1";
+        return Ok(NativeReadReply {
+            status: 200,
+            body: json!({"paused":paused}),
+        });
     }
     if path == "/v1/preferences/reading" {
         let enabled = retained.get("auto_read").ok_or_else(unavailable)?.0 == "true";
