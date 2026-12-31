@@ -238,3 +238,6 @@ pub(crate) mod latest_event_metadata;
 
 #[path = "secretary_conversation_overview.rs"]
 pub(crate) mod overview;
+
+#[path="secretary_deep_mutation.rs"]
+pub(crate) mod deep_mutation;

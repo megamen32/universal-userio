@@ -40,6 +40,7 @@ enum BodyPolicy {
     PassiveTelegram,
     PreferencesWrite,
     AutoReplyRules,
+    SecretaryDeep,
     DraftPatch,
     MessagesPrepare,
     PersonalSend,
@@ -168,6 +169,7 @@ fn parse_head_for(
             BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send") => return Err(UnsupportedRoute),
+            BodyPolicy::SecretaryDeep if method!="POST" || !secretary_deep_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::AutoReplyRules if method!="POST" || !matches!(target,"/v1/auto-replies"|"/v1/auto-replies/preview") => return Err(UnsupportedRoute),
             BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::MessagesPrepare if method!="POST" || target!="/v1/messages/prepare" => return Err(UnsupportedRoute),
@@ -217,7 +219,7 @@ fn parse_head_for(
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
                     BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::SecretaryDeep | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -257,7 +259,7 @@ fn parse_head_for(
             (BodyPolicy::Empty, None) => 0,
             (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::SecretaryDeep | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -516,6 +518,7 @@ pub(super) enum RawDispatch<'s> {
     PassiveTelegram(PendingPrimaryMcp<'s>),
     PreferencesWrite(PendingPrimaryMcp<'s>),
     AutoReplyRules(PendingPrimaryMcp<'s>),
+    SecretaryDeep(PendingPrimaryMcp<'s>),
     DraftPatch(PendingPrimaryMcp<'s>),
     MessagesPrepare(PendingPrimaryMcp<'s>),
     PersonalSend(PendingPrimaryMcp<'s>),
@@ -541,6 +544,16 @@ fn personal_send_target(target:&str)->bool{
     if path.strip_prefix("/v1/drafts/").and_then(|path|path.strip_suffix("/reconcile-delivery")).is_some_and(|id|!id.is_empty()&&id.len()<=256&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%".contains(&b))){return true;}
     let path=target.split_once('?').map_or(target,|(path,_)|path);
     path.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/send")).map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
+}
+fn secretary_deep_target(target:&str)->bool{
+    target.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/secretary/deep"))
+        .map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
+}
+fn secretary_deep_request_line(head:&[u8])->bool{
+    let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
+    let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
+    let mut fields=line.split(' ');
+    fields.next()==Some("POST")&&fields.next().is_some_and(secretary_deep_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
 }
 fn personal_send_request_line(head:&[u8])->bool{
     let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
@@ -585,6 +598,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AutoReplyRules)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::AutoReplyRules(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if secretary_deep_request_line(&head) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::SecretaryDeep)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::SecretaryDeep(PendingPrimaryMcp{stream,deadline,pending}))
     } else if personal_send_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PersonalSend)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

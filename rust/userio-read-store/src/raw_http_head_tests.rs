@@ -400,3 +400,23 @@ fn actual_auto_reply_rules_post_and_preview_retain_body_no_alias_dispatch() {
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AutoReplyRules).is_err());
     }
 }
+
+
+#[test]
+fn actual_secretary_deep_post_body_retains_exact_selected_path() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"retry_of_job_id":"secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/secretary/deep HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryDeep(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact secretary deep POST")};
+    assert_eq!(pending.head().raw_target(),"/v1/conversations/%73ame/secretary/deep");
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/same/secretary/deep/","/v1/conversations/same/secretary/triage","/v1/conversations/same/secretary/deep?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryDeep).is_err());
+    }
+}
