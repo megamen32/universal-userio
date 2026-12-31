@@ -419,32 +419,39 @@ fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
             assert_eq!(summary.selected, 0);
             assert_eq!(durable.durable_pages, 0);
             primary.with_primary(|_, writer| writer.execute_batch("
+                INSERT INTO users VALUES('other-user','other-display',X'03',X'04',1,'user',2,2,'password');
                 INSERT INTO provider_accounts VALUES
                   ('fictional-owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email','fixture',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1),
                   ('fictional-owner','max:2','max','fixture',1,0,'connector:bbbbbbbbbbbbbbbbbbbbbbbb',1),
                   ('fictional-owner','max:3','max','fixture',0,0,'connector:cccccccccccccccccccccccc',1),
                   ('fictional-owner','vk:1','vk','fixture',1,0,'connector:dddddddddddddddddddddddd',1),
-                  ('foreign','max:4','max','fixture',1,0,'connector:eeeeeeeeeeeeeeeeeeeeeeee',1);
+                  ('foreign','max:4','max','fixture',1,0,'connector:eeeeeeeeeeeeeeeeeeeeeeee',1),
+                  ('other-user','max:2','max','fixture',1,0,'connector:ffffffffffffffffffffffff',1);
             ").unwrap()).unwrap();
             let mut worker = ConnectedPollWorker::default();
             let mut actual = Vec::new();
             // The actual activated stage + retained scope supply exact slots.
             // Provider effects are replaced only in this fixture: no sockets.
-            let first = worker.iteration_with(&mut primary, || 1.0, |_, _, slot, _| {
-                actual.push(slot.account_id().to_owned());
-                if slot.account_id() == "max:2" { SlotOutcome::Failed } else { SlotOutcome::Completed }
+            let first = worker.iteration_with(&mut primary, || 1.0, |store, owner, slot, writer| {
+                let identity = owner.current_identity(store).unwrap();
+                assert_eq!(owner.observe_current_writer_identity(writer).unwrap().user_id(), identity.user_id());
+                assert!(!owner.matches_presented_authorization("Bearer fictional-owner"));
+                let alien_writer = Connection::open_in_memory().unwrap();
+                assert!(owner.observe_current_writer_identity(&alien_writer).is_err());
+                actual.push(format!("{}:{}",identity.user_id(),slot.account_id()));
+                if identity.user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Failed } else { SlotOutcome::Completed }
             }).unwrap();
-            assert_eq!(actual, ["email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "max:2"]);
+            assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "other-user:max:2"]);
             assert_eq!(first.wait.as_secs(), 15);
-            assert_eq!((first.selected, first.completed, first.failed, first.skipped), (4,1,1,2));
+            assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,2,1,3));
             actual.clear();
-            let second = worker.iteration_with(&mut primary, || 60.9, |_, _, slot, _| {
-                actual.push(slot.account_id().to_owned()); SlotOutcome::Completed
+            let second = worker.iteration_with(&mut primary, || 60.9, |store, owner, slot, _| {
+                actual.push(format!("{}:{}",owner.current_identity(store).unwrap().user_id(),slot.account_id())); SlotOutcome::Completed
             }).unwrap();
-            assert_eq!(actual, ["email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+            assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "other-user:max:2"]);
             assert_eq!(second.deferred, 1);
-            let fatal = worker.iteration_with(&mut primary, || 61.0, |_, _, slot, _| {
-                if slot.account_id() == "max:2" { SlotOutcome::Fatal } else { SlotOutcome::Completed }
+            let fatal = worker.iteration_with(&mut primary, || 61.0, |store, owner, slot, _| {
+                if owner.current_identity(store).unwrap().user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Fatal } else { SlotOutcome::Completed }
             });
             assert!(fatal.is_err());
             assert!(worker.iteration_with(&mut primary, || 100.0, |_, _, _, _| panic!("uncertain writer must not run again")).is_err());
