@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "rust/userio-read-store/tests/fixtures"
 
 
-def reference(caps, read_only=False):
+def reference(caps, read_only=False, extra_sql=""):
     """Run unchanged Python route body and store methods, no runtime or credentials."""
     store_source = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
     cls = next(node for node in store_source.body if isinstance(node, ast.ClassDef)
@@ -27,7 +27,7 @@ def reference(caps, read_only=False):
     store.accounts = lambda **kwargs: env["accounts"](store, **kwargs)
     store.latest_message_at = lambda *args, **kwargs: env["latest_message_at"](store, *args, **kwargs)
     store.user_capabilities = lambda *, user_id: caps
-    store._connection.executescript((FIXTURES / "owner_accounts.sql").read_text())
+    store._connection.executescript((FIXTURES / "owner_accounts.sql").read_text() + extra_sql)
     try:
         tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
         helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
@@ -60,3 +60,34 @@ def test_native_owner_accounts_reference():
 if __name__ == "__main__":
     test_native_owner_accounts_reference()
     print("account reference PASS")
+
+
+def test_configured_raw_accounts_use_existing_mask_and_concrete_public_effect():
+    source=(ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    assert '"/v1/accounts" => Some(Self::Accounts)' in source
+    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert "ConfiguredMetadataTarget::Accounts" in gate
+    assert "VerifiedOwnerTarget::Accounts { query }" in source
+    assert "bound.parsed.query_pairs()" in source
+    assert "read: capabilities.read" in source and "send: capabilities.send" in source
+    concrete=(ROOT / "rust/userio-read-store/src/concrete_owner_read_service.rs").read_text()
+    assert '"/v1/accounts"' in concrete and "PublicAccountReadEffects" in concrete
+
+
+def test_legacy_binding_independent_phone_account_and_capability_mask():
+    # Same ordinary owner GET body as the native raw fixture, with a foreign
+    # same-ID collision and a binding-dependent foreign account. The selected
+    # phone class never depends on which fictional reference is stored.
+    extra = """
+      DELETE FROM provider_accounts WHERE user_id='fixture-a';
+      INSERT INTO provider_accounts VALUES
+      ('fixture-a','phone:sip:fixture','phone','Fixture phone',1,1,'fictional-reference',1),
+      ('fixture-b','phone:sip:fixture','phone','Foreign phone',1,1,'foreign-reference',1),
+      ('fixture-b','foreign-dependent','gmail','Foreign dependent',1,1,'foreign-reference',1);
+      INSERT INTO conversations VALUES ('fixture-a','same','phone:sip:fixture'),('fixture-b','same','phone:sip:fixture');
+      INSERT INTO messages VALUES ('fixture-a','same','phone',12.5,NULL),('fixture-b','same','phone',999,NULL);
+    """
+    expected={"id":"phone:sip:fixture","provider":"phone","display_name":"Fixture phone","capabilities":[],"enabled":True,"source":"phone","last_message_at":12.5,"can_disconnect":True,"disconnect_reason":""}
+    for enabled in (False,True):
+        expected["capabilities"]=["read","reply"] if enabled else []
+        assert reference({"read":enabled,"send":enabled,"download":True}, extra_sql=extra)=={"accounts":[expected]}

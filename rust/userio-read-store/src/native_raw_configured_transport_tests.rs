@@ -59,7 +59,7 @@ fn raw_header_to_actual_verified_ordinary_metadata_routes_and_unknown_refusal() 
     for target in [
         "/healthz",
         "/readyz",
-        "/v1/accounts",
+        "/v1/accounts/",
         "/v1/workspace/events/",
         "/v1/search",
         "/v1/preferences/reading?",
@@ -1030,4 +1030,64 @@ fn actual_primary_exclusions_list_same_owner_orphans_and_refusal() {
     assert!(reply.body.get("result").is_none());
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), modified);
+}
+
+#[test]
+fn raw_account_public_metadata_is_owner_scoped_and_never_grants_capabilities() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+      ('fictional-configured-owner','phone:sip:fixture','phone','Fixture phone',1,1,'fictional-reference',1),
+      ('fictional-other-owner','phone:sip:fixture','phone','Foreign phone',1,1,'foreign-reference',1),
+      ('fictional-other-owner','foreign-dependent','gmail','Foreign dependent',1,1,'foreign-reference',1);
+      INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+      ('fictional-configured-owner','same','own','route','phone','local',1,'phone:sip:fixture','peer','direct'),
+      ('fictional-other-owner','same','foreign','route','phone','foreign',999,'phone:sip:fixture','peer','direct');
+      INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) VALUES
+      ('fictional-configured-owner','phone','m','same','local','fictional body',12.5),
+      ('fictional-other-owner','phone','m','same','foreign','foreign body',999);").unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let expected = json!({"accounts":[{"id":"phone:sip:fixture","provider":"phone","display_name":"Fixture phone","capabilities":[],"enabled":true,"source":"phone","last_message_at":12.5,"can_disconnect":true,"disconnect_reason":""}]});
+    let before = fs::read(&path).unwrap();
+    for target in [
+        "/v1/accounts",
+        "/v1/accounts?owner=fictional-other-owner",
+        "/v1/accounts?",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, expected);
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key IN ('capability:read','capability:send')",[]).unwrap();
+    drop(db);
+    let req = request(&transport, "GET", "/v1/accounts", &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    let mut enabled = expected.clone();
+    enabled["accounts"][0]["capabilities"] = json!(["read", "reply"]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body, enabled);
+    for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+        let req = request(&transport, "GET", "/v1/accounts", headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", "/v1/accounts", &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let f2 = Fixture::new();
+    let (other, _) = fixture(&f2);
+    let req = request(&transport, "GET", "/v1/accounts", &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES ('fictional-configured-owner','own-dependent','gmail','Binding required',1,1,'fictional-reference',1)",[]).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let req = request(&transport, "GET", "/v1/accounts", &good).unwrap();
+    let reply = transport.serve_received(req).unwrap();
+    assert_eq!(reply.status, 500);
+    assert_eq!(reply.body, json!({"error":"account list unavailable"}));
+    assert_eq!(fs::read(path).unwrap(), before);
 }

@@ -30,6 +30,7 @@ enum ConfiguredMetadataTarget {
     Conversations,
     AnalysisPolicy,
     WorkspaceEvents,
+    Accounts,
 }
 
 impl ConfiguredMetadataTarget {
@@ -44,8 +45,10 @@ impl ConfiguredMetadataTarget {
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
+            "/v1/accounts" => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
+            _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if is_analysis_policy_path(raw_target.split('?').next().unwrap_or(raw_target)) => {
                 Some(Self::AnalysisPolicy)
             }
@@ -64,6 +67,7 @@ impl ConfiguredMetadataTarget {
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
+            Self::Accounts => "/v1/accounts",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
         }
@@ -78,8 +82,10 @@ impl ConfiguredMetadataTarget {
         }
         // Legacy list consumes the parsed query under the verified owner.
         // All other metadata still requires a literal, query-free target.
-        matches!(self, Self::Conversations | Self::WorkspaceEvents)
-            || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
+        matches!(
+            self,
+            Self::Conversations | Self::WorkspaceEvents | Self::Accounts
+        ) || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
     }
 
     fn verified_owner_target<'r>(
@@ -93,6 +99,9 @@ impl ConfiguredMetadataTarget {
             Self::Send => Some(VerifiedOwnerTarget::SendPreference { query: &[] }),
             Self::Context => Some(VerifiedOwnerTarget::ContextPreference { query: &[] }),
             Self::Conversations => Some(VerifiedOwnerTarget::Conversations { query }),
+            // Legacy visible account metadata uses the exact verified read/send/download mask.
+            // Query pairs cannot select another owner or obtain credential facts.
+            Self::Accounts => Some(VerifiedOwnerTarget::Accounts { query }),
             Self::ConnectionPrincipal
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
@@ -117,7 +126,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::AnalysisPolicy
-            | ConfiguredMetadataTarget::WorkspaceEvents,
+            | ConfiguredMetadataTarget::WorkspaceEvents
+            | ConfiguredMetadataTarget::Accounts,
         ) => true,
         None => false,
     }
