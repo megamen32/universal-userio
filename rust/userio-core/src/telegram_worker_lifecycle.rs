@@ -64,3 +64,62 @@ pub(crate) fn lifecycle(input: &Value) -> Result<Value, &'static str> {
         _ => Err("invalid_request"),
     }
 }
+
+
+/// Stateful custody for one actual connector IPC reader. Futures and MTProto
+/// effects stay in the original Python adapter; no account authority here.
+#[derive(Default)]
+pub struct TelegramConnectorRpc {
+    sequence:u64,
+    pending:std::collections::BTreeMap<String,bool>,
+    update_sequence:u64,
+    update:Option<u64>,
+}
+
+impl TelegramConnectorRpc {
+    pub fn begin_rpc(&mut self)->Result<String,&'static str>{
+        if self.pending.len()>=64{return Err("connector RPC queue exceeded");}
+        self.sequence=self.sequence.checked_add(1).ok_or("connector RPC sequence exhausted")?;
+        let key=self.sequence.to_string();
+        self.pending.insert(key.clone(),false);
+        Ok(key)
+    }
+    pub fn accept_rpc(&mut self,key:&str)->bool{
+        match self.pending.get_mut(key){
+            Some(done) if !*done=>{*done=true;true}
+            _=>false,
+        }
+    }
+    pub fn end_rpc(&mut self,key:&str){self.pending.remove(key);}
+    pub fn begin_update(&mut self)->Option<u64>{
+        if self.update.is_some(){return None;}
+        self.update_sequence=self.update_sequence.checked_add(1)?;
+        self.update=Some(self.update_sequence);
+        self.update
+    }
+    pub fn end_update(&mut self,token:u64){
+        if self.update==Some(token){self.update=None;}
+    }
+}
+
+#[cfg(test)]
+mod connector_rpc_tests{
+    use super::*;
+    #[test]
+    fn actual_requests_are_bounded_correlated_and_update_slot_independent(){
+        let mut state=TelegramConnectorRpc::default();
+        for n in 1..=64{assert_eq!(state.begin_rpc().unwrap(),n.to_string());}
+        assert!(state.begin_rpc().is_err());
+        let update=state.begin_update().unwrap();
+        assert!(state.begin_update().is_none());
+        assert!(!state.accept_rpc("foreign"));
+        assert!(state.accept_rpc("1"));assert!(!state.accept_rpc("1"));
+        assert!(state.begin_rpc().is_err()); // retain until future consumes
+        state.end_rpc("1");assert_eq!(state.begin_rpc().unwrap(),"65");
+        state.end_update(update);
+        let next=state.begin_update().unwrap();
+        assert_ne!(update,next);
+        state.end_update(update);assert!(state.begin_update().is_none());
+        state.end_update(next);assert!(state.begin_update().is_some());
+    }
+}

@@ -80,6 +80,7 @@ mod inbox_envelope;
 mod telegram_direct_frame;
 mod telegram_terminal_missed;
 mod telegram_worker_lifecycle;
+pub use telegram_worker_lifecycle::TelegramConnectorRpc;
 mod telegram_native_event;
 pub mod telegram_passive_projection;
 mod telegram_event_date;
