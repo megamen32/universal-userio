@@ -697,3 +697,5 @@ pub fn rehearse_restored_writer_stage(
         backup, expected_digest, stage_directory, evidence_directory,
     )
 }
+
+mod ai_settings_public;

@@ -40,6 +40,7 @@ enum BodyPolicy {
     PassiveTelegram,
     PreferencesWrite,
     ContextPreferenceWrite,
+    AiSettingsPublic,
     AutoReplyRules,
     ConversationAccountPin,
     AnalysisPolicyWrite,
@@ -175,6 +176,7 @@ fn parse_head_for(
             BodyPolicy::WorkspaceClaim if method!="POST" || workspace_claim_route(target).is_none() => return Err(UnsupportedRoute),
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
             BodyPolicy::ContextPreferenceWrite if method!="POST" || target!="/v1/preferences/context" => return Err(UnsupportedRoute),
+            BodyPolicy::AiSettingsPublic if method!="POST" || !matches!(target,"/v1/ai-settings"|"/v1/ai-settings/reset") => return Err(UnsupportedRoute),
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send"|"/v1/preferences/reading"|"/v1/preferences/ai") => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryProgress if method!="POST" || !secretary_progress_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryDeep if method!="POST" || !secretary_deep_target(target) => return Err(UnsupportedRoute),
@@ -231,7 +233,7 @@ fn parse_head_for(
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
                     BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -271,7 +273,7 @@ fn parse_head_for(
             (BodyPolicy::Empty, None) => 0,
             (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -530,6 +532,7 @@ pub(super) enum RawDispatch<'s> {
     PassiveTelegram(PendingPrimaryMcp<'s>),
     PreferencesWrite(PendingPrimaryMcp<'s>),
     ContextPreferenceWrite(PendingPrimaryMcp<'s>),
+    AiSettingsPublic(PendingPrimaryMcp<'s>),
     AutoReplyRules(PendingPrimaryMcp<'s>),
     ConversationAccountPin(PendingPrimaryMcp<'s>),
     AnalysisPolicyWrite(PendingPrimaryMcp<'s>),
@@ -639,6 +642,11 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::ContextPreferenceWrite)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::ContextPreferenceWrite(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if head.starts_with(b"POST /v1/ai-settings HTTP/1.1\r\n")||head.starts_with(b"POST /v1/ai-settings HTTP/1.0\r\n")||
+        head.starts_with(b"POST /v1/ai-settings/reset HTTP/1.1\r\n")||head.starts_with(b"POST /v1/ai-settings/reset HTTP/1.0\r\n") {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AiSettingsPublic)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::AiSettingsPublic(PendingPrimaryMcp{stream,deadline,pending}))
     } else if [b"POST /v1/preferences/capabilities HTTP/1.1\r\n".as_slice(),b"POST /v1/preferences/capabilities HTTP/1.0\r\n",b"POST /v1/preferences/send HTTP/1.1\r\n",b"POST /v1/preferences/send HTTP/1.0\r\n",b"POST /v1/preferences/reading HTTP/1.1\r\n",b"POST /v1/preferences/reading HTTP/1.0\r\n",b"POST /v1/preferences/ai HTTP/1.1\r\n",b"POST /v1/preferences/ai HTTP/1.0\r\n"].iter().any(|line|head.starts_with(line)) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PreferencesWrite)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
