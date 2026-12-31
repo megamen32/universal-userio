@@ -311,7 +311,7 @@ fn apply_row(
         return Err(Scope);
     }
     if matches!(account,SelectedIngressAccount::Sms) &&
-        (row.sender!=row.peer_id || row.direction!="incoming" || row.attachments_present || row.sender_is_bot ||
+        (row.sender!=row.peer_id || row.attachments_present || row.sender_is_bot ||
          row.edited_at.is_some() || !row.provider_reply_to.is_empty() || !row.provider_thread_id.is_empty()) {
         return Err(Scope);
     }
@@ -336,7 +336,7 @@ fn apply_row(
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
     if matches!(account,SelectedIngressAccount::Sms) &&
-        message(db,owner,source,row.message_id)?.is_some_and(|prior|prior.direction!="incoming" || !prior.outbox_receipt.is_empty()) {
+        message(db,owner,source,row.message_id)?.is_some_and(|prior|prior.direction!=row.direction || (row.direction=="incoming" && !prior.outbox_receipt.is_empty())) {
         return Err(Scope);
     }
     let effect = apply_bound_row(

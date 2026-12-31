@@ -181,3 +181,20 @@ fn actual_sms_incoming_page_retains_full_cursor_and_refuses_outgoing(){
     let observed=observe_page(&prior,&response,None).unwrap();
     assert!(observed.incoming_selection(None).is_err());
 }
+
+#[test]
+fn actual_ordinary_sms_history_keeps_original_outgoing_receipt_candidate(){
+    let prior=HistoryCursor::from_existing_json(None).unwrap();
+    let mut wire=json!({"messages":[{"id":"sms-native:21","contact_number":"900","body":" fictional ","direction":"outgoing","receipt_id":"fixture-original","receivedAt":"2024-01-02T03:04:05Z"},{"id":"sms-native:22","contact_number":"901","body":"incoming","direction":"incoming","receivedAt":"2024-01-02T03:04:06Z"}],"next_after_id":22,"snapshot_id":22,"has_more":false,"pending_ids":[]});
+    let observed=observe_page(&prior,&wire,None).unwrap();
+    let selection=observed.ordinary_selection(None).unwrap();
+    assert_eq!(selection.rows.len(),2);
+    assert_eq!(selection.rows[0].direction,"outgoing");
+    assert_eq!(selection.rows[0].outbox_receipt,"fixture-original");
+    assert_eq!(selection.rows[0].body," fictional ");
+    assert_eq!(selection.rows[1].outbox_receipt,"");
+    assert!(observed.incoming_selection(None).is_err());
+    wire["messages"][1]["receipt_id"]=json!("not-an-outgoing-receipt");
+    let observed=observe_page(&prior,&wire,None).unwrap();
+    assert!(observed.ordinary_selection(None).is_err());
+}

@@ -7,6 +7,7 @@ use rusqlite::{params, Connection};
 pub(super) enum BodyPolicy {
     RequireUnchanged,
     LegacyOrdinary(f64),
+    SmsObservedHistory,
 }
 #[derive(PartialEq)]
 enum BodyChange<'a> {
@@ -57,6 +58,19 @@ pub(super) fn apply_body_change(
     policy: BodyPolicy,
 ) -> Result<bool, InboundWriteError> {
     use InboundWriteError::Conflict;
+    if matches!(policy,BodyPolicy::SmsObservedHistory) {
+        if state.body==row.body{return Ok(false);}
+        // Exact legacy native SMS reconciliation repair, not an edit/send or
+        // fabricated clock. A later ordinary mismatch refuses instead.
+        if source!="sms" || !row.reconciliation || !row.message_id.starts_with("sms-native:") {
+            return Err(Conflict);
+        }
+        if db.execute("UPDATE main.messages SET body=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND sender=?5 COLLATE BINARY AND direction=?6 COLLATE BINARY AND body=?7",params![row.body,owner,row.message_id,state.conversation,row.sender,row.direction,state.body])?!=1 {
+            return Err(Conflict);
+        }
+        state.body=row.body.to_owned();
+        return Ok(true);
+    }
     let BodyPolicy::LegacyOrdinary(now) = policy else {
         return if state.body == row.body {
             Ok(false)

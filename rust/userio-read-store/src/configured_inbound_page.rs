@@ -253,6 +253,28 @@ impl PageEvidence {
         Ok(())
     }
 }
+/// Persist only the original observed gateway receipt candidate on its
+/// exact outgoing native row. It is not approval, draft reconciliation or
+/// a resend; the existing read projection still requires an approved draft.
+fn stage_sms_history_receipt(db:&Connection,owner:&str,row:&InboundMessageRow<'_>,state:&mut MessageState,observed:&str)->Result<bool,InboundWriteError>{
+    use InboundWriteError::{Conflict,Readback,Scope};
+    if state.direction!=row.direction || state.sender!=row.sender || state.body!=row.body {
+        return Err(Scope);
+    }
+    if observed.is_empty(){return Ok(false);}
+    if row.direction!="outgoing"{return Err(Scope);}
+    if !state.outbox_receipt.is_empty(){
+        if state.outbox_receipt==observed{return Ok(false);}
+        // Never replace another retained original receipt with a new claim.
+        return Err(Conflict);
+    }
+    if db.execute("UPDATE main.messages SET outbox_receipt=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND direction='outgoing' AND sender=?5 COLLATE BINARY AND body=?6 AND (outbox_receipt IS NULL OR outbox_receipt='')",params![observed,owner,row.message_id,state.conversation,row.sender,row.body])?!=1{
+        return Err(Conflict);
+    }
+    state.outbox_receipt=observed.to_owned();
+    if message(db,owner,"sms",row.message_id)?.as_ref()!=Some(&*state){return Err(Readback);}
+    Ok(true)
+}
 fn stage_complete_text_rows(
     db: &Connection,
     owner: &str,
@@ -260,7 +282,16 @@ fn stage_complete_text_rows(
     rows: &[CompleteTextIngressRow<'_>],
     clock: &mut impl FnMut() -> Result<f64, InboundWriteError>,
 ) -> Result<PageEvidence, InboundWriteError> {
+    stage_complete_text_rows_with_sms(db,owner,account,rows,clock,None)
+}
+fn stage_complete_text_rows_with_sms(
+    db:&Connection,owner:&str,account:SelectedIngressAccount<'_>,
+    rows:&[CompleteTextIngressRow<'_>],
+    clock:&mut impl FnMut()->Result<f64,InboundWriteError>,
+    sms:Option<&[userio_core::sms_native_history::SmsHistoryRow<'_>]>,
+)->Result<PageEvidence,InboundWriteError>{
     use InboundWriteError::{Conflict, Readback, Scope, Unsupported};
+    if matches!(account,SelectedIngressAccount::Sms)!=sms.is_some() || sms.is_some_and(|v|v.len()!=rows.len()){return Err(Scope);}
     account_current(db, owner, account)?;
     let source = account.source();
     // Matrix replacements project under the original local event ID.
@@ -282,8 +313,16 @@ fn stage_complete_text_rows(
         existing: 0,
         metadata_changed: 0,
     };
-    for row in rows {
+    for (ordinal,row) in rows.iter().enumerate() {
         let msg = &row.message;
+        let sms_row=sms.and_then(|v|v.get(ordinal));
+        if let Some(actual)=sms_row {
+            if actual.message_id!=msg.message_id || actual.sender!=msg.sender || actual.sender!=msg.peer_id ||
+                actual.body!=msg.body || actual.direction!=msg.direction || actual.received_at!=msg.received_at ||
+                actual.provider_read!=msg.provider_read || actual.reconciliation!=msg.reconciliation {
+                return Err(Scope);
+            }
+        }
         let previous = ids.get(msg.message_id).copied();
         if previous.is_some() && !matrix_sequence {
             return Err(Conflict);
@@ -306,8 +345,13 @@ fn stage_complete_text_rows(
             account,
             msg,
             &mut receipt,
-            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
+        if let Some(observed)=sms_row {
+            if stage_sms_history_receipt(db,owner,msg,&mut outcome.state,observed.outbox_receipt)? {
+                receipt.metadata_changed+=1;
+            }
+        }
         if matches!(account,SelectedIngressAccount::Sms) && msg.provider_read==Some(true) && outcome.state.seen_at.is_none() {
             if db.execute("UPDATE main.messages SET seen_at=?1 WHERE user_id=?2 COLLATE BINARY AND source='sms' COLLATE BINARY AND message_id=?3 COLLATE BINARY AND conversation_id=?4 COLLATE BINARY AND seen_at IS NULL",params![msg.received_at,owner,msg.message_id,cid])?!=1{return Err(Conflict);}
             outcome.state.seen_at=Some(msg.received_at);
@@ -412,9 +456,12 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     }
     let scope = ReceiptScope::capture(&**tx, store, owner, selected, account);
     let phase = tx.savepoint()?;
+    let sms=match cursor {
+        SelectedPageCursor::Sms{prior,page}=>Some(page.ordinary_selection(prior).map_err(|_|InboundWriteError::Scope)?),
+        _=>None,
+    };
     let cursor = prepare_cursor(&phase, selected.user_id(), account, cursor, rows)?;
-    let result =
-        stage_complete_text_rows(&phase, selected.user_id(), account, rows, &mut wall_time)?;
+    let result=stage_complete_text_rows_with_sms(&phase,selected.user_id(),account,rows,&mut wall_time,sms.as_ref().map(|v|v.rows.as_slice()))?;
     after(&phase)?;
     if owner
         .observe_current_writer_identity(&phase)

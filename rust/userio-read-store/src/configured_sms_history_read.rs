@@ -1,7 +1,7 @@
 //! Private fixed legacy native SMS cursor read and history call. The exact
 //! same verified configured owner/default account/client is retained. No
 //! caller cursor or ACK. Ordinary selected incoming pages have an actual
-//! retained-writer sink; unsupported mixed/outgoing pages refuse.
+//! retained-writer sink; outgoing original receipt candidates are not send grants.
 use super::{
     BoundConfiguredSmsHistoryClient, CheckedConfiguredSmsProvider, SmsConfigSelectionError,
 };
@@ -131,7 +131,7 @@ impl<'a, 'owner, 'store> BoundConfiguredSmsHistoryClient<'a, 'owner, 'store> {
 
 /// Actual selected default native SMS source and same retained primary
 /// writer. No caller-supplied cursor or inferred gateway receipt. Unsupported
-/// mixed/outgoing pages stop before any durable effect.
+/// unsupported classes stop before any durable effect.
 pub(crate) fn run_selected_sms_history(
     store:&ReadStore,owner:&VerifiedConfiguredOwner<'_>,writer:&mut Connection,
     timezone:Option<&dyn VerifiedNaiveTimezone>,
@@ -148,10 +148,10 @@ pub(crate) fn run_selected_sms_history(
     }
     account_current(writer,facts.user_id(),SelectedIngressAccount::Sms).map_err(|_|fail(CustodyChanged))?;
     let observed=binding.read_current_history(timezone).map_err(|_|fail(ObservationFailed))?;
-    let selected=observed.page.incoming_selection(observed.cursor.raw.as_deref()).map_err(|_|fail(UnsupportedObservation))?;
+    let selected=observed.page.ordinary_selection(observed.cursor.raw.as_deref()).map_err(|_|fail(UnsupportedObservation))?;
     let rows:Vec<_>=selected.rows.iter().map(|row|CompleteTextIngressRow {
         message:InboundMessageRow{message_id:row.message_id,peer_id:row.sender,sender:row.sender,body:row.body,
-            direction:"incoming",received_at:row.received_at,sender_is_bot:false,edited_at:None,
+            direction:row.direction,received_at:row.received_at,sender_is_bot:false,edited_at:None,
             provider_read:row.provider_read,provider_reply_to:"",provider_thread_id:"",reconciliation:row.reconciliation,
             attachments_present:false},
         sender_name:"",conversation_title:"",conversation_kind:"direct",attachments:&[],

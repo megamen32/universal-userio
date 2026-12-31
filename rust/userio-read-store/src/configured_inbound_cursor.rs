@@ -203,12 +203,12 @@ pub(super) fn prepare_cursor(
             )
         }
         (SelectedIngressAccount::Sms,SelectedPageCursor::Sms{prior,page})=>{
-            let selected=page.incoming_selection(prior).map_err(|_|Scope)?;
+            let selected=page.ordinary_selection(prior).map_err(|_|Scope)?;
             if selected.rows.len()!=rows.len() || selected.rows.iter().zip(rows).any(|(actual,row)| {
                 let v=&row.message;
                 actual.message_id!=v.message_id || actual.sender!=v.sender || actual.sender!=v.peer_id ||
                 actual.body!=v.body || actual.received_at!=v.received_at || actual.provider_read!=v.provider_read ||
-                actual.reconciliation!=v.reconciliation || v.direction!="incoming" || row.conversation_kind!="direct" ||
+                actual.reconciliation!=v.reconciliation || v.direction!=actual.direction || row.conversation_kind!="direct" ||
                 v.attachments_present || !row.attachments.is_empty() || !row.sender_name.is_empty() || !row.conversation_title.is_empty()
             }) {return Err(Scope);}
             ("source_cursor:sms-native-history:sms".into(),prior,Some(selected.cursor))
