@@ -41,6 +41,7 @@ enum BodyPolicy {
     PreferencesWrite,
     AutoReplyRules,
     ConversationAccountPin,
+    AnalysisPolicyWrite,
     SecretaryDeep,
     SecretaryProgress,
     DraftPatch,
@@ -174,6 +175,7 @@ fn parse_head_for(
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send"|"/v1/preferences/reading"|"/v1/preferences/ai") => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryProgress if method!="POST" || !secretary_progress_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryDeep if method!="POST" || !secretary_deep_target(target) => return Err(UnsupportedRoute),
+            BodyPolicy::AnalysisPolicyWrite if method!="POST" || !analysis_policy_write_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::ConversationAccountPin if method!="POST" || target!="/v1/conversations/set-account" => return Err(UnsupportedRoute),
             BodyPolicy::AutoReplyRules if method!="POST" || !matches!(target,"/v1/auto-replies"|"/v1/auto-replies/preview") => return Err(UnsupportedRoute),
             BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
@@ -225,7 +227,7 @@ fn parse_head_for(
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
                     BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -265,7 +267,7 @@ fn parse_head_for(
             (BodyPolicy::Empty, None) => 0,
             (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -525,6 +527,7 @@ pub(super) enum RawDispatch<'s> {
     PreferencesWrite(PendingPrimaryMcp<'s>),
     AutoReplyRules(PendingPrimaryMcp<'s>),
     ConversationAccountPin(PendingPrimaryMcp<'s>),
+    AnalysisPolicyWrite(PendingPrimaryMcp<'s>),
     SecretaryDeep(PendingPrimaryMcp<'s>),
     SecretaryProgress(PendingPrimaryMcp<'s>),
     DraftPatch(PendingPrimaryMcp<'s>),
@@ -567,6 +570,16 @@ fn secretary_progress_request_line(head:&[u8])->bool{
     let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
     let mut fields=line.split(' ');
     fields.next()==Some("POST")&&fields.next().is_some_and(secretary_progress_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
+}
+fn analysis_policy_write_target(target:&str)->bool{
+    target.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/analysis-policy"))
+        .map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
+}
+fn analysis_policy_write_request_line(head:&[u8])->bool{
+    let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
+    let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
+    let mut fields=line.split(' ');
+    fields.next()==Some("POST")&&fields.next().is_some_and(analysis_policy_write_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
 }
 fn secretary_deep_request_line(head:&[u8])->bool{
     let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
@@ -635,6 +648,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::SecretaryProgress)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::SecretaryProgress(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if analysis_policy_write_request_line(&head) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AnalysisPolicyWrite)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::AnalysisPolicyWrite(PendingPrimaryMcp{stream,deadline,pending}))
     } else if secretary_deep_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::SecretaryDeep)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

@@ -86,7 +86,24 @@ pub(crate) fn propose(
         Some(false) => return Err(ProposalError::SendDisabled),
         None => return Err(ProposalError::SendUnverified),
     }
-    // MCP _required/_optional normalization occurs before the store call.
+    propose_admitted_settings(owner,observed,args,now,revision_now)
+}
+
+/// Only the existing local SPA boolean settings operation uses this planner.
+/// It does not have or mint a send/read grant; the actual direct writer
+/// admission precedes it and the route supplies the fixed action/reason.
+pub(super) fn propose_web_settings(
+    owner:&AdmittedOwner<'_>,observed:&ObservedChat<'_>,args:&Value,now:f64,revision_now:f64,
+)->Result<ChatSettingProposal,ProposalError>{
+    if observed.send_gate.is_some()||!matches!(args.get("action").and_then(Value::as_str),Some("allow"|"ignore")){
+        return Err(ProposalError::InvalidObservation);
+    }
+    propose_admitted_settings(owner,observed,args,now,revision_now)
+}
+fn propose_admitted_settings(
+    owner:&AdmittedOwner<'_>,observed:&ObservedChat<'_>,args:&Value,now:f64,revision_now:f64,
+)->Result<ChatSettingProposal,ProposalError>{
+    if observed.owner_id!=owner.user_id(){return Err(ProposalError::ForeignObservation);}
     let requested = args
         .get("conversation_id")
         .and_then(Value::as_str)

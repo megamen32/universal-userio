@@ -2,7 +2,7 @@
 //! No new permission, generic policy writer, or active route. The existing
 //! mutation legitimately returns its own chat policy metadata; this does not
 //! manufacture the independent read capability used by the evaluate route.
-use super::{propose, ObservedChat, ProposalError, Step};
+use super::{propose,propose_web_settings,ChatSettingProposal, ObservedChat, ProposalError, Step};
 use crate::{owner_read_router::project_capability_status, AdmittedOwner};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -162,6 +162,16 @@ fn apply_chat_setting_in_transaction(
     if !project_capability_status(send.as_deref()) {
         return Err(SendDisabled);
     }
+    apply_admitted_setting_plan(tx,owner,observed,plan,now,revision_now)
+}
+
+fn apply_admitted_setting_plan(
+    tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,observed:&ObservedChat<'_>,
+    plan:ChatSettingProposal,now:f64,revision_now:f64,
+)->Result<Value,ChatEffectError>{
+    use ChatEffectError::*;
+    if tx.is_autocommit(){return Err(RecordChanged);}
+    let user=owner.user_id();
     let canonical =
         alias(tx, user, observed.requested_id)?.unwrap_or_else(|| observed.requested_id.to_owned());
     if canonical != plan.canonical_id || alias(tx, user, &canonical)?.is_some() {
@@ -409,6 +419,71 @@ pub(crate) fn apply_primary_configured_chat_setting(
     )
 }
 
+// Exact persisted local settings receipt, no read capability witness.
+#[derive(Debug,PartialEq)]
+struct WebEvidence{
+    canonical:String,scope:Scope,rule:Option<Metadata>,exclusion:Option<Metadata>,revision:Option<(String,f64)>,
+    default:bool,disabled:bool,events:(i64,i64),
+}
+fn web_evidence(tx:&Transaction<'_>,owner:&AdmittedOwner<'_>,requested:&str)->Result<WebEvidence,ChatEffectError>{
+    let user=owner.user_id();
+    let canonical=alias(tx,user,requested)?.unwrap_or_else(||requested.to_owned());
+    if alias(tx,user,&canonical)?.is_some(){return Err(ChatEffectError::RecordChanged);}
+    let selected=scope(tx,user,&canonical)?.ok_or(ChatEffectError::RecordChanged)?;
+    let rule=meta(tx,include_str!("workspace_exclusion_effect_rule.sql"),user,&canonical)?;
+    let exclusion=meta(tx,include_str!("workspace_exclusion_effect_target.sql"),user,&canonical)?;
+    let revision=tx.query_row(include_str!("workspace_exclusion_effect_revision.sql"),[user],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let default=default_enabled(tx,user,&selected.4)?;
+    let disabled=account_disabled(tx,user,&selected.1)?;
+    let events=tx.query_row("SELECT COUNT(*),COALESCE(SUM(CASE WHEN eligible!=0 THEN 1 ELSE 0 END),0)
+        FROM main.workspace_events WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY",params![user,canonical],
+        |r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok(WebEvidence{canonical,scope:selected,rule,exclusion,revision,default,disabled,events})
+}
+pub(crate) struct StagedWebAnalysis{
+    owner:String,requested:String,expected:WebEvidence,body:Value,writer:usize,reader:usize,
+}
+impl StagedWebAnalysis{
+    fn verify(&self,tx:&Transaction<'_>,owner:&AdmittedOwner<'_>)->Result<(),ChatEffectError>{
+        if self.owner!=owner.user_id()||web_evidence(tx,owner,&self.requested)?!=self.expected{return Err(ChatEffectError::UnexpectedReadback);}
+        Ok(())
+    }
+    pub(crate) fn verify_committed(self,writer:&Connection,reader:&Connection,owner:&AdmittedOwner<'_>)->Result<Value,ChatEffectError>{
+        if !writer.is_autocommit()||!reader.is_autocommit()||self.writer!=writer as *const Connection as usize||
+            self.reader!=reader as *const Connection as usize{return Err(ChatEffectError::UnexpectedReadback);}
+        let w=writer.unchecked_transaction()?;self.verify(&w,owner)?;w.commit()?;
+        let r=reader.unchecked_transaction()?;self.verify(&r,owner)?;r.commit()?;
+        Ok(self.body)
+    }
+}
+/// Real local SPA settings POST. The existing MCP variant still requires send;
+/// this route's legacy admission is the actual direct authenticated writer,
+/// not a fabricated MCP send/read grant. Only its boolean and fixed reason
+/// enter the existing shared scoped rule/exclusion/retirement/revision effect.
+pub(crate) fn stage_web_analysis_policy(tx:&Transaction<'_>,reader:&Connection,owner:&AdmittedOwner<'_>,
+    raw_id:&str,enabled:bool,now:f64)->Result<StagedWebAnalysis,ChatEffectError>{
+    let requested=raw_id.trim_matches(|c:char|c.is_whitespace()||matches!(c,'\u{001c}'..='\u{001f}'));
+    if tx.is_autocommit()||requested.is_empty()||requested.chars().count()>128{return Err(ChatEffectError::InvalidRequest);}
+    let before=web_evidence(tx,owner,requested)?;
+    let revision=observed_revision(tx,owner.user_id())?;
+    let observed=ObservedChat{owner_id:owner.user_id(),send_gate:None,requested_id:requested,
+        canonical_id:&before.canonical,terminal_alias_verified:true,source:&before.scope.0,
+        default_enabled:Some(before.default),revision:Some(revision)};
+    let args=json!({"conversation_id":requested,"action":if enabled{"allow"}else{"ignore"},
+        "reason":"Владелец изменил настройку «Разбирать секретарём» в UserIO."});
+    let plan=propose_web_settings(owner,&observed,&args,now,now)?;
+    let result=apply_admitted_setting_plan(tx,owner,&observed,plan,now,now)?;
+    let expected=web_evidence(tx,owner,requested)?;
+    if expected.events.0!=before.events.0||expected.events.1!=(if enabled{before.events.1}else{0}){
+        return Err(ChatEffectError::UnexpectedReadback);
+    }
+    let body=json!({"analysis_policy":result["chat"]});
+    let staged=StagedWebAnalysis{owner:owner.user_id().to_owned(),requested:requested.to_owned(),expected,body,
+        writer:&**tx as *const Connection as usize,reader:reader as *const Connection as usize};
+    staged.verify(tx,owner)?;
+    Ok(staged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +512,39 @@ mod tests {
             default_enabled: Some(default),
             revision: Some(revision),
         }
+    }
+    #[test]
+    fn actual_web_policy_without_read_send_retires_and_never_resurrects(){
+        use std::{fs,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
+        struct Fixture(PathBuf);impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        static N:AtomicU64=AtomicU64::new(0);
+        let fixture=Fixture(std::env::temp_dir().join(format!("userio-web-analysis-policy-{}-{}",std::process::id(),N.fetch_add(1,Ordering::Relaxed))));
+        fs::create_dir(&fixture.0).unwrap();
+        let path=fixture.0.join("fixture.sqlite3");
+        let mut writer=Connection::open(&path).unwrap();
+        writer.execute_batch(include_str!("../fixtures/workspace_chat_setting_effect.sql")).unwrap();
+        writer.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='a' AND key='capability:send';
+          INSERT INTO user_preferences VALUES('a','capability:read','0',1)").unwrap();
+        let reader=Connection::open_with_flags(&path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let owner=AdmittedOwner::from_admission("a").unwrap();
+        let run=|writer:&mut Connection,enabled:bool,now:f64|{
+            let tx=writer.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+            let staged=stage_web_analysis_policy(&tx,&reader,&owner,"alias",enabled,now)?;
+            tx.commit()?;staged.verify_committed(writer,&reader,&owner)
+        };
+        let denied=run(&mut writer,false,10.).unwrap();
+        assert_eq!(denied["analysis_policy"]["allowed"],false);
+        assert_eq!(denied["analysis_policy"]["policy_revision"],1);
+        let allowed=run(&mut writer,true,11.).unwrap();
+        assert_eq!(allowed["analysis_policy"]["action"],"allow");
+        assert_eq!(allowed["analysis_policy"]["allowed"],false); // account AI preference still denies
+        assert_eq!(allowed["analysis_policy"]["policy_revision"],2);
+        let retired:i64=reader.query_row("SELECT COALESCE(SUM(eligible),0) FROM workspace_events WHERE user_id='a' AND conversation_id='chat'",[],|r|r.get(0)).unwrap();
+        assert_eq!(retired,0);
+        let foreign:i64=reader.query_row("SELECT eligible FROM workspace_events WHERE user_id='b' AND conversation_id='chat'",[],|r|r.get(0)).unwrap();
+        assert_eq!(foreign,1);
+        let direct:i64=reader.query_row("SELECT eligible FROM workspace_events WHERE user_id='a' AND conversation_id='direct'",[],|r|r.get(0)).unwrap();
+        assert_eq!(direct,1);
     }
     #[test]
     fn actual_primary_chat_rule_uses_stored_owner_and_revision_readback() {

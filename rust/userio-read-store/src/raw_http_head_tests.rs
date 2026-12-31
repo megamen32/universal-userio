@@ -457,3 +457,21 @@ fn actual_conversation_account_pin_post_is_exact_finite_route(){
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::ConversationAccountPin).is_err());
     }
 }
+
+
+#[test]
+fn actual_analysis_policy_boolean_post_retains_selected_route(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"enabled":false}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/analysis-policy HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::AnalysisPolicyWrite(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact local analysis setting")};
+    client.write_all(body).unwrap();assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/conversations/same/analysis-policy/","/v1/conversations/same/analysis-policy?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AnalysisPolicyWrite).is_err());
+    }
+}
