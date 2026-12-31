@@ -942,6 +942,7 @@ dependencies = [
  "time",
  "toml",
  "unicode-general-category",
+ "ureq",
  "userio-core",
  "userio-provider-http",
 ]

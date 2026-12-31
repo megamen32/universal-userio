@@ -2,8 +2,8 @@
 //! Source-only adapters; no account selection, login, credentials acquisition
 //! or public request endpoint. Each adapter owns its fixed read operation.
 pub mod matrix_gap;
-pub mod whatsapp_queue;
 pub mod sms_inbound;
+pub mod whatsapp_queue;
 
 // Pure semantic HTTP endpoint and untrusted bounded response contract.
 pub mod semantic_endpoint_contract;
@@ -11,7 +11,7 @@ pub mod semantic_endpoint_contract;
 #[cfg(feature = "semantic-custom-ca")]
 pub mod semantic_tls_contract;
 
-#[cfg(feature = "semantic-custom-ca")]
-pub mod semantic_http_agent;
 mod http_endpoint_shape;
 mod registry_http_config;
+#[cfg(feature = "semantic-custom-ca")]
+pub mod semantic_http_agent;

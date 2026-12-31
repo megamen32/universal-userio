@@ -8,11 +8,12 @@ publish = false
 
 [features]
 gmail-mailbox-config = ["dep:toml"]
-semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/semantic-custom-ca"]
+semantic-provider-endpoint = ["dep:userio-provider-http", "userio-provider-http/semantic-custom-ca", "dep:ureq"]
 sms-native-provider-config = ["dep:userio-provider-http"]
 raw-http-transport = ["dep:httparse"]
 
 [dependencies]
+ureq = { version = "=2.12.1", optional = true }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
 httparse = { version = "=1.10.1", optional = true }
 base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
