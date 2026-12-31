@@ -177,3 +177,21 @@ def test_our_key_is_addressed_by_room_member_and_device():
     assert content["room_id"] == ROOM and content["sent_ts"] == 10
     assert content["keys"] == content["media_key"] == {"index": 2, "key": OUR_KEY}
     assert content["member"] == {"claimed_device_id": "BOTDEV", "id": BOT + ":BOTDEV"}
+
+
+def test_a_delayed_key_keeps_the_age_its_sender_gave_it():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE rtc_keys (room TEXT, sender TEXT, device TEXT, idx INTEGER, key TEXT, "
+               "ts INTEGER, sender_key TEXT, PRIMARY KEY(room,sender,device,idx))")
+
+    def arrive(key, sent_ts):
+        to_device.record(db, [(CALLER, "curve", {"type": "io.element.call.encryption_keys", "content": {
+            "room_id": ROOM, "member": {"claimed_device_id": "PHONE"}, "sent_ts": sent_ts,
+            "keys": {"index": 0, "key": key}}})])
+        return db.execute("SELECT key,ts FROM rtc_keys").fetchone()
+
+    assert arrive(OUR_KEY, 2000) == (OUR_KEY, 2000)
+    assert arrive(CALLER_KEY, 1000) == (OUR_KEY, 2000)  # an older key never replaces a newer one
+    assert to_device.sent_at({"content": {}}, 9) == 9
+    assert to_device.sent_at({"content": {"sent_ts": 50}}, 9) == 9  # a clock ahead of ours

@@ -38,6 +38,12 @@ def media_key(payload: Mapping[str, Any]) -> tuple[str, str, int, str] | None:
     return (room, device, index, key) if len(decoded) == 16 else None
 
 
+def sent_at(payload: Mapping[str, Any], now: int) -> int:
+    """When the sender made the key (ms), so a delayed message stays old; else now."""
+    stamp = (payload.get("content") or {}).get("sent_ts")
+    return min(stamp, now) if type(stamp) is int and stamp > 0 else now
+
+
 def key_content(room: str, user: str, device: str, index: int, key: str, sent_ts: int) -> dict:
     """Our key in the form a state-membership Element client reads."""
     member = user + ":" + device
@@ -73,8 +79,9 @@ def record(db, found: list) -> None:
             continue
         room, device, index, material = key
         db.execute("INSERT INTO rtc_keys VALUES (?,?,?,?,?,?,?) ON CONFLICT(room,sender,device,idx) "
-                   "DO UPDATE SET key=excluded.key,ts=excluded.ts,sender_key=excluded.sender_key",
-                   (room, sender, device, index, material, now, sender_key))
+                   "DO UPDATE SET key=excluded.key,ts=excluded.ts,sender_key=excluded.sender_key "
+                   "WHERE excluded.ts>rtc_keys.ts",
+                   (room, sender, device, index, material, sent_at(payload, now), sender_key))
 
 
 async def send(client, room: str, peer: str, devices, index: int, key: str, transaction_id: str) -> None:
