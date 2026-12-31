@@ -529,3 +529,67 @@ fn selected_stage_cannot_activate_without_actual_existing_owner() {
         0
     );
 }
+
+
+#[cfg(feature = "raw-http-transport")]
+#[test]
+fn raw_selected_stage_exact_search_uses_retained_coverage_cache() {
+    if !isolated_child("raw_selected_stage_exact_search_uses_retained_coverage_cache") { return; }
+    use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
+    use serde_json::{json, Value};
+    use std::{io::Write, net::{TcpListener, TcpStream}};
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO users VALUES('fictional-other','other',X'03',X'04',1,'user',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let mut primary = stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None))
+        .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
+    primary.with_primary(|_,writer| writer.execute_batch("
+        INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+          ('fictional-owner','capability:read','1',0),('fictional-owner','capability:download','1',0)
+          ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+          ('fictional-owner','owned-chat','owned-key','route','telegram','sender',NULL,'approve',1,'direct','42','telegram:fixture'),
+          ('fictional-other','foreign-chat','foreign-key','route','telegram','other',NULL,'approve',1,'direct','43','telegram:other');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
+          ('fictional-owner','telegram','owned-hit','owned-chat','sender','alpha beta','incoming',1),
+          ('fictional-other','telegram','foreign-hit','foreign-chat','other','alpha beta','incoming',2);
+        INSERT INTO search_documents(user_id,conversation_id,kind,message_rowid,text)
+          SELECT user_id,conversation_id,'message',rowid,body FROM messages WHERE message_id IN ('owned-hit','foreign-hit');
+    ").unwrap()).unwrap();
+    let policy = crate::auth_startup_config::fictional_auth_startup("fictional-stage-search","").unwrap();
+    let transport = NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+    let search = |mode: &str, auth: &str| {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"userio.channels.search",
+          "arguments":{"query":"alpha beta","scope":"message","mode":mode,"match_type":"exact","limit":10}}}).to_string();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream) {
+            Ok(request)=>transport.serve_dispatch_received(request).unwrap(),
+            Err(reply)=>reply,
+        }
+    };
+    let first=search("text","fictional-stage-search");
+    assert_eq!(first.status,200);
+    let payload=&first.body["result"]["structuredContent"];
+    assert_eq!(payload["results"].as_array().unwrap().len(),1);
+    assert_eq!(payload["results"][0]["message_id"],"owned-hit");
+    assert_eq!(payload["coverage"]["text"]["messages"],1);
+    let second=search("text","fictional-stage-search");
+    assert_eq!(second.status,200);
+    assert!(second.body["result"]["structuredContent"]["coverage"]["text"]["age_seconds"].as_u64().is_some());
+    assert_eq!(search("hybrid","fictional-stage-search").status,503);
+    assert_ne!(search("text","wrong-stage-search").body["result"]["structuredContent"]["ok"],Value::Bool(true));
+}

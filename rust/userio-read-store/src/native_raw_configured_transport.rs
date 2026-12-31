@@ -206,6 +206,14 @@ impl NativeConfiguredMetadataTransport {
         })
     }
 
+    #[cfg(all(test, target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"), feature = "audited-writer-sqlite"))]
+    pub(crate) fn fictional_activated_stage(
+        primary: super::trusted_composition::ActivatedPrimaryStage,
+        policy: crate::auth_startup_config::SelectedAuthStartup,
+    ) -> Self {
+        Self { runtime: TransportRuntime::Staged { primary: std::cell::RefCell::new(primary), policy } }
+    }
+
     fn passive_only(&self) -> bool {
         match &self.runtime {
             TransportRuntime::Read(_) => false,
