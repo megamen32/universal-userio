@@ -1,9 +1,14 @@
 //! Private mirror of GET /v1/source-cursors/{source}. The legacy route
 //! applies its existing outer principal/scope gate, not a local send/read
-//! capability check. No new grant, route, cursor mutation, or provider call.
-//! The real authority must bind the exact raw target and selected source.
-//! There is no production constructor for that fact in this module.
-use crate::{private_read_target::parse_read_target, AdmittedOwner, ReadStore};
+//! capability check. No new grant, public listener, mutation, or provider call.
+//! The real authority binds the exact raw target and selected source.
+//! A configured request consumes the retained same-store verified receipt;
+//! the separate direct-owner method still has no production constructor.
+use crate::{
+    private_read_target::{decode_source_cursor_path, parse_read_target},
+    read_process_startup::trusted_composition::ConfiguredSourceCursorReceipt,
+    AdmittedOwner, ReadStore,
+};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -32,32 +37,10 @@ struct AdmittedSourceCursor<'s, 'a, 'r> {
     decoded_source: &'r str,
 }
 
-// Python unquote (not unquote_plus): exactly one pass, no slash stripping,
-// no lowercasing. Invalid escapes stay literal, invalid UTF-8 is replaced.
-fn decode_source(path: &str) -> Option<String> {
-    let source = path.strip_prefix("/v1/source-cursors/")?;
-    let bytes = source.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(a), Some(b)) = (
-                (bytes[i + 1] as char).to_digit(16),
-                (bytes[i + 2] as char).to_digit(16),
-            ) {
-                decoded.push((a * 16 + b) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[i]);
-        i += 1;
-    }
-    Some(
-        String::from_utf8_lossy(&decoded)
-            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-            .to_owned(),
-    )
+#[derive(Debug)]
+pub(crate) enum ConfiguredCursorReadError {
+    SourceRequired,
+    Unavailable,
 }
 
 impl ReadStore {
@@ -78,7 +61,8 @@ impl ReadStore {
             return Err(SourceCursorError::ScopeMismatch);
         }
         let target = parse_read_target(raw_target).map_err(|_| SourceCursorError::InvalidTarget)?;
-        let source = decode_source(target.path).ok_or(SourceCursorError::InvalidTarget)?;
+        let source =
+            decode_source_cursor_path(target.path).ok_or(SourceCursorError::InvalidTarget)?;
         if source != fact.decoded_source {
             return Err(SourceCursorError::ScopeMismatch);
         }
@@ -92,12 +76,60 @@ impl ReadStore {
         // This is the exact body only, not a public HTTP response.
         Ok(json!({"source": source, "cursor": cursor, "recent_message_ids": recent}))
     }
+    /// The actual configured transport supplies a single-use receipt for
+    /// exactly this route, not a general owner ID or resource capability.
+    /// This route preserves the historical metadata gate: it does not mint
+    /// read authority merely because the owner can inspect their cursor.
+    pub(crate) fn configured_source_cursor_metadata(
+        &self,
+        receipt: ConfiguredSourceCursorReceipt<'_, '_, '_>,
+    ) -> Result<Value, ConfiguredCursorReadError> {
+        use ConfiguredCursorReadError::{SourceRequired, Unavailable};
+        let parsed = parse_read_target(receipt.raw_target()).map_err(|_| Unavailable)?;
+        let source = decode_source_cursor_path(parsed.path).ok_or(Unavailable)?;
+        if source.is_empty() {
+            return Err(SourceRequired);
+        }
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|_| Unavailable)?;
+        let owner = receipt
+            .owner_for_in_snapshot(self, &snapshot)
+            .ok_or(Unavailable)?;
+        if !self
+            .inspect_core_read_schema()
+            .map_err(|_| Unavailable)?
+            .issues()
+            .is_empty()
+        {
+            return Err(Unavailable);
+        }
+        let observed = Self::read_source_cursor_snapshot_in(&snapshot, owner, &source)
+            .map_err(|_| Unavailable)?;
+        if receipt.owner_for_in_snapshot(self, &snapshot) != Some(owner) {
+            return Err(Unavailable);
+        }
+        snapshot.commit().map_err(|_| Unavailable)?;
+        Ok(json!({"source":source,"cursor":observed.cursor,"recent_message_ids":observed.recent}))
+    }
+
     fn read_source_cursor_snapshot(
         &self,
         owner: &str,
         source: &str,
     ) -> Result<SourceCursorSnapshot, SourceCursorError> {
         let snapshot = self.connection.unchecked_transaction()?;
+        let result = Self::read_source_cursor_snapshot_in(&snapshot, owner, source)?;
+        snapshot.commit()?;
+        Ok(result)
+    }
+
+    fn read_source_cursor_snapshot_in(
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &str,
+        source: &str,
+    ) -> Result<SourceCursorSnapshot, SourceCursorError> {
         let cursor: Option<String> = snapshot
             .query_row(
                 "SELECT value FROM user_preferences WHERE user_id=?1 AND key=?2",
@@ -130,7 +162,6 @@ impl ReadStore {
             let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        snapshot.commit()?;
         Ok(SourceCursorSnapshot { cursor, recent })
     }
 }

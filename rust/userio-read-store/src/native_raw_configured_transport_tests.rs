@@ -2561,3 +2561,62 @@ fn configured_inbox_get_plain_page_channel_alias_and_owner_guard() {
     drop(transport);
     assert_eq!(fs::read(path).unwrap(),before);
 }
+
+#[test]
+fn configured_source_cursor_get_exact_scope_with_legacy_metadata_gate() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-configured-owner','email','own-mail','route','gmail:fixture','Own mail',2,'gmail:fixture','p1'),
+        ('fictional-configured-owner','bulk','own-bulk','route','telegram','Own bulk',100,'telegram:10','p3'),
+        ('fictional-other-owner','email','foreign-mail','route','gmail:fixture','Foreign mail',999,'gmail:fixture','p4');
+        INSERT INTO user_preferences VALUES
+        ('fictional-configured-owner','source_cursor:mail','own-cursor',0),
+        ('fictional-configured-owner','source_cursor:gmail','',0),
+        ('fictional-configured-owner','source_cursor:foo+bar','plus-cursor',0),
+        ('fictional-other-owner','source_cursor:mail','foreign-cursor',0);
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,direction,deleted_at,provider_read) VALUES
+        ('fictional-configured-owner','telegram','own-unread','email','sender','Own mail body',1,'incoming',NULL,0),
+        ('fictional-configured-owner','gmail:fixture','own-read','email','sender','Read content',2,'incoming',NULL,1),
+        ('fictional-configured-owner','gmail:fixture','own-deleted','email','sender','Deleted content',3,'incoming',4,0),
+        ('fictional-configured-owner','gmail:fixture','own-outgoing','email','sender','Outgoing content',4,'outgoing',NULL,0),
+        ('fictional-other-owner','gmail:fixture','foreign-id','email','foreign','Foreign content',999,'incoming',NULL,0);
+        WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<501)
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_read)
+        SELECT 'fictional-configured-owner','telegram','bulk-'||n,'bulk','sender','Bulk',n+10,0 FROM seq;").unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let get = |target: &str, headers: &str| {
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
+    };
+    let before=fs::read(&path).unwrap();
+    let ids=json!(["own-outgoing","own-deleted","own-read","own-unread"]);
+    // The existing ordinary source-cursor metadata route is owner-authenticated,
+    // but unlike inbox it has no local read/send flag. The retained authority
+    // must not become a resource-read grant.
+    let reply=get("/v1/source-cursors/%20mail%20?user_id=fictional-other-owner",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"mail","cursor":"own-cursor","recent_message_ids":ids})));
+    let reply=get("/v1/source-cursors/%67mail",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"gmail","cursor":"","recent_message_ids":ids})));
+    let reply=get("/v1/source-cursors/foo+bar",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"foo+bar","cursor":"plus-cursor","recent_message_ids":[]})));
+    let reply=get("/v1/source-cursors/telegram",&good);
+    let page=reply.body["recent_message_ids"].as_array().unwrap();
+    assert_eq!((reply.status,page.len()),(200,500));
+    assert_eq!(page[0],"bulk-501");
+    assert_eq!(page[499],"bulk-2");
+    let reply=get("/v1/source-cursors/%20",&good);
+    assert_eq!((reply.status,reply.body),(400,json!({"error":"source is required"})));
+    assert_eq!(get("/v1/source-cursors/mail","Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/source-cursors/mail",&good).unwrap()).unwrap().status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE messages RENAME TO original_messages;
+        CREATE TABLE messages(user_id TEXT COLLATE NOCASE,source TEXT,message_id TEXT);").unwrap();
+    drop(db);
+    let malformed = fs::read(&path).unwrap();
+    assert_eq!(get("/v1/source-cursors/mail", &good).status,503);
+    assert_eq!(fs::read(&path).unwrap(),malformed);
+    drop(transport);
+}

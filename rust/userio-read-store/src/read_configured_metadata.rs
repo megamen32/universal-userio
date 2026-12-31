@@ -32,6 +32,7 @@ enum ConfiguredMetadataTarget {
     WorkspaceEvents,
     WorkspaceClaimLog,
     Inbox,
+    SourceCursor,
     Accounts,
     SecretaryJob,
     SecretaryJobs,
@@ -58,6 +59,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
             _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
+            _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
@@ -86,6 +88,7 @@ impl ConfiguredMetadataTarget {
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::Inbox => "/v1/inbox",
+            Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
@@ -96,7 +99,10 @@ impl ConfiguredMetadataTarget {
     }
 
     fn matches_raw(self, raw_target: &str, parsed: &ParsedReadTarget<'_>) -> bool {
-        if matches!(self, Self::SecretaryJob | Self::WorkspaceClaimLog) {
+        if matches!(
+            self,
+            Self::SecretaryJob | Self::WorkspaceClaimLog | Self::SourceCursor
+        ) {
             return parsed.path.starts_with(self.raw_target());
         }
         if self == Self::AnalysisPolicy {
@@ -142,6 +148,7 @@ impl ConfiguredMetadataTarget {
             | Self::WorkspaceEvents
             | Self::WorkspaceClaimLog
             | Self::Inbox
+            | Self::SourceCursor
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
         }
@@ -167,6 +174,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::Inbox
+            | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
             | ConfiguredMetadataTarget::SecretaryJobs
@@ -218,6 +226,49 @@ impl ConfiguredWebhookMetadataReceipt<'_, '_> {
         }
         let outer = self.outer.current_identity(store).ok()?;
         let inner = self.inner.current_identity(store).ok()?;
+        (outer == inner && inner.role() == "owner").then(|| inner.user_id())
+    }
+}
+
+/// Exact configured source cursor receipt. Only the matching authenticated
+/// raw request can construct this; no resource-read grant and no source can
+/// be selected by a caller subsequent to verification.
+pub(crate) struct ConfiguredSourceCursorReceipt<'a, 's, 'r> {
+    store: &'a ReadStore,
+    outer: &'a VerifiedConfiguredOwner<'s>,
+    inner: &'a VerifiedConfiguredOwner<'s>,
+    capabilities: &'a ObservedMetadataCapabilities,
+    raw_target: &'r str,
+}
+
+impl ConfiguredSourceCursorReceipt<'_, '_, '_> {
+    pub(crate) fn raw_target(&self) -> &str {
+        self.raw_target
+    }
+
+    pub(crate) fn owner_for_in_snapshot(
+        &self,
+        store: &ReadStore,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Option<&str> {
+        if !std::ptr::eq(self.store, store)
+            || !std::ptr::eq(&store.connection, &**snapshot)
+            || snapshot.is_autocommit()
+        {
+            return None;
+        }
+        let outer = self.outer.current_identity(store).ok()?;
+        let inner = self.inner.current_identity(store).ok()?;
+        let caps = store
+            .configured_capabilities_in_snapshot(self.inner, snapshot)
+            .ok()?;
+        if caps.read() != self.capabilities.read
+            || caps.subscribe() != self.capabilities.subscribe
+            || caps.send() != self.capabilities.send
+            || caps.download() != self.capabilities.download
+        {
+            return None;
+        }
         (outer == inner && inner.role() == "owner").then(|| inner.user_id())
     }
 }
@@ -449,6 +500,27 @@ impl NativeReadRuntimeHandle {
                 })
                 .map_err(|_| unavailable())?;
             return Ok(NativeReadReply { status: 200, body }.into());
+        }
+
+        if bound.target == ConfiguredMetadataTarget::SourceCursor {
+            use crate::cursor_reads::ConfiguredCursorReadError;
+            let response = match store.configured_source_cursor_metadata(
+                ConfiguredSourceCursorReceipt {
+                    store,
+                    outer,
+                    inner,
+                    capabilities: &capabilities,
+                    raw_target: bound.raw_target,
+                },
+            ) {
+                Ok(body) => NativeReadReply { status: 200, body },
+                Err(ConfiguredCursorReadError::SourceRequired) => NativeReadReply {
+                    status: 400,
+                    body: json!({"error":"source is required"}),
+                },
+                Err(ConfiguredCursorReadError::Unavailable) => unavailable(),
+            };
+            return Ok(response.into());
         }
 
         // Positive same-store configured verification, observed capability
