@@ -556,3 +556,6 @@ mod attachment_upsert_source;
 // Private post-ingest presentation/time proposal; no writer or body access.
 #[allow(dead_code)]
 mod conversation_refresh_proposal;
+// Private per-message/late-insert summary invalidation candidates; no delete.
+#[allow(dead_code)]
+mod summary_invalidation_candidates;
