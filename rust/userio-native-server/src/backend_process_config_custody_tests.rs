@@ -71,3 +71,22 @@ fn refuses_permissions_hardlinks_and_symlinks() {
     symlink(other, f.file()).unwrap();
     assert!(f.observe().is_err());
 }
+
+#[test]
+fn bounded_exact_read_decodes_only_unchanged_fictional_manifest() {
+    let f = Fixture::new();
+    if effective_owner().0 == 0 {
+        return;
+    }
+    fs::write(f.file(), br#"{"processes":[{"name":"core","command":["python","-m","universal_userio.runtime"],"environment":{"FIXTURE":"fictional"}}]}"#).unwrap();
+    let retained = f.observe().unwrap().read_known_manifest().unwrap();
+    assert_eq!(retained.metadata.recheck(), Ok(()));
+    let before = f.observe().unwrap();
+    fs::write(f.file(), b"changed").unwrap();
+    assert!(before.read_known_manifest().is_err());
+    let malformed = f.observe().unwrap();
+    assert!(matches!(
+        malformed.read_known_manifest(),
+        Err(CustodyError::InvalidManifest)
+    ));
+}

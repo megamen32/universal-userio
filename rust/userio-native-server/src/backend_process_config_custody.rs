@@ -1,9 +1,9 @@
-//! Fixed backend manifest metadata only. Never reads manifest contents or launches a worker.
+//! Fixed backend manifest custody; private source read, never launches a worker.
 //! O_PATH deliberately does not constitute a readable descriptor or application authority.
 use std::{
     ffi::CStr,
     fs::{self, File, Metadata},
-    io,
+    io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::MetadataExt,
@@ -20,6 +20,7 @@ enum CustodyError {
     InvalidMetadata,
     Changed,
     Unavailable,
+    InvalidManifest,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,6 +133,64 @@ impl BackendManifestMetadata {
         }
         Ok(())
     }
+}
+
+// The file is opened for reading only relative to the retained protected parent.
+// The new descriptor must match the exact retained O_PATH leaf before and after read.
+// No path re-open, raw descriptor export, environment getter, or launch authorization.
+struct RetainedBackendManifest {
+    metadata: BackendManifestMetadata,
+    topology: super::backend_process_topology::BackendTopology,
+}
+
+impl BackendManifestMetadata {
+    fn read_known_manifest(self) -> Result<RetainedBackendManifest, CustodyError> {
+        self.recheck()?;
+        let parent = &self.descriptors[2];
+        let flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        // SAFETY: fixed leaf C string and an owned directory descriptor. No create.
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), COMPONENTS[2].as_ptr(), flags) };
+        if fd < 0 {
+            return Err(CustodyError::Unavailable);
+        }
+        // SAFETY: openat returned a new descriptor owned by this scope.
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        self.check_read_leaf(&file)?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| CustodyError::Unavailable)?;
+        self.check_read_leaf(&file)?;
+        self.recheck()?;
+        if bytes.len() as u64 != self.identities[3].size {
+            return Err(CustodyError::Changed);
+        }
+        let decoded = super::backend_process_topology::parse_legacy_backend_topology(&bytes);
+        bytes.fill(0);
+        let topology = decoded.map_err(|_| CustodyError::InvalidManifest)?;
+        self.check_read_leaf(&file)?;
+        self.recheck()?;
+        Ok(RetainedBackendManifest {
+            metadata: self,
+            topology,
+        })
+    }
+
+    fn check_read_leaf(&self, file: &File) -> Result<(), CustodyError> {
+        let metadata = file.metadata().map_err(|_| CustodyError::Unavailable)?;
+        validate(&metadata, 3, self.owner)?;
+        if Identity::from(&metadata) != self.identities[3] {
+            return Err(CustodyError::Changed);
+        }
+        Ok(())
+    }
+}
+
+/// Dormant fixed process source. No default startup or worker path calls this.
+fn select_current_process_backend_manifest() -> Result<RetainedBackendManifest, CustodyError> {
+    select_current_process_backend_config_metadata()?.read_known_manifest()
 }
 
 /// No selection argument, arbitrary paths or descriptor export. Feature-off startup never calls it.

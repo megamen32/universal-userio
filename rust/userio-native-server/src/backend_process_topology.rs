@@ -1,4 +1,4 @@
-//! Fictional legacy topology parser. Not connected to a configuration descriptor or launcher.
+//! Fixed legacy topology parser. Only private retained descriptor custody can invoke the source path.
 use serde::{
     de::{IgnoredAny, MapAccess, Visitor},
     Deserialize, Deserializer,
@@ -101,16 +101,30 @@ fn default_primary() -> String {
     "core".to_owned()
 }
 
-fn ignore_environment<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+// The generated backend environment is string-valued. Keep it opaque, refuse
+// duplicate names and invalid process-environment strings without echoing them.
+#[derive(Default)]
+struct RetainedEnvironment(std::collections::BTreeMap<String, String>);
+
+fn retain_environment<'de, D: Deserializer<'de>>(d: D) -> Result<RetainedEnvironment, D::Error> {
     struct Env;
     impl<'de> Visitor<'de> for Env {
-        type Value = ();
+        type Value = RetainedEnvironment;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("environment object")
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok(())
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut environment = std::collections::BTreeMap::new();
+            while let Some((key, value)) = map.next_entry::<String, String>()? {
+                if key.is_empty()
+                    || key.contains(['=', '\0'])
+                    || value.contains('\0')
+                    || environment.insert(key, value).is_some()
+                {
+                    return Err(serde::de::Error::custom("invalid environment"));
+                }
+            }
+            Ok(RetainedEnvironment(environment))
         }
     }
     d.deserialize_map(Env)
@@ -135,10 +149,10 @@ struct Worker {
     command: Vec<String>,
     #[serde(
         default,
-        deserialize_with = "ignore_environment",
+        deserialize_with = "retain_environment",
         rename = "environment"
     )]
-    _environment: (),
+    _environment: RetainedEnvironment,
     #[serde(default, rename = "cwd")]
     _cwd: Option<IgnoredAny>,
     #[serde(default, rename = "uid")]
@@ -148,13 +162,14 @@ struct Worker {
     #[serde(default, rename = "groups")]
     _groups: Option<IgnoredAny>,
 }
-struct BackendTopology {
+pub(super) struct BackendTopology {
     roles: Vec<Role>,
+    environments: Vec<RetainedEnvironment>,
 }
 
 /// The exact known generated backend role/argv subset, not generalized legacy command execution.
 /// No environment value, command string, identity field or endpoint can leave this parser.
-fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopology, ()> {
+pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopology, ()> {
     if input.is_empty() || input.len() > 1024 * 1024 {
         return Err(());
     }
@@ -166,6 +181,7 @@ fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopology, ()> {
         return Err(());
     }
     let mut roles = Vec::new();
+    let mut environments = Vec::new();
     for worker in manifest.processes {
         let (_, _, role) = ROLES
             .iter()
@@ -182,21 +198,27 @@ fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopology, ()> {
             return Err(());
         }
         roles.push(*role);
+        environments.push(worker._environment);
     }
     if !roles.contains(&Role::Core) {
         return Err(());
     }
-    Ok(BackendTopology { roles })
+    Ok(BackendTopology {
+        roles,
+        environments,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn exact_roles_only_environment_ignored() {
+    fn exact_roles_and_private_environment_retained() {
         let bytes = br#"{"processes":[{"name":"core","command":["python","-m","universal_userio.runtime"],"environment":{"FICTIONAL":"opaque"}},{"name":"telegram","command":["/usr/local/bin/userio-telegram-grammers"],"uid":123}]}"#;
         let got = parse_legacy_backend_topology(bytes).unwrap();
         assert!(got.roles == [Role::Core, Role::Telegram]);
+        assert_eq!(got.environments[0].0.len(), 1);
+        assert!(got.environments[1].0.is_empty());
     }
     #[test]
     fn malformed_unknown_or_duplicate_not_accepted() {

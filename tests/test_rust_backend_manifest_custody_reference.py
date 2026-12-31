@@ -16,7 +16,7 @@ def test_fixed_generated_legacy_topology():
     for name, args in re.findall(r'\(\s*"([^"]+)",\s*&\[(.*?)\],\s*Role::\w+,?\s*\)', source, re.S):
         actual[name] = re.findall(r'"([^"]+)"', args)
     assert actual == expected
-    assert "IgnoredAny, IgnoredAny" in source
+    assert "RetainedEnvironment" in source and "environment.insert(key, value)" in source
     assert 'map_err(|_| ())' in source
 
 def test_fixed_metadata_custody_has_no_content_or_launch_effect():
@@ -26,7 +26,11 @@ def test_fixed_metadata_custody_has_no_content_or_launch_effect():
     assert "m.uid() == uid" in source and "m.gid() == gid" in source and "mode == 0o600" in source
     assert "m.nlink() == 1" in source and "uid == 0" in source
     assert "symlink_metadata" in source and re.search(r"descriptor\s*\.metadata\(\)", source) and "custody.recheck()?" in source
-    assert not any(token in source for token in ("read_to_string(", "read_to_end(", "Command::", "O_RDWR", "O_CREAT |", "/proc/self/fd"))
+    assert not any(token in source for token in ("read_to_string(", "Command::", "O_RDWR", "O_CREAT |", "/proc/self/fd"))
     main = (NATIVE / "main.rs").read_text()
     assert "select_current_process_backend_config_metadata" not in main
+    assert "select_current_process_backend_manifest" not in main
+    assert "take(MAX_MANIFEST_BYTES + 1)" in source
+    assert source.count("self.check_read_leaf(&file)?") == 3
+    assert "parent.as_raw_fd()" in source and "COMPONENTS[2].as_ptr()" in source
     assert "parse_legacy_backend_topology" not in main
