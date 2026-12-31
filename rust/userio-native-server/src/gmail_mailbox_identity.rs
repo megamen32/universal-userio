@@ -29,6 +29,7 @@ impl MailboxIdentity {
 struct SelectedAccount {
     email: Option<String>,
     imap: Option<ImapFields>,
+    mailbox: Option<MailboxAliases>,
 }
 #[derive(Deserialize)]
 struct ImapFields {
@@ -41,6 +42,50 @@ struct SaslFields {
 #[derive(Deserialize)]
 struct PlainFields {
     username: Option<String>,
+}
+
+// Only retain whether all case-folded Inbox targets in this one scope are
+// equivalent to the literal IMAP INBOX. Pinned Himalaya collects aliases
+// into a HashMap after lowercasing keys: conflicting case variants have no
+// dependable winner, so refuse them when that scope is effective.
+#[derive(Default)]
+struct InboxAlias(Option<bool>);
+
+impl<'de> Deserialize<'de> for InboxAlias {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct InboxVisitor;
+        impl<'de> Visitor<'de> for InboxVisitor {
+            type Value = InboxAlias;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("mailbox alias table")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut inbox = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    // Same exact lowercase-key semantics as pinned v2.0.0.
+                    // TOML map values must be strings; don't retain names.
+                    let value = map.next_value::<String>()?;
+                    if key.to_lowercase() == "inbox" {
+                        let same = value.eq_ignore_ascii_case("INBOX");
+                        inbox = Some(inbox.unwrap_or(true) && same);
+                    }
+                }
+                Ok(InboxAlias(inbox))
+            }
+        }
+        d.deserialize_map(InboxVisitor)
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct MailboxAliases {
+    #[serde(default, rename = "alias", alias = "aliases")]
+    aliases: InboxAlias,
+}
+
+struct SelectedConfig {
+    account: SelectedAccount,
+    global_inbox: Option<bool>,
 }
 
 struct Accounts<'a>(&'a str);
@@ -72,35 +117,57 @@ impl<'de> Visitor<'de> for Accounts<'_> {
 }
 struct Root<'a>(&'a str);
 impl<'de> DeserializeSeed<'de> for Root<'_> {
-    type Value = Option<SelectedAccount>;
+    type Value = Option<SelectedConfig>;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         d.deserialize_map(self)
     }
 }
 impl<'de> Visitor<'de> for Root<'_> {
-    type Value = Option<SelectedAccount>;
+    type Value = Option<SelectedConfig>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("mail configuration table")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut selected = None;
+        let mut global_mailbox = None;
         while let Some(key) = map.next_key::<String>()? {
             if key == "accounts" {
                 selected = map.next_value_seed(Accounts(self.0))?;
+            } else if key == "mailbox" {
+                if global_mailbox.is_some() {
+                    return Err(serde::de::Error::custom("duplicate mailbox table"));
+                }
+                global_mailbox = Some(map.next_value::<MailboxAliases>()?);
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
         }
-        Ok(selected)
+        Ok(selected.map(|account| SelectedConfig {
+            account,
+            global_inbox: global_mailbox.and_then(|m| m.aliases.0),
+        }))
     }
 }
 fn selected_mailbox(bytes: &[u8], alias: &str) -> Result<MailboxIdentity, CustodyError> {
     let raw = std::str::from_utf8(bytes).map_err(|_| CustodyError::InvalidManifest)?;
     let parser = toml::de::Deserializer::parse(raw).map_err(|_| CustodyError::InvalidManifest)?;
-    let account = Root(alias)
+    let selected = Root(alias)
         .deserialize(parser)
         .map_err(|_| CustodyError::InvalidManifest)?
         .ok_or(CustodyError::InvalidManifest)?;
+    let account = selected.account;
+    // Pinned v2 raw IMAP search/fetch use the literal Inbox, while shared
+    // message read resolves that name through the account-over-global
+    // casefolded alias map. Reject a different effective target, including
+    // ambiguous conflicting case spellings in the winning scope. This is
+    // only source validation, never proof the child consumed this file.
+    let effective_inbox = account
+        .mailbox
+        .and_then(|m| m.aliases.0)
+        .or(selected.global_inbox);
+    if effective_inbox == Some(false) {
+        return Err(CustodyError::InvalidManifest);
+    }
     // Existing legacy chooses email, then imap.sasl.plain.username, then
     // empty. A whitespace-only email is truthy in Python before strip.
     let address = account
@@ -165,6 +232,75 @@ impl GmailMailboxConfigCustody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinned_inbox_alias_must_resolve_to_same_raw_imap_folder() {
+        let ordinary = "[accounts.fixture]\nemail='fixture@example.invalid'\n";
+        // Pinned Himalaya raw IMAP search/fetch select the literal name,
+        // shared message read resolves it through the merged casefolded map.
+        for (global, selected, accepted) in [
+            ("", "", true),
+            ("[mailbox.alias]\nInBoX='inbox'\n", "", true),
+            ("[mailbox.alias]\nInbox='Archive'\n", "", false),
+            (
+                "[mailbox.alias]\nInbox='Archive'\n",
+                "[accounts.fixture.mailbox.alias]\nINBOX='INBOX'\n",
+                true,
+            ),
+            (
+                "[mailbox.alias]\nInbox='INBOX'\n",
+                "[accounts.fixture.mailbox.alias]\ninbox='Archive'\n",
+                false,
+            ),
+            ("[mailbox.aliases]\nInbox='INBOX'\n", "", true),
+            (
+                "",
+                "[accounts.fixture.mailbox.alias]\nInbox='INBOX'\ninbox='Archive'\n",
+                false,
+            ),
+            (
+                "[mailbox.alias]\nInbox='Archive'\ninbox='Other'\n",
+                "[accounts.fixture.mailbox.alias]\nINBOX='INBOX'\n",
+                true,
+            ),
+            (
+                "",
+                "[accounts.fixture.mailbox.alias]\nInbox='INBOX'\ninbox='inbox'\n",
+                true,
+            ),
+            (
+                "[mailbox.alias]\nsent='Somewhere'\n",
+                "[accounts.other.mailbox.alias]\ninbox='Archive'\n",
+                true,
+            ),
+            (
+                "",
+                "[accounts.fixture.mailbox.alias]\nInbox=' INBOX '\n",
+                false,
+            ),
+            (
+                "",
+                "[accounts.fixture.mailbox.alias]\ninbox=['INBOX']\n",
+                false,
+            ),
+            (
+                "[mailbox.alias]\ninbox='INBOX'\n[mailbox.aliases]\ninbox='Archive'\n",
+                "",
+                false,
+            ),
+        ] {
+            let config = format!("{global}{ordinary}{selected}");
+            let result = selected_mailbox(config.as_bytes(), "fixture");
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "fictional global={global:?} selected={selected:?}"
+            );
+            if let Ok(identity) = result {
+                assert!(identity.matches_expected("fixture@example.invalid"));
+            }
+        }
+    }
+
     #[test]
     fn selected_alias_exact_precedence_and_no_other_config_materialization() {
         let bytes = br#"[accounts.fixture]
