@@ -649,6 +649,15 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
     .unwrap();
     let case = &reference["cases"][0];
     let route = format!("/v1/conversations?{}", case["raw_query"].as_str().unwrap());
+    let policy_route = "/v1/conversations/same/analysis-policy";
+    let policy_expected = json!({"analysis_policy":case["python_response"]["body"]["conversations"][0]["analysis_policy"]});
+    let req = request(&transport, "GET", policy_route, &good).unwrap();
+    let denied_policy = transport.serve_received(req).unwrap();
+    assert_eq!(denied_policy.status, 403);
+    assert_eq!(
+        denied_policy.body,
+        json!({"error":"read_capability_disabled"})
+    );
     // Resource list checks read before query validity, unlike self metadata.
     let before = fs::read(&path).unwrap();
     let req = request(
@@ -670,6 +679,40 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
     ).unwrap();
     drop(edit);
     let before = fs::read(&path).unwrap();
+    for target in [
+        policy_route,
+        "/v1/conversations/%73ame/analysis-policy?owner=fictional-other-owner",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, policy_expected);
+    }
+    for target in [
+        "/v1/conversations/foreign-only/analysis-policy",
+        "/v1/conversations/%2573ame/analysis-policy",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 404);
+        assert_eq!(reply.body, json!({"error":"conversation not found"}));
+    }
+    for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+        let req = request(&transport, "GET", policy_route, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", policy_route, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", policy_route, &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    for alias in [
+        "/v1/conversations/same/analysis-policy/",
+        "/v1/conversations/same/%61nalysis-policy",
+        "/v1/conversations/same/phone-history",
+    ] {
+        let req = request(&transport, "GET", alias, &good).unwrap();
+        assert!(transport.serve_received(req).is_none());
+    }
     for target in [
         route.clone(),
         format!("{route}&owner=fictional-other-owner"),

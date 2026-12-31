@@ -28,7 +28,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     assert 'raw_target == self.raw_target() && parsed.decoded_query.is_empty()' in source
     assert '!bound.target.matches_raw(bound.raw_target, &bound.parsed)' in source
     assert ': ConfiguredMetadataTarget,' in source
-    assert 'target: bound.target.verified_owner_target(&query)' in re.sub(r'\s+', ' ', source).replace(' .', '.')
+    assert 'bound.target.verified_owner_target(&query)' in re.sub(r'\s+', ' ', source).replace(' .', '.')
     assert "empty_inbound_registration_witness()" in source
     assert "proves_no_inbound_match_for" in source
     assert source.count(".observe_http_credentials(") == 2

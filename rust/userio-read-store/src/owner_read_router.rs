@@ -257,7 +257,7 @@ fn decoded_phone_id(path: &str) -> Option<String> {
     decoded_conversation_id(path, "/phone-history")
 }
 
-fn decoded_conversation_id(path: &str, suffix: &str) -> Option<String> {
+pub(crate) fn decoded_conversation_id(path: &str, suffix: &str) -> Option<String> {
     if !path.ends_with(suffix) {
         return None;
     }
