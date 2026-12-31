@@ -16,10 +16,14 @@ REVISION="c"*40
 PRIVATE_SOURCE="/fictional/private/shared-volume"
 
 def load_module():
-    spec=importlib.util.spec_from_file_location("native_writer_cutover_fixture",ROOT/"scripts/native_writer_cutover.py")
+    spec=importlib.util.spec_from_file_location("scripts.native_writer_cutover_fixture",ROOT/"scripts/native_writer_cutover.py")
     module=importlib.util.module_from_spec(spec)
     sys.modules[spec.name]=module
-    spec.loader.exec_module(module)
+    sys.path.insert(0, str(ROOT))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
     return module
 
 def container(role, identity, source=PRIVATE_SOURCE):
