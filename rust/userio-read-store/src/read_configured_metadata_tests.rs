@@ -8,6 +8,7 @@ const READING_ROUTE: &str = "/v1/preferences/reading";
 const AI_ROUTE: &str = "/v1/preferences/ai";
 const CAPABILITIES_ROUTE: &str = "/v1/preferences/capabilities";
 const SEND_ROUTE: &str = "/v1/preferences/send";
+const CONTEXT_ROUTE: &str = "/v1/preferences/context";
 
 pub(in super::super::super) fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.schema_database(
@@ -106,7 +107,6 @@ fn actual_configured_metadata_requires_verified_identity_and_keeps_read_disabled
         );
     }
     for raw_target in [
-        "/v1/preferences/context",
         "/v1/preferences/reading/",
         "/v1/preferences/READING",
         "/v1/preferences/%72eading",
@@ -202,4 +202,130 @@ fn configured_metadata_proof_rechecks_identity_capabilities_and_exact_runtime() 
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
+}
+
+#[test]
+fn configured_context_exact_private_route_labels_and_refusals() {
+    use std::os::unix::ffi::OsStringExt;
+    let fixture = Fixture::new();
+    let path = configured_fixture(&fixture, "configured-context.sqlite");
+    let edit = Connection::open(&path).unwrap();
+    edit.execute_batch(
+        "INSERT INTO user_preferences VALUES
+      ('fictional-configured-owner','context_message_count','9',0),
+      ('fictional-other-owner','context_message_count','2',0);",
+    )
+    .unwrap();
+    drop(edit);
+    let select_labels = |invalid| {
+        select_startup(|name| match name {
+            DATABASE => Some(path.as_os_str().to_owned()),
+            RELEASE => None,
+            TEXT_MODEL => Some(if invalid {
+                OsString::from_vec(vec![0xff])
+            } else {
+                OsString::from("  fictional-text  ")
+            }),
+            IMAGE_MODEL => Some(OsString::from("fictional-image")),
+            _ => panic!("unexpected startup selector"),
+        })
+        .unwrap()
+    };
+    let selection = select_labels(false);
+    let runtime =
+        compose_read_runtime(&selection, Some(proof(&selection, &path, None, None))).unwrap();
+    let unavailable_selection = select_labels(true);
+    let unavailable_runtime = compose_read_runtime(
+        &unavailable_selection,
+        Some(proof(&unavailable_selection, &path, None, None)),
+    )
+    .unwrap();
+    let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
+    let before = fs::read(&path).unwrap();
+    let ticket = runtime
+        .verify_private_configured_metadata(&policy, "GET", CONTEXT_ROUTE, &HEADER, 10.0)
+        .unwrap();
+    assert_eq!(
+        runtime.serve_private_configured_metadata(ticket),
+        NativeReadReply {
+            status: 200,
+            body: json!({"context":{
+                "message_count":9,"max_message_count":150,"token_budget":1000,"max_token_budget":48000,
+                "summary_token_budget":1200,"summary_retention_days":90,
+                "cache_channels":{"telegram":true,"gmail":false,"whatsapp":false,"max":false,"sms":false,"chatgpt":false,"vk":false},
+                "cache_conversation_kinds":{"direct":true,"group":false,"channel":false,"unknown":false},
+                "models":{"text":"fictional-text","image":"fictional-image"}
+            }})
+        }
+    );
+    let ticket = unavailable_runtime
+        .verify_private_configured_metadata(&policy, "GET", CONTEXT_ROUTE, &HEADER, 10.0)
+        .unwrap();
+    assert_eq!(
+        unavailable_runtime
+            .serve_private_configured_metadata(ticket)
+            .status,
+        503
+    );
+    for (method, route) in [
+        ("POST", CONTEXT_ROUTE),
+        ("GET", "/v1/preferences/context?"),
+        ("GET", "/v1/preferences/context?owner=other"),
+        ("GET", "/v1/preferences/context/"),
+        ("GET", "/v1/preferences/%63ontext"),
+    ] {
+        assert_eq!(
+            runtime
+                .verify_private_configured_metadata(&policy, method, route, &HEADER, 10.0)
+                .err()
+                .unwrap()
+                .status,
+            403
+        );
+    }
+    assert_eq!(
+        runtime
+            .verify_private_configured_metadata(
+                &policy,
+                "GET",
+                CONTEXT_ROUTE,
+                &[("authorization", "Bearer fictional-wrong")],
+                10.0
+            )
+            .err()
+            .unwrap()
+            .status,
+        503
+    );
+    let ticket = runtime
+        .verify_private_configured_metadata(&policy, "GET", CONTEXT_ROUTE, &HEADER, 10.0)
+        .unwrap();
+    assert_eq!(
+        unavailable_runtime
+            .serve_private_configured_metadata(ticket)
+            .status,
+        403
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let ticket = runtime
+        .verify_private_configured_metadata(&policy, "GET", CONTEXT_ROUTE, &HEADER, 10.0)
+        .unwrap();
+    let edit = Connection::open(&path).unwrap();
+    edit.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",[]).unwrap();
+    drop(edit);
+    assert_eq!(
+        runtime.serve_private_configured_metadata(ticket).status,
+        503
+    );
+    assert_eq!(runtime.dependency_state(), ReadDependencyState::Unverified);
+}
+#[cfg(feature = "raw-http-transport")]
+#[test]
+fn configured_context_does_not_expand_original_raw_transport() {
+    for target in [READING_ROUTE, AI_ROUTE, CAPABILITIES_ROUTE, SEND_ROUTE] {
+        assert!(super::super::configured_metadata_target_supported(target));
+    }
+    assert!(!super::super::configured_metadata_target_supported(
+        CONTEXT_ROUTE
+    ));
 }

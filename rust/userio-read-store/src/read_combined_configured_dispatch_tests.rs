@@ -28,7 +28,7 @@ fn opened(path: &Path, service: &str) -> PrivateCombinedReadRuntime {
 }
 
 #[test]
-fn same_retained_pair_serves_only_existing_four_verified_metadata_routes() {
+fn same_retained_pair_serves_existing_verified_metadata_routes() {
     let fixture = Fixture::new();
     let path = configured_fixture(&fixture, "combined-metadata.sqlite");
     let before = fs::read(&path).unwrap();
@@ -41,6 +41,16 @@ fn same_retained_pair_serves_only_existing_four_verified_metadata_routes() {
             json!({"capabilities":{"read":false,"subscribe":true,"send":false,"download":true}}),
         ),
         ("/v1/preferences/send", json!({"send_enabled":false})),
+        (
+            "/v1/preferences/context",
+            json!({"context":{
+                "message_count":3,"max_message_count":150,"token_budget":1000,"max_token_budget":48000,
+                "summary_token_budget":1200,"summary_retention_days":90,
+                "cache_channels":{"telegram":true,"gmail":false,"whatsapp":false,"max":false,"sms":false,"chatgpt":false,"vk":false},
+                "cache_conversation_kinds":{"direct":true,"group":false,"channel":false,"unknown":false},
+                "models":{"text":"MiniMax-M2.7","image":"MiniMax-M3.1-Flash"}
+            }}),
+        ),
     ] {
         let reply = runtime.serve_private_configured_request_at("GET", target, &HEADERS, 10.0);
         assert_eq!(reply.status, 200);
@@ -63,7 +73,7 @@ fn invalid_foreign_and_unsupported_inputs_preserve_existing_refusals() {
         ("POST", target),
         ("GET", "/v1/workspace/events"),
         ("GET", "/v1/accounts"),
-        ("GET", "/v1/preferences/context"),
+        ("GET", "/v1/preferences/context?owner=fictional-other"),
         ("GET", "/v1/preferences/reading?owner=fictional-other"),
         ("GET", "/v1/preferences/reading?"),
         ("GET", "/v1/preferences/%72eading"),

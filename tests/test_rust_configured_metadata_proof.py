@@ -13,6 +13,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         "/v1/preferences/ai": ("Ai", "AiPreference"),
         "/v1/preferences/capabilities": ("Capabilities", "CapabilityPreferences"),
         "/v1/preferences/send": ("Send", "SendPreference"),
+        "/v1/preferences/context": ("Context", "ContextPreference"),
     }
     assert set(re.findall(r'"(/v1/preferences/[^"]+)"', source)) == set(expected)
     for route, (variant, verified) in expected.items():
@@ -20,6 +21,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         assert f'Self::{variant} => "{route}"' in source
         assert f'Self::{variant} => VerifiedOwnerTarget::{verified} {{ query: &[] }}' in source
     assert '_ => None,' in source
+    assert "Some(ConfiguredMetadataTarget::Context) | None => false" in source
     assert 'method != "GET"' in source
     assert 'ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?' in source
     assert 'parsed.path != target.raw_target() || !parsed.decoded_query.is_empty()' in source
