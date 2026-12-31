@@ -188,7 +188,7 @@ impl PendingPostBase<'_> {
         &self.observed
     }
     pub(crate) fn missing(&self) -> &'static [MissingPostBasePhase] {
-        MISSING
+        if self.additives.base.owner_legacy.is_some(){&MISSING[1..]}else{MISSING}
     }
     pub(crate) fn queued_at_metadata(&self) -> &QueuedAtMetadataStage {
         &self.queued_at

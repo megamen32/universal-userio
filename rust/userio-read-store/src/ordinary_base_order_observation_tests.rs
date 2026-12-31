@@ -470,3 +470,48 @@ fn actual_pending_constructor_executes_account_ref_before_later_phases_and_rolls
     assert!(catalogue(&db).is_empty());
     assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
 }
+
+#[test]
+fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_back() {
+    let mut db=Connection::open_in_memory().unwrap();
+    let mut tx=db.transaction().unwrap();
+    crate::auth_base_schema::stage_auth_schema(&mut tx).unwrap();
+    tx.execute_batch("INSERT INTO users(id,username,password_salt,password_hash,password_iterations,role,created_at,updated_at,auth_kind) VALUES('fixture-owner','fixture',X'00',X'00',1,'owner',1,1,'password'); INSERT INTO settings VALUES('service_owner_user_id','fixture-owner'); CREATE TABLE conversations(id TEXT PRIMARY KEY,conversation_key TEXT,route_id TEXT,source TEXT,sender TEXT,identity_id TEXT,response_mode TEXT,updated_at REAL); INSERT INTO conversations VALUES('c','key','route','telegram','sender','identity','approve',2); CREATE TABLE messages(source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,received_at REAL,seen_at REAL,PRIMARY KEY(source,message_id)); INSERT INTO messages VALUES('telegram','m','c','sender','fictional',2,NULL);").unwrap();
+    tx.commit().unwrap();
+    let tx=db.transaction().unwrap();
+    let pending=stage_ordinary_base_with_owner(tx,"fixture-owner").unwrap();
+    assert!(!pending.missing().contains(&MissingBasePhase::AuthOwnerBootstrapAndLegacyProof));
+    assert_eq!(pending.transaction.query_row("SELECT user_id,body FROM messages",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap(),("fixture-owner".to_owned(),"fictional".to_owned()));
+    assert_eq!(pending.transaction.query_row("SELECT COUNT(*) FROM main.sqlite_schema WHERE name LIKE 'legacy_%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    pending.rollback().unwrap();
+    assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"fictional");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='user_id'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[test]
+fn actual_wrong_selected_owner_never_mutates_legacy_or_bootstraps() {
+    let mut db=Connection::open_in_memory().unwrap();
+    let mut tx=db.transaction().unwrap();
+    crate::auth_base_schema::stage_auth_schema(&mut tx).unwrap();
+    tx.execute_batch("INSERT INTO users(id,username,password_salt,password_hash,password_iterations,role,created_at,updated_at,auth_kind) VALUES('fixture-owner','fixture',X'00',X'00',1,'owner',1,1,'password'); INSERT INTO settings VALUES('service_owner_user_id','fixture-owner'); CREATE TABLE conversations(id TEXT PRIMARY KEY);").unwrap();
+    tx.commit().unwrap();
+    let tx=db.transaction().unwrap();
+    assert!(stage_ordinary_base_with_owner(tx,"different").is_err());
+    assert_eq!(db.query_row("SELECT value FROM settings WHERE key='service_owner_user_id'",[],|r|r.get::<_,String>(0)).unwrap(),"fixture-owner");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM main.sqlite_schema WHERE name='legacy_conversations'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[test]
+fn actual_legacy_resume_conflict_keeps_both_rows_and_original_owner() {
+    let mut db=Connection::open_in_memory().unwrap();
+    let mut tx=db.transaction().unwrap();
+    crate::auth_base_schema::stage_auth_schema(&mut tx).unwrap();
+    tx.execute_batch("INSERT INTO users(id,username,password_salt,password_hash,password_iterations,role,created_at,updated_at,auth_kind) VALUES('fixture-owner','fixture',X'00',X'00',1,'owner',1,1,'password'); INSERT INTO settings VALUES('service_owner_user_id','fixture-owner');").unwrap();
+    stage_subset(&mut tx).unwrap();
+    tx.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at) VALUES('fixture-owner','c','key','route','telegram','current','identity','approve',2); CREATE TABLE legacy_conversations(id TEXT PRIMARY KEY,conversation_key TEXT,route_id TEXT,source TEXT,sender TEXT,identity_id TEXT,response_mode TEXT,updated_at REAL); INSERT INTO legacy_conversations VALUES('c','key','route','telegram','old','identity','approve',2);").unwrap();
+    tx.commit().unwrap();
+    let tx=db.transaction().unwrap();
+    assert!(matches!(stage_ordinary_base_with_owner(tx,"fixture-owner"),Err(OrdinaryBaseObservationError::OwnerLegacyFailed(_))));
+    assert_eq!(db.query_row("SELECT sender FROM conversations",[],|r|r.get::<_,String>(0)).unwrap(),"current");
+    assert_eq!(db.query_row("SELECT sender FROM legacy_conversations",[],|r|r.get::<_,String>(0)).unwrap(),"old");
+}

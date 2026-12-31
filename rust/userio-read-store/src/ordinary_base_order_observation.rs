@@ -87,6 +87,13 @@ pub(crate) enum MissingBasePhase {
 // legacy row migration, later additive/policy/derived phases, and completed
 // constructor/writer custody. No policy/rule/enrollment/mandate data, grants
 // or eligibility is derived. Telegram state belongs to the later constructor.
+#[path="owner_legacy_conversion_effect.rs"]
+mod owner_legacy_conversion_effect;
+use owner_legacy_conversion_effect::{
+    stage_existing_owner_bootstrap,prepare_legacy_conversion,finish_legacy_conversion,
+    LegacyConversionCompletion,OwnerLegacyEffectError,
+};
+
 const MISSING: &[MissingBasePhase] = &[
     MissingBasePhase::AuthOwnerBootstrapAndLegacyProof,
     MissingBasePhase::RemainingAdditivePolicyAndDerivedSourcePhases,
@@ -111,6 +118,7 @@ pub(crate) enum OrdinaryBaseObservationError {
     PostBaseLexicalFailed(
         crate::search_relational_base_schema::search_structure_prefix::SearchStructureError,
     ),
+    OwnerLegacyFailed(OwnerLegacyEffectError),
     MarkerChanged,
     RollbackFailed(rusqlite::Error),
 }
@@ -219,11 +227,12 @@ pub(crate) struct PendingOrdinaryBase<'a> {
     transaction: Transaction<'a>,
     observed: Vec<OrdinaryBaseStage>,
     unchanged_marker: i64,
+    owner_legacy:Option<LegacyConversionCompletion>,
 }
 
 impl PendingOrdinaryBase<'_> {
     pub(crate) fn missing(&self) -> &'static [MissingBasePhase] {
-        MISSING
+        if self.owner_legacy.is_some(){&MISSING[1..]}else{MISSING}
     }
 
     pub(crate) fn observed(&self) -> &[OrdinaryBaseStage] {
@@ -231,12 +240,13 @@ impl PendingOrdinaryBase<'_> {
     }
 
     pub(crate) fn rollback(self) -> Result<IncompleteOrdinaryBase, OrdinaryBaseObservationError> {
+        let missing=self.missing();
         self.transaction
             .rollback()
             .map_err(OrdinaryBaseObservationError::RollbackFailed)?;
         Ok(IncompleteOrdinaryBase {
             observed: self.observed,
-            missing: MISSING,
+            missing,
             unchanged_marker: self.unchanged_marker,
         })
     }
@@ -255,6 +265,7 @@ pub(crate) fn stage_ordinary_base<'a>(
             transaction,
             observed,
             unchanged_marker,
+            owner_legacy:None,
         }),
         Err(error) => {
             transaction
@@ -271,6 +282,35 @@ pub(crate) fn observe_ordinary_base(
     transaction: Transaction<'_>,
 ) -> Result<IncompleteOrdinaryBase, OrdinaryBaseObservationError> {
     stage_ordinary_base(transaction)?.rollback()
+}
+
+/// Real existing-owner prebase path on the same retained constructor
+/// transaction. The caller supplies its actual selected persisted owner ID;
+/// exact durable owner identity is rechecked before/after conversion.
+pub(crate) fn stage_ordinary_base_with_owner<'a>(
+    mut transaction:Transaction<'a>, expected_owner_id:&str,
+)->Result<PendingOrdinaryBase<'a>,OrdinaryBaseObservationError>{
+    transaction.set_drop_behavior(rusqlite::DropBehavior::Rollback);
+    let result=(||{
+        require_isolated(&transaction)?;
+        let owner=stage_existing_owner_bootstrap(&transaction,expected_owner_id)
+            .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
+        let prepared=prepare_legacy_conversion(&transaction,owner)
+            .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
+        let (observed,unchanged_marker)=stage_subset(&mut transaction)?;
+        let completion=finish_legacy_conversion(&transaction,prepared)
+            .map_err(OrdinaryBaseObservationError::OwnerLegacyFailed)?;
+        Ok((observed,unchanged_marker,completion))
+    })();
+    match result {
+        Ok((observed,unchanged_marker,completion))=>Ok(PendingOrdinaryBase{
+            transaction,observed,unchanged_marker,owner_legacy:Some(completion),
+        }),
+        Err(error)=>{
+            transaction.rollback().map_err(OrdinaryBaseObservationError::RollbackFailed)?;
+            Err(error)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
