@@ -81,6 +81,7 @@ mod telegram_direct_frame;
 mod telegram_terminal_missed;
 mod telegram_worker_lifecycle;
 mod telegram_native_event;
+pub mod telegram_passive_projection;
 mod telegram_event_date;
 mod telegram_event_message_metadata;
 mod telegram_event_observations;

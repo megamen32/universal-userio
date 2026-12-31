@@ -394,6 +394,26 @@ impl AuthenticatedPassiveTelegram<'_, '_> {
         }
         Ok(())
     }
+    /// Reobserve this authenticated account on the actual primary stage's
+    /// held writer, never an arbitrary store or generic owner bearer.
+    pub(crate) fn checked_writer_scope(
+        &self,
+        store: &ReadStore,
+        writer: &Connection,
+    ) -> Result<(&str, &str), Error> {
+        if !std::ptr::eq(self.registry.store, store) || writer.is_readonly("main")? {
+            return Err(Error::Scope);
+        }
+        let query_only: bool = writer.query_row("PRAGMA query_only", [], |r| r.get(0))?;
+        if query_only {
+            return Err(Error::Scope);
+        }
+        self.recheck()?;
+        if observe_account(writer, &self.registry.entries[self.index])? != self.facts {
+            return Err(Error::Changed);
+        }
+        Ok((&self.facts.user, &self.facts.account))
+    }
     pub(crate) fn scope(&self) -> Result<(&str, &str), Error> {
         self.recheck()?;
         Ok((&self.facts.user, &self.facts.account))

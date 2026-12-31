@@ -363,3 +363,6 @@ pub(crate) mod configured_post_ingress_consumer;
     feature="raw-http-transport",feature="max-native-provider-config",feature="gmail-native-imap"))]
 #[path="configured_global_connected_poll_source.rs"]
 mod configured_global_connected_poll_source;
+
+#[cfg(all(unix,feature="raw-http-transport"))]
+pub(crate) use configured_inbound_write::telegram_passive_ingress::{commit_passive_telegram, PassiveIngressOutcome};

@@ -316,6 +316,36 @@ fn apply_row(
     }
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
+    let effect = apply_bound_row(
+        db,
+        owner,
+        source,
+        account.account_ref(),
+        &cid,
+        row,
+        receipt,
+        body_policy,
+    )?;
+    if conversation(db, owner, account, row.peer_id)? != cid {
+        return Err(Readback);
+    }
+    Ok(effect)
+}
+
+// Exact already-verified row scope shared by active complete pages and the
+// separately authorized Telegram passive ordinary path. No workspace,
+// listener or cursor operations in this row mutation.
+fn apply_bound_row(
+    db: &Connection,
+    owner: &str,
+    source: &str,
+    account_ref: &str,
+    cid: &str,
+    row: &InboundMessageRow<'_>,
+    receipt: &mut StagedMessageRows,
+    body_policy: BodyPolicy,
+) -> Result<RowEffect, InboundWriteError> {
+    use InboundWriteError::{Conflict, Readback};
     let before = message(db, owner, source, row.message_id)?;
     let mut body_changed = false;
     let expected = if let Some(old) = before {
@@ -330,8 +360,8 @@ fn apply_row(
             owner,
             source,
             message_id: row.message_id,
-            conversation_id: &cid,
-            account_ref: account.account_ref(),
+            conversation_id: cid,
+            account_ref,
         };
         let incoming = IncomingMetadata {
             scope,
@@ -427,7 +457,7 @@ fn apply_row(
 
         receipt.inserted += 1;
         MessageState {
-            conversation: cid.clone(),
+            conversation: cid.to_owned(),
             sender: row.sender.to_owned(),
             body: row.body.to_owned(),
             direction: row.direction.to_owned(),
@@ -442,9 +472,7 @@ fn apply_row(
             seen_at: None,
         }
     };
-    if message(db, owner, source, row.message_id)?.as_ref() != Some(&expected)
-        || conversation(db, owner, account, row.peer_id)? != cid
-    {
+    if message(db, owner, source, row.message_id)?.as_ref() != Some(&expected) {
         return Err(Readback);
     }
     Ok(RowEffect {
@@ -524,13 +552,19 @@ pub(super) fn stage_message_ingress_checked(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || owner.observe_current_writer_identity(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner
+            .observe_current_writer_identity(tx)
+            .map_err(|_| InboundWriteError::Scope)?
+            != *selected
     {
         return Err(InboundWriteError::Scope);
     }
     let phase = tx.savepoint()?;
     let result = stage_bound_rows(&phase, selected.user_id(), account, rows)?;
-    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?
@@ -548,3 +582,6 @@ mod tests;
 
 #[path = "configured_inbound_page.rs"]
 pub(super) mod page;
+
+#[path = "configured_telegram_passive_ingress.rs"]
+pub(crate) mod telegram_passive_ingress;

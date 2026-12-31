@@ -22,11 +22,16 @@ fn plan<'a>(
     incoming: &'a str,
     edited: Option<f64>,
     now: f64,
+    preserve_incoming: bool,
 ) -> Result<BodyChange<'a>, InboundWriteError> {
     if !now.is_finite() || edited.is_some_and(|v| !v.is_finite()) {
         return Err(InboundWriteError::Scope);
     }
-    let new_body = strip(incoming);
+    let new_body = if preserve_incoming {
+        incoming
+    } else {
+        strip(incoming)
+    };
     let old_trim = strip(old);
     let old_placeholder =
         old_trim.is_empty() || (old_trim.starts_with('[') && old_trim.ends_with(']'));
@@ -59,7 +64,13 @@ pub(super) fn apply_body_change(
             Err(Conflict)
         };
     };
-    let effect = plan(&state.body, row.body, row.edited_at, now)?;
+    let effect = plan(
+        &state.body,
+        row.body,
+        row.edited_at,
+        now,
+        source == "telegram",
+    )?;
     match effect {
         BodyChange::Unchanged => Ok(false),
         BodyChange::ReplacePlaceholder(body) => {

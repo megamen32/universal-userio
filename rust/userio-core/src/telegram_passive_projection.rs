@@ -1,0 +1,196 @@
+//! Pure ordinary incoming Telegram passive projection. All fields are
+//! untrusted until the exact configured credential/account/room is rechecked
+//! by the retained writer. No outgoing provenance, read marks or ACK.
+use crate::{
+    inbox_envelope::{self, DecodedInbox},
+    inbox_envelope_metadata::{ConversationKind, Direction, TimestampOrigin},
+    telegram_direct_frame::{self, Frame},
+    telegram_event_date,
+    telegram_native_event::{self, EventShape},
+    telegram_replay_version::{
+        self, OriginalNativeTime, SameRecordReplayFacts, VersionObservation,
+    },
+};
+use serde_json::{json, Value};
+
+pub struct PassiveTelegramIncoming {
+    pub account: String,
+    pub message_id: String,
+    pub legacy_suffix: String,
+    pub peer: String,
+    pub sender: String,
+    pub body: String,
+    pub received_at: f64,
+    pub original_at: Option<f64>,
+    pub edited_at: Option<f64>,
+    pub provider_read: Option<bool>,
+    pub reply_to: String,
+    pub thread_id: String,
+    pub kind: &'static str,
+    pub cursor: Option<String>,
+}
+fn scalar(v: &Value) -> Result<String, ()> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) if n.is_i64() || n.is_u64() => Ok(n.to_string()),
+        _ => Err(()),
+    }
+}
+fn native_number(value: Option<&Value>) -> Option<f64> {
+    let v = value?;
+    if let Some(i) = v.as_i64() {
+        let f = i as f64;
+        return ((f as i128) == i as i128 && f > 0.0).then_some(f);
+    }
+    if let Some(i) = v.as_u64() {
+        let f = i as f64;
+        return ((f as i128) == i as i128 && f > 0.0).then_some(f);
+    }
+    v.as_f64().filter(|v| v.is_finite() && *v > 0.0)
+}
+fn positive_id(raw: &str) -> bool {
+    raw.parse::<i32>()
+        .is_ok_and(|v| v > 0 && v.to_string() == raw)
+}
+fn finish(
+    account: &str,
+    message: &DecodedInbox<'_>,
+    original_at: Option<f64>,
+    cursor: Option<String>,
+) -> Result<PassiveTelegramIncoming, ()> {
+    let m = &message.metadata;
+    let peer = m
+        .peer_id
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v != 0 && v.to_string() == m.peer_id)
+        .ok_or(())?;
+    let suffix =
+        telegram_direct_frame::lexical_suffix_start(m, account, Direction::Incoming).ok_or(())?;
+    let id = m.message_id[suffix..].rsplit_once(':').ok_or(())?.1;
+    if !positive_id(id)
+        || m.reconciliation
+        || m.sender_is_bot
+        || !message.attachments.is_empty()
+        || message.peer_profile.is_some()
+        || !m.sender_name.is_empty()
+        || !message.conversation_title.is_empty()
+        || !message.outbox_receipt.is_empty()
+        || (!message.provider_reply_to.is_empty() && !positive_id(&message.provider_reply_to))
+        || (!message.provider_thread_id.is_empty() && !positive_id(&message.provider_thread_id))
+    {
+        return Err(());
+    }
+    let kind = match m.conversation_kind {
+        ConversationKind::Unspecified => {
+            if peer > 0 {
+                "direct"
+            } else {
+                "unknown"
+            }
+        }
+        ConversationKind::Direct => {
+            if peer > 0 {
+                "direct"
+            } else {
+                "unknown"
+            }
+        }
+        ConversationKind::Group => "group",
+        ConversationKind::Channel => "channel",
+        ConversationKind::Unknown => "unknown",
+        ConversationKind::TelegramBot => return Err(()),
+    };
+    Ok(PassiveTelegramIncoming {
+        account: account.to_owned(),
+        message_id: m.message_id.clone(),
+        legacy_suffix: m.message_id[suffix..].to_owned(),
+        peer: m.peer_id.clone(),
+        sender: m.sender.clone(),
+        body: message.body.clone(),
+        received_at: m.received_at,
+        original_at,
+        edited_at: (m.edited_at != 0.0).then_some(m.edited_at),
+        provider_read: m.provider_read,
+        reply_to: message.provider_reply_to.clone(),
+        thread_id: message.provider_thread_id.clone(),
+        kind,
+        cursor,
+    })
+}
+pub fn project_passive_incoming(
+    payload: &Value,
+    arrival: f64,
+) -> Result<PassiveTelegramIncoming, ()> {
+    match telegram_direct_frame::decode(payload, arrival).map_err(|_| ())? {
+        Frame::Direct(frame) => {
+            if frame.claimed_route.as_str() != Some("telegram") {
+                return Err(());
+            }
+            let original = if frame.message().metadata.timestamp_origin == TimestampOrigin::Supplied
+            {
+                native_number(payload.get("message").and_then(|v| v.get("received_at")))
+            } else {
+                None
+            };
+            finish(frame.claimed_account, frame.message(), original, None)
+        }
+        Frame::EventRequiresSeparateHandler => {
+            let event = telegram_native_event::decode(payload).map_err(|_| ())?;
+            let EventShape::NewMessage {
+                outgoing: false,
+                peer_id,
+                id,
+                body,
+                raw_date,
+                sender_id,
+                reply_to_msg_id,
+                ..
+            } = event.kind
+            else {
+                return Err(());
+            };
+            let peer = scalar(peer_id)?;
+            let id = scalar(id)?;
+            let sender = match sender_id {
+                None | Some(Value::Null) => peer.clone(),
+                Some(Value::String(s)) if s.is_empty() => peer.clone(),
+                Some(Value::Number(n)) if n.as_i64() == Some(0) => peer.clone(),
+                Some(v) => scalar(v)?,
+            };
+            let received = telegram_event_date::timestamp(raw_date).map_err(|_| ())?;
+            let envelope = json!({"schema":"universal.inbox.message.v1","source":"telegram",
+                "message_id":format!("{}|{peer}:{id}",event.claimed_account),
+                "sender":sender,"peer_id":peer,"body":body.as_str().ok_or(())?,"direction":"incoming",
+                "received_at":received,"provider_reply_to":reply_to_msg_id,"reconciliation":false});
+            let decoded = inbox_envelope::decode(&envelope, arrival).map_err(|_| ())?;
+            finish(
+                event.claimed_account,
+                &decoded,
+                Some(received),
+                Some(event.cursor.to_owned()),
+            )
+        }
+    }
+}
+/// An observation only; the storage caller must already prove exact same
+/// account/source/room/record and immutable incoming direction.
+pub fn newer_edit_observed(
+    prior_at: f64,
+    prior_edit: Option<f64>,
+    original: Option<f64>,
+    incoming_edit: Option<f64>,
+) -> bool {
+    telegram_replay_version::observe(&SameRecordReplayFacts {
+        prior_received_at: prior_at,
+        prior_direction: telegram_replay_version::Direction::Incoming,
+        prior_edited_at: prior_edit,
+        incoming_direction: telegram_replay_version::Direction::Incoming,
+        original_native_at: original
+            .map_or(OriginalNativeTime::Unavailable, OriginalNativeTime::Float),
+        incoming_edited_at: incoming_edit,
+    }) == VersionObservation::NewerEditObserved
+}
+#[cfg(test)]
+#[path = "telegram_passive_projection_tests.rs"]
+mod tests;
