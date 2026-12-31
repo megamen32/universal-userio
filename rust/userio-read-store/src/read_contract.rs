@@ -129,6 +129,49 @@ pub(crate) fn parse_bounded_python_integer(raw: &str) -> Result<i64, HttpError> 
     Ok(if negative { -i64::from(value) } else { i64::from(value) })
 }
 
+/// Legacy claim GET selects the un-decoded path suffix, trims slash
+/// delimiters, and accepts positive Python integers without narrowing them
+/// to the unrelated phone/secretary 1..100 limit. Out-of-SQLite-range
+/// integers fail closed, never alias another stored event.
+pub(crate) fn parse_claim_event_path(path: &str) -> Result<i64, HttpError> {
+    let absent = || HttpError { status: 404, error: "not found".into() };
+    let suffix = path.strip_prefix("/v1/workspace/claims/").ok_or_else(absent)?
+        .trim_matches('/');
+    if suffix.is_empty() || suffix.contains('/') {
+        return Err(absent());
+    }
+    let text = suffix.trim();
+    let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix('+').unwrap_or(text))
+    };
+    let (mut value, mut count, mut after_digit) = (Some(0_i64), 0_usize, false);
+    for c in digits.chars() {
+        if let Some(digit) = decimal(c) {
+            count += 1;
+            value = value.and_then(|v| v.checked_mul(10)?.checked_add(i64::from(digit)));
+            after_digit = true;
+        } else if c == '_' && after_digit {
+            after_digit = false;
+        } else {
+            return Err(invalid_int(suffix));
+        }
+    }
+    if count == 0 || !after_digit {
+        return Err(invalid_int(suffix));
+    }
+    if count > 4300 {
+        return Err(HttpError { status: 400, error: format!(
+            "Exceeds the limit (4300) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
+        ) });
+    }
+    if negative || value == Some(0) {
+        return Err(HttpError { status: 400, error: "event_seq must be a positive integer".into() });
+    }
+    value.ok_or_else(|| HttpError { status: 503, error: "read service unavailable".into() })
+}
+
 fn parse_limit(raw: &str) -> Result<u16, HttpError> {
     let value = parse_bounded_python_integer(raw)?;
     if !(1..=100).contains(&value) {
@@ -251,5 +294,29 @@ mod tests {
         assert!(bounded_page(&query, "resolved", mk("resolved", vec!["m1"], "wrong", false), |m| m.as_str()).is_err());
         assert!(bounded_page(&query, "resolved", mk("resolved", vec![], "", true), |m| m.as_str()).is_err());
         assert!(bounded_page(&query, "resolved", mk("resolved", vec![], "", false), |m| m.as_str()).is_ok());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_claim_event_signed_decimal_path_and_integer_bounds() {
+    for (path, expected) in [
+        ("/v1/workspace/claims/7", 7),
+        ("/v1/workspace/claims//+1_000//", 1000),
+        ("/v1/workspace/claims/٠٧", 7),
+        ("/v1/workspace/claims/9223372036854775807", i64::MAX),
+    ] {
+        assert_eq!(parse_claim_event_path(path).unwrap(), expected);
+    }
+    for (path, status) in [
+        ("/v1/workspace/claims/", 404),
+        ("/v1/workspace/claims/5/7", 404),
+        ("/v1/workspace/claims/0", 400),
+        ("/v1/workspace/claims/-7", 400),
+        ("/v1/workspace/claims/%37", 400),
+        ("/v1/workspace/claims/7_", 400),
+        ("/v1/workspace/claims/9223372036854775808", 503),
+    ] {
+        assert_eq!(parse_claim_event_path(path).unwrap_err().status,status);
     }
 }

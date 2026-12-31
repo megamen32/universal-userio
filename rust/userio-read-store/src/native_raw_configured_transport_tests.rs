@@ -2369,3 +2369,60 @@ fn actual_primary_recent_conversations_resource_keeps_owner_and_plain_row_shape(
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn configured_workspace_claim_log_get_uses_verified_owner_and_exact_legacy_body() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE workspace_claims (
+            user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,
+            worker_id TEXT NOT NULL,lease_token_hash TEXT NOT NULL,
+            status TEXT NOT NULL,lease_expires_at REAL NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,claimed_at REAL NOT NULL,
+            updated_at REAL NOT NULL,completed_at REAL,last_error TEXT,
+            PRIMARY KEY(user_id,event_seq));
+         CREATE INDEX workspace_claims_user_status_idx ON workspace_claims(user_id,status,lease_expires_at,event_seq);
+         CREATE TABLE workspace_claim_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,
+            worker_id TEXT NOT NULL,action TEXT NOT NULL,at REAL NOT NULL,detail TEXT);
+         CREATE INDEX workspace_claim_log_event_idx ON workspace_claim_log(user_id,event_seq,id);
+         INSERT INTO workspace_claims VALUES
+          ('fictional-configured-owner',1000,'own-worker','never-output','claimed',50.5,2,1.25,9.5,NULL,NULL),
+          ('fictional-other-owner',1000,'foreign-worker','never-output','completed',99,1,1,9,10,'foreign error'),
+          ('fictional-other-owner',1001,'foreign-only','never-output','completed',99,1,1,9,10,NULL);
+         INSERT INTO workspace_claim_log VALUES
+          (5,'fictional-configured-owner',1000,'own-worker','renew',9.5,NULL),
+          (1,'fictional-configured-owner',1000,'own-worker','claim',1.25,'own detail'),
+          (3,'fictional-other-owner',1000,'foreign-worker','complete',10,'foreign detail'),
+          (9,'fictional-configured-owner',1001,'orphan','fail',4,'orphan detail');"
+    ).unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let get = |target: &str, headers: &str| {
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
+    };
+    let own = "/v1/workspace/claims/1000";
+    assert_eq!(get(own, &good).status,403);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let reply = get("/v1/workspace/claims//+1_000//?user_id=fictional-other-owner", &good);
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body,json!({
+        "claim":{"event_seq":1000,"worker_id":"own-worker","status":"claimed","lease_expires_at":50.5,"attempts":2,"claimed_at":1.25,"updated_at":9.5,"completed_at":null,"last_error":null},
+        "log":[
+            {"id":1,"event_seq":1000,"worker_id":"own-worker","action":"claim","at":1.25,"detail":"own detail"},
+            {"id":5,"event_seq":1000,"worker_id":"own-worker","action":"renew","at":9.5,"detail":null}]
+    }));
+    let missing = get("/v1/workspace/claims/1001", &good);
+    assert_eq!((missing.status, missing.body), (404, json!({"error":"'workspace claim not found'"})));
+    assert_eq!(get("/v1/workspace/claims/0", &good).status,400);
+    assert_eq!(get("/v1/workspace/claims/1/2", &good).status,404);
+    assert_eq!(get(own,"Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST",own,&good).unwrap()).unwrap().status,403);
+    drop(transport);
+    assert_eq!(fs::read(path).unwrap(),before);
+}

@@ -30,6 +30,7 @@ enum ConfiguredMetadataTarget {
     Conversations,
     AnalysisPolicy,
     WorkspaceEvents,
+    WorkspaceClaimLog,
     Accounts,
     SecretaryJob,
     SecretaryJobs,
@@ -53,6 +54,7 @@ impl ConfiguredMetadataTarget {
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
+            _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
@@ -79,6 +81,7 @@ impl ConfiguredMetadataTarget {
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
+            Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
@@ -89,7 +92,7 @@ impl ConfiguredMetadataTarget {
     }
 
     fn matches_raw(self, raw_target: &str, parsed: &ParsedReadTarget<'_>) -> bool {
-        if self == Self::SecretaryJob {
+        if matches!(self, Self::SecretaryJob | Self::WorkspaceClaimLog) {
             return parsed.path.starts_with(self.raw_target());
         }
         if self == Self::AnalysisPolicy {
@@ -132,6 +135,7 @@ impl ConfiguredMetadataTarget {
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
             | Self::WorkspaceEvents
+            | Self::WorkspaceClaimLog
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
         }
@@ -155,6 +159,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::WorkspaceEvents
+            | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
             | ConfiguredMetadataTarget::SecretaryJobs
@@ -559,6 +564,74 @@ impl NativeReadRuntimeHandle {
                 }
                 .into(),
             );
+        }
+        if bound.target == ConfiguredMetadataTarget::WorkspaceClaimLog {
+            use crate::{
+                read_contract::parse_claim_event_path,
+                workspace_chat_policy::ReadCapabilityFact,
+                workspace_chat_policy_reader::claim_log::ClaimLogReadError,
+                workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
+                ReadStore,
+            };
+            // Legacy rejects disabled read before parsing the event. Query
+            // pairs do not select an owner; the verified configured owner
+            // remains bound to the exact raw target and this opened store.
+            if !capabilities.read {
+                return Ok(NativeReadReply {
+                    status: 403,
+                    body: json!({"error":"read_capability_disabled"}),
+                }
+                .into());
+            }
+            let event_seq = match parse_claim_event_path(bound.parsed.path) {
+                Ok(value) => value,
+                Err(err) => {
+                    return Ok(NativeReadReply {
+                        status: err.status,
+                        body: json!({"error":err.error}),
+                    }
+                    .into())
+                }
+            };
+            let snapshot = store
+                .connection
+                .unchecked_transaction()
+                .map_err(|_| unavailable())?;
+            // Retain the same verified owner and permissions inside the
+            // actual transaction that supplies the claim and log.
+            let snapshot_caps = store
+                .configured_capabilities_in_snapshot(inner, &snapshot)
+                .map_err(|_| unavailable())?;
+            if !snapshot_caps.read()
+                || snapshot_caps.subscribe() != capabilities.subscribe
+                || snapshot_caps.send() != capabilities.send
+                || snapshot_caps.download() != capabilities.download
+                || outer.current_identity(store).map_err(|_| unavailable())? != inner_facts
+                || inner.current_identity(store).map_err(|_| unavailable())? != inner_facts
+            {
+                return Err(unavailable());
+            }
+            validate_workspace_claims_read_snapshot(&snapshot).map_err(|_| unavailable())?;
+            let reply = match ReadStore::workspace_claim_log_read_in_snapshot(
+                &owner,
+                event_seq,
+                ReadCapabilityFact::Enabled,
+                &snapshot,
+            ) {
+                // The shared MCP projection adds its success marker. The
+                // legacy HTTP response contains claim and log only.
+                Ok(body) => NativeReadReply {
+                    status: 200,
+                    body: json!({"claim":body["claim"],"log":body["log"]}),
+                },
+                Err(ClaimLogReadError::ClaimNotFound) => NativeReadReply {
+                    status: 404,
+                    body: json!({"error":"'workspace claim not found'"}),
+                },
+                Err(_) => return Err(unavailable()),
+            };
+            snapshot.commit().map_err(|_| unavailable())?;
+            return Ok(reply.into());
         }
         // The resource decision carries the exact immutable decoded selection
         // from the original authenticated raw target. The concrete dispatcher
