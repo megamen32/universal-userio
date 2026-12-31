@@ -117,6 +117,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/mcp_compaction.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
+    'rust/userio-core/src/voice_audio.rs',
+    'rust/userio-core-python/src/voice_audio.rs',
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/guarded_delivery_resolution.rs',
