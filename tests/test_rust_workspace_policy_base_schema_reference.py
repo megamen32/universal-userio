@@ -74,3 +74,35 @@ def test_partial_preexisting_schema_stays_unchanged_on_rollback():
             db.execute(ddl)
         db.rollback()
         assert snapshot(db) == before
+
+
+
+def test_native_grouped_creation_order_matches_legacy():
+    source=NATIVE.read_text()
+    stage=source.split("pub(crate) fn stage_workspace_policy_base(",1)[1]
+    loop=stage.split("for (table, exists) in TABLES.iter().zip(tables) {",1)[1]
+    assert 'if table.name == "workspace_exclusions" && !index {' in loop
+    assert loop.index("tx.execute_batch(table.ddl)?") < loop.index("tx.execute_batch(INDEX_DDL)?")
+    assert loop.index("tx.execute_batch(INDEX_DDL)?") < loop.index("for table in TABLES {")
+    # Execute exact fixed definitions in the source loop's resulting order.
+    native=ddls(NATIVE,r"main\.")
+    legacy=ddls(LEGACY,"")
+    ordered=[native[0],native[3],native[1],native[2]]
+    expected=[legacy[0],legacy[3],legacy[1],legacy[2]]
+    with sqlite3.connect(":memory:") as a,sqlite3.connect(":memory:") as b:
+        a.execute("BEGIN")
+        for sql in ordered:
+            a.execute(sql)
+        for sql in expected:
+            b.execute(sql)
+        def explicit_order(db):
+            return [r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid")]
+        assert explicit_order(a)==explicit_order(b)==[
+            "workspace_exclusions","workspace_exclusions_user_source_idx",
+            "workspace_policy_defaults","workspace_chat_rules"]
+        before=explicit_order(a)
+        for sql in ordered:
+            a.execute(sql)
+        assert explicit_order(a)==before
+        a.rollback()
+        assert explicit_order(a)==[]

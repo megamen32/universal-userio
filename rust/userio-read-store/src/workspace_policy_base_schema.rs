@@ -241,10 +241,12 @@ pub(crate) fn stage_workspace_policy_base(
             tx.execute_batch(table.ddl)?;
             result.tables_created += 1;
         }
-    }
-    if !index {
-        tx.execute_batch(INDEX_DDL)?;
-        result.index_created = true;
+        // The legacy index immediately follows its exclusions table, before
+        // either workspace_policy_defaults or workspace_chat_rules.
+        if table.name == "workspace_exclusions" && !index {
+            tx.execute_batch(INDEX_DDL)?;
+            result.index_created = true;
+        }
     }
     for table in TABLES {
         if !table_exists(tx, table)? {

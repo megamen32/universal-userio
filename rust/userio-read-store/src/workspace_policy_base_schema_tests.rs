@@ -121,3 +121,38 @@ fn attached_schema_refuses_before_any_creation() {
     ));
     assert_eq!(count(&tx, TABLES[0].name), 0);
 }
+
+fn explicit_schema_order(db: &Connection) -> Vec<String> {
+    let mut statement = db
+        .prepare("SELECT name FROM main.sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid")
+        .unwrap();
+    let rows = statement.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[test]
+fn legacy_exclusion_index_precedes_defaults_and_chat_rules() {
+    for existing_exclusion in [false, true] {
+        let mut db = Connection::open_in_memory().unwrap();
+        if existing_exclusion {
+            db.execute_batch(TABLES[0].ddl).unwrap();
+        }
+        let before = explicit_schema_order(&db);
+        let tx = db.transaction().unwrap();
+        stage_workspace_policy_base(&tx).unwrap();
+        let actual = explicit_schema_order(&tx);
+        assert_eq!(
+            actual,
+            [
+                "workspace_exclusions",
+                "workspace_exclusions_user_source_idx",
+                "workspace_policy_defaults",
+                "workspace_chat_rules"
+            ]
+        );
+        stage_workspace_policy_base(&tx).unwrap();
+        assert_eq!(explicit_schema_order(&tx), actual);
+        tx.rollback().unwrap();
+        assert_eq!(explicit_schema_order(&db), before);
+    }
+}
