@@ -86,11 +86,28 @@ impl StagedPassive {
 // canonical/legacy message identity and immutable direction in the held
 // transaction. Unchanged no-edit replay can merge ordinary metadata, but
 // never acquire reconciliation edit authority or replace a stored body.
-fn unchanged_outgoing_observation(prior: &MessageState, input: &PassiveTelegramIncoming) -> bool {
+fn unchanged_outgoing_observation(
+    prior: &MessageState,
+    input: &PassiveTelegramIncoming,
+    stored_id: &str,
+    room: &Room,
+    other: &PassiveOtherState,
+) -> bool {
     input.outgoing_origin.is_some()
+        && stored_id == input.message_id
+        && prior.conversation == room.id
         && prior.direction == "outgoing"
         && prior.deleted_at.is_none()
         && prior.sender == input.sender
+        && room.sender == prior.sender
+        && room.kind == input.kind
+        && !prior.sender_is_bot
+        && prior.provider_reply_to.as_deref() == Some(input.reply_to.as_str())
+        && prior.provider_thread_id.as_deref() == Some(input.thread_id.as_str())
+        && input.provider_read.is_none()
+        && input.profile.is_none()
+        && input.sender_name.is_empty()
+        && other.has_no_attachments()
         && prior.body == input.body
         && prior.received_at.is_finite()
         && prior.received_at > 0.0
@@ -209,6 +226,9 @@ fn stage_passive(
     } else {
         input.sender.clone()
     };
+    let ordinary_outgoing_replay = prior.as_ref().is_some_and(|prior| {
+        unchanged_outgoing_observation(prior, input, stored_id, &room, &other)
+    });
     let _ = policy(&phase, user, &sender)?;
     if room.kind == "unknown" && input.kind != "unknown" {
         if phase.execute(
@@ -238,9 +258,6 @@ fn stage_passive(
     } else {
         input.provider_read
     };
-    let ordinary_outgoing_replay = prior
-        .as_ref()
-        .is_some_and(|prior| unchanged_outgoing_observation(prior, input));
     let row = InboundMessageRow {
         message_id: stored_id,
         peer_id: &input.peer,
@@ -280,6 +297,19 @@ fn stage_passive(
         || effect.state.direction != direction
     {
         return Err(Error::Readback);
+    }
+    if ordinary_outgoing_replay {
+        // The only change allowed to the existing message is a positive read
+        // observation from the selected account/peer watermark. Everything
+        // else, including delivery receipt and reply/thread identity, remains
+        // exactly the retained prior row.
+        let mut expected = prior.as_ref().ok_or(Error::Readback)?.clone();
+        if provider_read == Some(true) {
+            expected.provider_read = Some(true);
+        }
+        if receipt.inserted != 0 || effect.body_changed || effect.state != expected {
+            return Err(Error::Readback);
+        }
     }
     let profile_evidence = stage_passive_profile(&phase, user, &room.id, &sender, input, now)?;
     let attachment_summary_invalidated =
