@@ -312,6 +312,14 @@ def check_activated_primary(binary: Path) -> None:
             assert (status,loc,ck,json.loads(body))==(404,None,None,{"error":"conversation not found"})
             assert web_lifecycle("GET","/v1/conversations/nonexistent",{"Authorization":"Bearer fictional-readonly"})[0]==404
             assert web_lifecycle("GET","/v1/conversations/nonexistent",{"Authorization":"Bearer fictional-wrong"})[0] in (401,503)
+            pending="/v1/drafts/pending?limit=1"
+            for auth_headers in ({"Cookie":value},{"Authorization":"Bearer fictional-stage-service"},{"Authorization":"Bearer fictional-readonly"}):
+                status,loc,ck,body=web_lifecycle("GET",pending,auth_headers)
+                assert (status,loc,ck,json.loads(body))==(200,None,None,{"drafts":[]})
+            assert preference_post(caps,{"capabilities":{"read":False}},200)["capabilities"]["read"] is False
+            status,loc,ck,body=web_lifecycle("GET",pending,{"Cookie":value})
+            assert (status,loc,ck,json.loads(body))==(403,None,None,{"error":"read_capability_disabled"})
+            assert preference_post(caps,{"capabilities":{"read":True}},200)["capabilities"]["read"] is True
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
