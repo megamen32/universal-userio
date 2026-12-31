@@ -598,3 +598,20 @@ def test_selected_dot_streaming_pcm_caller_is_a_revision_hash_input():
         assert path not in container_release.backend_recovery_hash_paths("old", {})
     with patch.object(container_release, "output", return_value="\n".join([CORE_MARKER, marker])):
         assert path in container_release.backend_recovery_hash_paths("new", {})
+
+
+def test_native_candidate_compiles_all_reviewed_existing_runtime_features_without_activation():
+    import re
+    from scripts import native_writer_candidate
+    docker=(ROOT/"Dockerfile").read_text()
+    stage=docker.split("AS native-server-build",1)[1].split("FROM debian:trixie-slim AS native-server",1)[0]
+    line=next(line for line in stage.splitlines() if line.startswith("RUN cargo build --release --locked --bin userio-native-server"))
+    compiled=set(line.split("--features ",1)[1].split(","))
+    manifest=(ROOT/"rust/userio-native-server/Cargo.toml").read_text().split("[features]",1)[1].split("[dependencies]",1)[0]
+    reviewed=set(re.findall(r"^([a-z0-9-]+) = \[",manifest,re.M))
+    assert compiled==reviewed
+    assert {"matrix-native-provider-config","whatsapp-native-draft-send","sms-native-draft-send"}<=compiled
+    assert "USERIO_CONNECTORS_V1" not in native_writer_candidate.AUTH_FIELDS
+    assert "USERIO_WHATSAPP_BRIDGE_URL" not in native_writer_candidate.AUTH_FIELDS
+    assert "USERIO_SMS_GATEWAY_URL" not in native_writer_candidate.AUTH_FIELDS
+    assert 'CMD ["--configured-metadata", "--legacy-loopback-env"]' in docker
