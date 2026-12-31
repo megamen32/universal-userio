@@ -198,35 +198,70 @@ struct ProtectedTelegramSpec {
     spec: crate::startup_effects::TelegramProcessSpec,
 }
 
+struct ProtectedBackendRoleSpecs {
+    metadata: BackendManifestMetadata,
+    specs: backend_process_topology::BackendRoleSpecs,
+}
+
+fn current_process_identity() -> Result<((u32, u32), Vec<u32>), CustodyError> {
+    let owner = effective_owner();
+    // SAFETY: identity queries only. Refuse differing real/effective credentials.
+    if unsafe { (libc::getuid(), libc::getgid()) } != owner || owner.0 == 0 {
+        return Err(CustodyError::UnsupportedOwner);
+    }
+    // SAFETY: null pointer with zero capacity obtains current group count.
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if !(0..=65536).contains(&count) {
+        return Err(CustodyError::Unavailable);
+    }
+    let mut groups = vec![0 as libc::gid_t; count as usize];
+    // SAFETY: buffer has the checked number of gid_t elements.
+    let received = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    if received != count {
+        return Err(CustodyError::Changed);
+    }
+    groups.sort_unstable();
+    Ok((owner, groups))
+}
+
 impl RetainedBackendManifest {
     fn into_matching_telegram_spec(self) -> Result<Option<ProtectedTelegramSpec>, CustodyError> {
         self.metadata.recheck()?;
-        let owner = effective_owner();
-        // SAFETY: identity queries only. Refuse differing real/effective credentials.
-        if unsafe { (libc::getuid(), libc::getgid()) } != owner {
-            return Err(CustodyError::UnsupportedOwner);
-        }
-        // SAFETY: null pointer with zero capacity obtains current group count.
-        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-        if !(0..=65536).contains(&count) {
-            return Err(CustodyError::Unavailable);
-        }
-        let mut groups = vec![0 as libc::gid_t; count as usize];
-        // SAFETY: buffer has the checked number of gid_t elements.
-        let received = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
-        if received != count {
-            return Err(CustodyError::Changed);
-        }
+        let (owner, groups) = current_process_identity()?;
         let spec = self
             .topology
             .take_matching_telegram_spec(owner, &groups)
             .map_err(|_| CustodyError::UnsupportedOwner)?;
         self.metadata.recheck()?;
+        if current_process_identity()? != (owner, groups) {
+            return Err(CustodyError::Changed);
+        }
         Ok(spec.map(|spec| ProtectedTelegramSpec {
             metadata: self.metadata,
             spec,
         }))
     }
+
+    fn into_matching_backend_role_specs(self) -> Result<ProtectedBackendRoleSpecs, CustodyError> {
+        self.metadata.recheck()?;
+        let (owner, groups) = current_process_identity()?;
+        let specs = self
+            .topology
+            .take_matching_role_specs(owner, &groups)
+            .map_err(|_| CustodyError::UnsupportedOwner)?;
+        self.metadata.recheck()?;
+        if current_process_identity()? != (owner, groups) {
+            return Err(CustodyError::Changed);
+        }
+        Ok(ProtectedBackendRoleSpecs {
+            metadata: self.metadata,
+            specs,
+        })
+    }
+}
+
+fn select_current_process_backend_role_specs() -> Result<ProtectedBackendRoleSpecs, CustodyError> {
+    select_current_process_backend_manifest()?.into_matching_backend_role_specs()
 }
 
 /// Dormant privately selected exact Telegram spec; never invoked by default startup.

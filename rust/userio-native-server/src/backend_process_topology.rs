@@ -209,11 +209,69 @@ pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopol
     })
 }
 
+// Other legacy roles have no existing native process adapter. Preserve only a
+// fixed role and exact generated environment; never manufacture a launcher.
+#[cfg(target_os = "linux")]
+enum PrivateRoleSpec {
+    Telegram(crate::startup_effects::TelegramProcessSpec),
+    Unported {
+        role: Role,
+        fixed_argv: &'static [&'static str],
+        cwd: &'static str,
+        owner: (u32, u32),
+        groups: Vec<u32>,
+        environment: RetainedEnvironment,
+    },
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct BackendRoleSpecs {
+    specs: Vec<PrivateRoleSpec>,
+}
+
+#[cfg(target_os = "linux")]
+fn matching_groups(worker: &Worker, owner: (u32, u32), groups: &[u32]) -> Result<Vec<u32>, ()> {
+    let (uid, gid) = owner;
+    if uid == 0
+        || worker.uid != Some(uid)
+        || worker.gid != Some(gid)
+        || worker.cwd.as_deref() != Some("/opt/universal-userio")
+    {
+        return Err(());
+    }
+    let mut selected_groups = worker.groups.clone().ok_or(())?;
+    let mut actual_groups = groups.to_vec();
+    selected_groups.sort_unstable();
+    actual_groups.sort_unstable();
+    if selected_groups != actual_groups {
+        return Err(());
+    }
+    Ok(selected_groups)
+}
+
+#[cfg(target_os = "linux")]
+fn exact_telegram_spec(
+    worker: Worker,
+    owner: (u32, u32),
+    groups: Vec<u32>,
+) -> Result<crate::startup_effects::TelegramProcessSpec, ()> {
+    let (uid, gid) = owner;
+    let exact_row = serde_json::json!({
+        "name": "telegram",
+        "command": ["/usr/local/bin/userio-telegram-grammers"],
+        "cwd": "/opt/universal-userio",
+        "uid": uid,
+        "gid": gid,
+        "groups": groups,
+        "environment": worker._environment.0,
+    });
+    crate::startup_effects::TelegramProcessSpec::from_existing_process(&exact_row).map_err(|_| ())
+}
+
 #[cfg(target_os = "linux")]
 impl BackendTopology {
     /// This is a private translation into the existing owned-worker spec only.
     /// No command is constructed or spawned, and no caller sees raw environment.
-    /// Nonroot execution must already match explicitly generated UID/GID/groups.
     pub(super) fn take_matching_telegram_spec(
         self,
         owner: (u32, u32),
@@ -226,33 +284,40 @@ impl BackendTopology {
         else {
             return Ok(None);
         };
-        let (uid, gid) = owner;
-        if uid == 0
-            || worker.uid != Some(uid)
-            || worker.gid != Some(gid)
-            || worker.cwd.as_deref() != Some("/opt/universal-userio")
-        {
-            return Err(());
+        let matching = matching_groups(&worker, owner, groups)?;
+        exact_telegram_spec(worker, owner, matching).map(Some)
+    }
+
+    /// Entire generated role set is accepted only if every row matches the
+    /// already-running nonroot identity and exact supported deployment cwd.
+    /// Unported roles retain fixed specifications, not runnable native owners.
+    pub(super) fn take_matching_role_specs(
+        self,
+        owner: (u32, u32),
+        groups: &[u32],
+    ) -> Result<BackendRoleSpecs, ()> {
+        let mut specs = Vec::new();
+        for (role, worker) in self.roles.into_iter().zip(self.workers) {
+            let matching = matching_groups(&worker, owner, groups)?;
+            let (_, argv, _) = ROLES
+                .iter()
+                .find(|(_, _, selected)| *selected == role)
+                .ok_or(())?;
+            let spec = if role == Role::Telegram {
+                PrivateRoleSpec::Telegram(exact_telegram_spec(worker, owner, matching)?)
+            } else {
+                PrivateRoleSpec::Unported {
+                    role,
+                    fixed_argv: argv,
+                    cwd: "/opt/universal-userio",
+                    owner,
+                    groups: matching,
+                    environment: worker._environment,
+                }
+            };
+            specs.push(spec);
         }
-        let mut selected_groups = worker.groups.ok_or(())?;
-        let mut actual_groups = groups.to_vec();
-        selected_groups.sort_unstable();
-        actual_groups.sort_unstable();
-        if selected_groups != actual_groups {
-            return Err(());
-        }
-        let exact_row = serde_json::json!({
-            "name": "telegram",
-            "command": ["/usr/local/bin/userio-telegram-grammers"],
-            "cwd": "/opt/universal-userio",
-            "uid": uid,
-            "gid": gid,
-            "groups": selected_groups,
-            "environment": worker._environment.0,
-        });
-        crate::startup_effects::TelegramProcessSpec::from_existing_process(&exact_row)
-            .map(Some)
-            .map_err(|_| ())
+        Ok(BackendRoleSpecs { specs })
     }
 }
 
@@ -287,6 +352,41 @@ mod tests {
         assert!(parse_legacy_backend_topology(bytes)
             .unwrap()
             .take_matching_telegram_spec((0, 456), &[10, 9])
+            .is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exact_all_generated_roles_remain_inert_and_mismatch_refuses_whole_set() {
+        let rows: Vec<_> = ROLES
+            .iter()
+            .map(|(name, argv, _)| {
+                serde_json::json!({
+                    "name": name, "command": argv, "cwd": "/opt/universal-userio",
+                    "uid": 123, "gid": 456, "groups": [9,10], "environment": {}
+                })
+            })
+            .collect();
+        let data = serde_json::to_vec(&serde_json::json!({"processes":rows})).unwrap();
+        let proven = parse_legacy_backend_topology(&data)
+            .unwrap()
+            .take_matching_role_specs((123, 456), &[10, 9])
+            .unwrap();
+        assert_eq!(proven.specs.len(), ROLES.len());
+        assert_eq!(
+            proven
+                .specs
+                .iter()
+                .filter(|spec| matches!(spec, PrivateRoleSpec::Telegram(_)))
+                .count(),
+            1
+        );
+        assert!(parse_legacy_backend_topology(&data)
+            .unwrap()
+            .take_matching_role_specs((124, 456), &[10, 9])
+            .is_err());
+        assert!(parse_legacy_backend_topology(&data)
+            .unwrap()
+            .take_matching_role_specs((123, 456), &[9])
             .is_err());
     }
     #[test]

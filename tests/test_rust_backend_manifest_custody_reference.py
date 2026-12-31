@@ -31,6 +31,8 @@ def test_fixed_metadata_custody_has_no_content_or_launch_effect():
     assert "select_current_process_backend_config_metadata" not in main
     assert "select_current_process_backend_manifest" not in main
     assert "select_current_process_telegram_spec" not in main
+    assert "select_current_process_backend_role_specs" not in main
+    assert "PrivateRoleSpec::Unported" in (NATIVE / "backend_process_topology.rs").read_text()
     assert "libc::getgroups" in source and "libc::getuid()" in source
     topology = (NATIVE / "backend_process_topology.rs").read_text()
     assert "TelegramProcessSpec::from_existing_process(&exact_row)" in topology
