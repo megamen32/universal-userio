@@ -172,3 +172,73 @@ fn attached_schema_refused_before_any_creation() {
     ));
     assert!(!exists(&tx, "workspace_events"));
 }
+
+#[test]
+fn separate_stages_support_intervening_legacy_objects_and_outer_rollback() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_workspace_events_base_schema(&mut tx).unwrap();
+    assert!(exists(&tx, "workspace_events_user_seq_idx"));
+    assert!(!exists(&tx, "conversation_secretary_jobs"));
+    tx.execute_batch("CREATE TABLE toy_intervening(v TEXT)")
+        .unwrap();
+    stage_secretary_jobs_base_schema(&mut tx).unwrap();
+    assert!(exists(&tx, "conversation_secretary_jobs_status_idx"));
+    assert!(exists(&tx, "toy_intervening"));
+    assert!(!exists(&tx, "conversation_secretary_jobs_root_idx"));
+    let before = schema(&tx);
+    stage_workspace_events_base_schema(&mut tx).unwrap();
+    stage_secretary_jobs_base_schema(&mut tx).unwrap();
+    assert_eq!(schema(&tx), before);
+    assert!(!tx.is_autocommit());
+    tx.rollback().unwrap();
+    assert!(!exists(&db, "workspace_events"));
+    assert!(!exists(&db, "conversation_secretary_jobs"));
+    assert!(!exists(&db, "toy_intervening"));
+}
+
+#[test]
+fn separate_secretary_error_rolls_back_its_stage_only_in_caller_transaction() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation_secretary_jobs(user_id TEXT,status TEXT,created_at REAL)",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_workspace_events_base_schema(&mut tx).unwrap();
+    tx.execute_batch("CREATE TABLE toy_intervening(v TEXT)")
+        .unwrap();
+    let before = schema(&tx);
+    assert!(stage_secretary_jobs_base_schema(&mut tx).is_err());
+    assert_eq!(schema(&tx), before);
+    assert!(exists(&tx, "workspace_events"));
+    assert!(!exists(&tx, "conversation_secretary_jobs_status_idx"));
+    tx.rollback().unwrap();
+    assert!(!exists(&db, "workspace_events"));
+    assert!(exists(&db, "conversation_secretary_jobs"));
+}
+
+#[test]
+fn separate_stages_refuse_foreign_schema_and_workspace_conflict() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("ATTACH ':memory:' AS toy_foreign")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        stage_workspace_events_base_schema(&mut tx),
+        Err(BaseSchemaError::NotIsolatedTransaction)
+    ));
+    assert!(matches!(
+        stage_secretary_jobs_base_schema(&mut tx),
+        Err(BaseSchemaError::NotIsolatedTransaction)
+    ));
+    assert!(!exists(&tx, "workspace_events"));
+    assert!(!exists(&tx, "conversation_secretary_jobs"));
+    tx.rollback().unwrap();
+    db.execute_batch("DETACH toy_foreign; CREATE TABLE workspace_events_user_seq_idx(v INTEGER)")
+        .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let before = schema(&tx);
+    assert!(stage_workspace_events_base_schema(&mut tx).is_err());
+    assert_eq!(schema(&tx), before);
+}

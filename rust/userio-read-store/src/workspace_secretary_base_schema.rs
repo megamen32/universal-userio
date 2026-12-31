@@ -128,6 +128,47 @@ fn validate_workspace(db: &Connection) -> Result<(), BaseSchemaError> {
     Ok(())
 }
 
+// Keep the fixed operations shared by separate and grouped entry points.
+fn stage_workspace_events_in(phase: &Connection) -> Result<(), BaseSchemaError> {
+    phase.execute_batch(WORKSPACE_TABLE)?;
+    phase.execute_batch(WORKSPACE_INDEX)?;
+    validate_workspace(phase)?;
+    Ok(())
+}
+
+fn stage_secretary_jobs_in(phase: &Connection) -> Result<(), BaseSchemaError> {
+    phase.execute_batch(SECRETARY_TABLE)?;
+    phase.execute_batch(SECRETARY_INDEX)?;
+    // Reuse the exact existing legacy shape and index classifier. No call to
+    // the subsequent secretary migration and no root-index creation.
+    inspect(phase).map_err(BaseSchemaError::IncompatibleSecretary)?;
+    Ok(())
+}
+
+/// Stage only the existing workspace table and its index. The caller retains
+/// the outer transaction for the intervening legacy base schema phases.
+pub(crate) fn stage_workspace_events_base_schema(
+    transaction: &mut Transaction<'_>,
+) -> Result<(), BaseSchemaError> {
+    require_isolated(transaction)?;
+    let phase = transaction.savepoint()?;
+    stage_workspace_events_in(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
+/// Stage only the existing secretary table and its index, after the
+/// intervening legacy base phases. Never commits the caller transaction.
+pub(crate) fn stage_secretary_jobs_base_schema(
+    transaction: &mut Transaction<'_>,
+) -> Result<(), BaseSchemaError> {
+    require_isolated(transaction)?;
+    let phase = transaction.savepoint()?;
+    stage_secretary_jobs_in(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
 /// Create exactly the fixed legacy empty tables and their two ordinary
 /// indexes if absent. Existing compatible tables are never rebuilt or migrated.
 /// One nested savepoint ensures conflicts leave the caller transaction intact.
@@ -136,14 +177,8 @@ pub(crate) fn stage_workspace_secretary_base_schema(
 ) -> Result<(), BaseSchemaError> {
     require_isolated(transaction)?;
     let phase = transaction.savepoint()?;
-    phase.execute_batch(WORKSPACE_TABLE)?;
-    phase.execute_batch(WORKSPACE_INDEX)?;
-    validate_workspace(&phase)?;
-    phase.execute_batch(SECRETARY_TABLE)?;
-    phase.execute_batch(SECRETARY_INDEX)?;
-    // Reuse the exact existing legacy shape and index classifier. No call to
-    // the subsequent secretary migration and no root-index creation.
-    inspect(&phase).map_err(BaseSchemaError::IncompatibleSecretary)?;
+    stage_workspace_events_in(&phase)?;
+    stage_secretary_jobs_in(&phase)?;
     phase.commit()?;
     Ok(())
 }
