@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from .rust_core_binding import configured_read_evaluator, evaluate_result
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
 log = logging.getLogger("userio.matrix_inbound_calls")
 
@@ -390,6 +390,23 @@ def verified_answer_receipt(result: Any, engine_call_id: str) -> bool:
     the Secretary completed a request or that both memberships were read back.
     Old, unbound, unanswered or uncertain receipts cannot establish success.
     """
+    try:
+        evaluator = configured_read_evaluator()
+        if evaluator is not None:
+            # Only these fixed fields are required by the local pure decision.
+            # Do not forward arbitrary receipt metadata across the binding.
+            fields = ("type", "state", "callId", "turns", "text",
+                      "cleanup_acknowledged", "local_speech_acknowledged")
+            receipt = {field: result.get(field) for field in fields} if isinstance(result, Mapping) else None
+            decision = evaluate_result(evaluator, "matrix.verify_answer_receipt",
+                                       {"receipt": receipt, "engine_call_id": engine_call_id})
+            return (type(decision) is dict and set(decision) == {"verified"}
+                    and decision["verified"] is True)
+    except (CoreBindingError, RuntimeError, ValueError, TypeError):
+        # The durable claim already fences the answer effect. Missing or
+        # incompatible validation cannot publish a successful receipt.
+        return False
+    # Explicit Python mode remains the legacy reference/rollback only.
     return (isinstance(result, Mapping)
             and result.get("type") == "receipt"
             and result.get("state") == "answered"

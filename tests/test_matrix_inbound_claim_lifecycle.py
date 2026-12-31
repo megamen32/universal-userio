@@ -172,6 +172,8 @@ def test_selected_intake_plan_preserves_expired_existing_history_and_only_claims
         if operation=="matrix.plan_inbound_checkpoint":
             checkpoints.append(payload)
             return {"advance":True}
+        if operation=="matrix.verify_answer_receipt":
+            return {"verified": True}
         assert operation=="matrix.plan_inbound_intake"
         assert set(payload)=={"eligibility","receipt_present","stopping"}
         facts.append(payload)
@@ -292,6 +294,8 @@ def test_selected_checkpoint_plan_receives_only_settlement_facts_and_cannot_adva
         assert selected is marker
         if operation=="matrix.plan_inbound_intake":
             return {"action":"project_previous" if payload["receipt_present"] else "claim"}
+        if operation=="matrix.verify_answer_receipt":
+            return {"verified": True}
         assert operation=="matrix.plan_inbound_checkpoint"
         assert set(payload)=={"all_processed","stopping"}
         checkpoint.append(payload)
@@ -323,3 +327,48 @@ def test_shutdown_during_selected_checkpoint_cannot_publish_new_cursor(tmp_path,
     monkeypatch.setattr(module,"evaluate_result",evaluate)
     assert worker.poll_once()==0
     assert worker._cursors[ACCOUNT["id"]]=="c0"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_selected_receipt_verification_controls_existing_claim_lifecycle(tmp_path, monkeypatch, accepted):
+    root = tmp_path / "calls"
+    ring = call()
+    sent = []
+    def answer(request):
+        sent.append(request)
+        return verified(request)
+    worker, projected = make_worker(root, monkeypatch, [ring], answer)
+    marker = object()
+    seen = []
+    monkeypatch.setattr(module, "configured_read_evaluator", lambda: marker)
+    def evaluate(selected, operation, payload):
+        assert selected is marker
+        if operation == "matrix.plan_inbound_intake":
+            return {"action": "project_previous" if payload["receipt_present"] else "claim"}
+        if operation == "matrix.plan_inbound_checkpoint":
+            return {"advance": payload["all_processed"] and not payload["stopping"]}
+        assert operation == "matrix.verify_answer_receipt"
+        seen.append(payload)
+        return {"verified": accepted}
+    monkeypatch.setattr(module, "evaluate_result", evaluate)
+    assert worker.poll_once() == int(accepted)
+    assert len(sent) == 1
+    assert len(seen) == 1
+    assert seen[0]["engine_call_id"] == sent[0]["call"]["engine_call_id"]
+    assert seen[0]["receipt"] == verified(sent[0])
+    record = module.load_receipt(root, ring.receipt_id(ACCOUNT["id"]))
+    assert record["status"] == ("sent" if accepted else "unknown")
+    assert record["answered"] is accepted
+    assert len(projected) == int(accepted)
+    # A rejected receipt still retains the previously durable claim.
+    assert worker.poll_once() == 0
+    assert len(sent) == 1
+
+
+def test_selected_receipt_malformed_result_cannot_mark_answered(monkeypatch):
+    monkeypatch.setattr(module, "configured_read_evaluator", lambda: object())
+    receipt = {"type":"receipt","state":"answered","callId":"fixture-engine","turns":1,
+               "text":"synthetic","cleanup_acknowledged":True,"local_speech_acknowledged":True}
+    for bad in [{"verified":1}, {"verified":True, "extra":"data"}, {}, None]:
+        monkeypatch.setattr(module, "evaluate_result", lambda *args: bad)
+        assert module.verified_answer_receipt(receipt, "fixture-engine") is False

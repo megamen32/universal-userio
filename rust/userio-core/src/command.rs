@@ -138,6 +138,25 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.verify_answer_receipt") => {
+            if !keys(input, &["receipt", "engine_call_id"]) {
+                return error(id, "invalid_request");
+            }
+            let Some(engine_call_id) = input["engine_call_id"].as_str() else {
+                return error(id, "invalid_request");
+            };
+            let receipt = &input["receipt"];
+            let facts = crate::matrix_inbound_intake::AnswerReceiptFacts {
+                kind: receipt["type"].as_str(),
+                state: receipt["state"].as_str(),
+                call_id: receipt["callId"].as_str(),
+                turns: receipt["turns"].as_u64(),
+                text: receipt["text"].as_str(),
+                cleanup: receipt["cleanup_acknowledged"].as_bool(),
+                speech: receipt["local_speech_acknowledged"].as_bool(),
+            };
+            json!({"verified":crate::matrix_inbound_intake::verify_answer_receipt(facts, engine_call_id)})
+        }
         Some("matrix.plan_inbound_checkpoint") => {
             if !keys(input, &["all_processed", "stopping"]) {
                 return error(id, "invalid_request");
