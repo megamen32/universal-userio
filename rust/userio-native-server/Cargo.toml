@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+gmail-native-smtp = ["userio-read-store/gmail-native-smtp"]
 gmail-native-imap = ["userio-read-store/gmail-native-imap"]
 max-native-provider-config = ["userio-read-store/max-native-provider-config"]
 audited-writer-sqlite = ["userio-read-store/audited-writer-sqlite"]

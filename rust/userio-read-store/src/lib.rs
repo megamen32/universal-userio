@@ -169,6 +169,12 @@ pub mod email_imap_read;
 #[cfg(feature = "gmail-native-imap")]
 #[allow(dead_code)]
 pub(crate) mod gmail_imap_wire;
+#[cfg(any(feature = "gmail-native-imap", feature = "gmail-native-smtp"))]
+#[allow(dead_code)]
+mod gmail_tls_context;
+#[cfg(feature = "gmail-native-smtp")]
+#[allow(dead_code)]
+pub(crate) mod gmail_smtp_wire;
 #[cfg(feature = "gmail-native-imap")]
 #[allow(dead_code)]
 pub(crate) mod gmail_connected_mime;
