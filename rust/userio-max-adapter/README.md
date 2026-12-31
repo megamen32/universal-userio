@@ -55,6 +55,20 @@ the WebSocket, SOCKS/TLS, INIT/LOGIN, sequence/dispatch, existing scoped
 client and durable receipt binding are still separate required work.
 No existing transport selects this codec.
 
+The `max_web_socket` and `max_session` prototype contains the fixed
+`wss://api.oneme.ru/websocket` and Web Origin, optional no-auth SOCKS5
+remote-domain connection, explicit caller-provided verified TLS config,
+and native INIT/LOGIN, provider identity match, sequence/opcode/ACK,
+pending dispatch and heartbeat lifecycle. It also contains fixed ordinary
+history, exact message read and text send with a caller-provided pinned CID.
+Writes refresh the session first; a lost or mismatched ACK stays unknown
+and is not replayed. A matching ACK is acceptance, not durable delivery
+proof. A future admitted runtime factory must bind the existing owner,
+account/session/device/credential, verified system TLS roots, original CID
+store receipt, complete message readback and active ingress. No production
+factory or QR/legacy JSON/file-send selection is added. Direct tests use
+synthetic mock sockets and exact legacy outgoing frame fixtures only.
+
 Focused synthetic Rust tests:
 
 ```sh

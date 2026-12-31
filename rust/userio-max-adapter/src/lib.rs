@@ -10,6 +10,8 @@ use time::OffsetDateTime;
 
 pub mod bound_history;
 pub mod max_wire;
+pub mod max_session;
+pub mod max_web_socket;
 mod catchup_state;
 pub mod bound_catalog;
 mod ingress_metadata;
