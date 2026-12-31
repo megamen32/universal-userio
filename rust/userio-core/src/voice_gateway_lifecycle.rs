@@ -15,6 +15,8 @@ pub struct VoiceGatewayLifecycle {
     admissions: u64,
     audio: u64,
     failed: bool,
+    transport: Option<u64>,
+    transport_sequence: u64,
 }
 
 impl VoiceGatewayLifecycle {
@@ -45,7 +47,11 @@ impl VoiceGatewayLifecycle {
             self.admissions,
             self.audio,
             prepared,
-            self.draining && self.admissions == 0 && self.audio == 0 && prepared == 0,
+            self.draining
+                && self.admissions == 0
+                && self.audio == 0
+                && prepared == 0
+                && self.transport.is_none(),
         ))
     }
 
@@ -78,6 +84,33 @@ impl VoiceGatewayLifecycle {
     /// unknown calls or determines their identity.
     pub fn allows_audio(&self, prepared: bool) -> bool {
         !self.failed && (!self.draining || prepared)
+    }
+
+    /// One actual private transport worker may own the controller's capacity.
+    /// The caller still supplies all existing route and account admission.
+    pub fn acquire_transport(&mut self, kind: &str) -> Result<Option<u64>, VoiceLifecycleError> {
+        self.ensure_valid()?;
+        if !matches!(
+            kind,
+            "matrix_transport" | "matrix_answer_transport" | "telegram_transport"
+        ) {
+            return Err(VoiceLifecycleError::UnsupportedAction);
+        }
+        if self.transport.is_some() {
+            return Ok(None);
+        }
+        Self::increment(&mut self.transport_sequence, &mut self.failed)?;
+        self.transport = Some(self.transport_sequence);
+        Ok(self.transport)
+    }
+
+    pub fn release_transport(&mut self, token: u64) -> Result<(), VoiceLifecycleError> {
+        self.ensure_valid()?;
+        if self.transport != Some(token) {
+            return Err(VoiceLifecycleError::CounterInvariant);
+        }
+        self.transport = None;
+        Ok(())
     }
 
     fn ensure_valid(&self) -> Result<(), VoiceLifecycleError> {

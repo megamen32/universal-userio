@@ -78,3 +78,39 @@ fn unsupported_action_and_counter_underflow_never_create_safe_receipt() {
         (true, 0, 0, 5, false)
     );
 }
+
+#[test]
+fn transport_custody_excludes_other_routes_and_stale_release() {
+    let mut state = VoiceGatewayLifecycle::default();
+    let first = state
+        .acquire_transport("matrix_answer_transport")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.acquire_transport("matrix_transport"), Ok(None));
+    assert_eq!(state.acquire_transport("telegram_transport"), Ok(None));
+    assert_eq!(
+        state.maintenance("drain", 0).unwrap(),
+        (true, 0, 0, 0, false)
+    );
+    assert!(state.release_transport(first + 1).is_err());
+    assert_eq!(state.acquire_transport("telegram_transport"), Ok(None));
+    state.release_transport(first).unwrap();
+    assert_eq!(
+        state.maintenance("status", 0).unwrap(),
+        (true, 0, 0, 0, true)
+    );
+    state.maintenance("open", 0).unwrap();
+    assert!(state.acquire_transport("unrecognized").is_err());
+    let second = state
+        .acquire_transport("telegram_transport")
+        .unwrap()
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(state.release_transport(first).is_err());
+    assert_eq!(state.acquire_transport("matrix_answer_transport"), Ok(None));
+    state.release_transport(second).unwrap();
+    assert!(state
+        .acquire_transport("matrix_transport")
+        .unwrap()
+        .is_some());
+}

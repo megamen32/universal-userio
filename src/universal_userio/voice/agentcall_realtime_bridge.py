@@ -3063,9 +3063,9 @@ class CallController:
         voice credentials. Closing this private control stream ends only its
         owned Matrix participant, never a telephone channel or foreign job.
         """
-        if getattr(self, '_matrix_transport_busy', False) or getattr(self, '_telegram_transport_busy', False):
+        transport_token = self._voice_lifecycle.acquire_transport('matrix_transport')
+        if transport_token is None:
             raise RuntimeError('a voice transport is already active')
-        self._matrix_transport_busy = True
         process = forward = closed = None
         try:
             call = request.get('call') or {}
@@ -3114,7 +3114,7 @@ class CallController:
             for task in (forward, closed):
                 if task is not None and not task.done(): task.cancel()
             await asyncio.gather(*(t for t in (forward, closed) if t is not None), return_exceptions=True)
-            self._matrix_transport_busy = False
+            self._voice_lifecycle.release_transport(transport_token)
             writer.close()
             try: await writer.wait_closed()
             except (BrokenPipeError, ConnectionResetError): pass
@@ -3127,9 +3127,9 @@ class CallController:
         runs the existing Secretary brain; the terminal receipt goes back to
         the runtime. No dialing, no second caller, no incident context.
         """
-        if getattr(self, '_matrix_transport_busy', False) or getattr(self, '_telegram_transport_busy', False):
+        transport_token = self._voice_lifecycle.acquire_transport('matrix_answer_transport')
+        if transport_token is None:
             raise RuntimeError('a voice transport is already active')
-        self._matrix_transport_busy = True
         try:
             try:
                 from .matrix_call_answer_worker import answer_incoming_call
@@ -3144,7 +3144,7 @@ class CallController:
             writer.write((json.dumps({'type': 'error', 'error': type(error).__name__}) + '\n').encode())
             await writer.drain()
         finally:
-            self._matrix_transport_busy = False
+            self._voice_lifecycle.release_transport(transport_token)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -3157,14 +3157,18 @@ class CallController:
         Reuses this gateway's environment and finite cgroup. The parent UserIO
         owns account-bound MTProto RPCs; the worker never receives session keys.
         """
-        if getattr(self, '_matrix_transport_busy', False) or getattr(self, '_telegram_transport_busy', False):
+        transport_token = self._voice_lifecycle.acquire_transport('telegram_transport')
+        if transport_token is None:
             raise RuntimeError('a voice transport is already active')
-        call = request.get('call') or {}
-        duration = call.get('max_seconds')
-        if (type(duration) is not int or not 30 <= duration <= 600
-            or not call.get('admission_id') or not call.get('history_account_ref')):
-            raise ValueError('invalid account-bound Telegram transport')
-        self._telegram_transport_busy = True
+        try:
+            call = request.get('call') or {}
+            duration = call.get('max_seconds')
+            if (type(duration) is not int or not 30 <= duration <= 600
+                or not call.get('admission_id') or not call.get('history_account_ref')):
+                raise ValueError('invalid account-bound Telegram transport')
+        except Exception:
+            self._voice_lifecycle.release_transport(transport_token)
+            raise
         process = upstream = downstream = None
         try:
             process = await asyncio.create_subprocess_exec(
@@ -3206,7 +3210,7 @@ class CallController:
             for task in (upstream, downstream):
                 if task is not None and not task.done(): task.cancel()
             await asyncio.gather(*(t for t in (upstream, downstream) if t is not None), return_exceptions=True)
-            self._telegram_transport_busy = False
+            self._voice_lifecycle.release_transport(transport_token)
             writer.close()
             try: await writer.wait_closed()
             except (BrokenPipeError, ConnectionResetError): pass

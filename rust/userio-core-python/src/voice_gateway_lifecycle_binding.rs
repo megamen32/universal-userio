@@ -54,6 +54,14 @@ impl NativeVoiceGatewayLifecycle {
         self.state.end_audio().map_err(unavailable)
     }
 
+    fn acquire_transport(&mut self, kind: &str) -> PyResult<Option<u64>> {
+        self.state.acquire_transport(kind).map_err(unavailable)
+    }
+
+    fn release_transport(&mut self, token: u64) -> PyResult<()> {
+        self.state.release_transport(token).map_err(unavailable)
+    }
+
     fn allows_audio(&self, prepared: bool) -> bool {
         self.state.allows_audio(prepared)
     }

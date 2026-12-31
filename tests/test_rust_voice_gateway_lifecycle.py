@@ -19,6 +19,8 @@ class TrackingLifecycle:
         self.active_admissions = 0
         self.active_audio = 0
         self.events = []
+        self.transport = None
+        self.transport_sequence = 0
 
     def maintenance(self, action, prepared):
         self.events.append(("maintenance", action, prepared))
@@ -54,6 +56,17 @@ class TrackingLifecycle:
         admitted = not self.draining or prepared
         self.events.append(("allows_audio", prepared, admitted))
         return admitted
+
+    def acquire_transport(self, kind):
+        if self.transport is not None:
+            return None
+        self.transport_sequence += 1
+        self.transport = self.transport_sequence
+        return self.transport
+
+    def release_transport(self, token):
+        assert self.transport == token
+        self.transport = None
 
 
 def selected_factory(monkeypatch, states):
