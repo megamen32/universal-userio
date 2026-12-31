@@ -159,6 +159,10 @@ impl PrivateCombinedReadRuntime {
     }
 }
 
+#[path = "hybrid_exact_selection.rs"]
+mod hybrid_exact_selection;
+pub(super) use hybrid_exact_selection::BoundHybridExactSelection;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::{

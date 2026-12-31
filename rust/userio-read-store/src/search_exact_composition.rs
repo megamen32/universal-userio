@@ -76,6 +76,20 @@ pub(crate) fn verify_exact_body_row<'s, 'a>(
     Ok(Some(VerifiedExactBodyRow { store, owner, row }))
 }
 
+/// Internal ordered identity observation from the very same successfully
+/// projected, revalidated and committed read snapshot. IDs are not admission,
+/// content or public wire fields. The original page wrapper consumes results.
+pub(crate) struct ExactTextPageWithRank {
+    results: Vec<Value>,
+    selected_rowids: Vec<i64>,
+}
+
+impl ExactTextPageWithRank {
+    pub(crate) fn selected_rowids(&self) -> &[i64] {
+        &self.selected_rowids
+    }
+}
+
 impl ReadStore {
     /// Bounded text-only page. Raw query belongs to the existing validated
     /// request adapter. Actual complete native normalization is required by
@@ -90,11 +104,36 @@ impl ReadStore {
         offset: i64,
         trusted_base_url: &str,
     ) -> Result<Vec<Value>, ExactSearchError> {
+        self.exact_search_text_page_with_rank(
+            owner,
+            scope,
+            raw_query,
+            limit,
+            offset,
+            trusted_base_url,
+        )
+        .map(|page| page.results)
+    }
+
+    /// Same ordinary query path and snapshot as the existing wrapper. No
+    /// second candidate query, caller-provided row IDs or additional reads.
+    pub(crate) fn exact_search_text_page_with_rank(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        scope: ExactTextScope<'_>,
+        raw_query: &str,
+        limit: i64,
+        offset: i64,
+        trusted_base_url: &str,
+    ) -> Result<ExactTextPageWithRank, ExactSearchError> {
         let normalized_query = normalize_search_text(raw_query);
         let terms = prepare_normalized_query(&normalized_query)
             .map_err(|_| ExactSearchError::InvalidQuery)?;
         let Some(terms) = terms else {
-            return Ok(Vec::new());
+            return Ok(ExactTextPageWithRank {
+                results: Vec::new(),
+                selected_rowids: Vec::new(),
+            });
         };
         if terms.requires_unindexed() {
             return Err(ExactSearchError::UnsupportedUnindexed);
@@ -134,9 +173,18 @@ impl ReadStore {
                 eligible.push(verified);
             }
         }
-        let result = self.project_verified_exact_body_rows(owner, eligible, trusted_base_url)?;
+        // Preserve the actual admitted/revalidated order, not original
+        // index locators or projected public message IDs. No extra SQL.
+        let selected_rowids = eligible
+            .iter()
+            .map(|verified| verified.row.message_rowid)
+            .collect();
+        let results = self.project_verified_exact_body_rows(owner, eligible, trusted_base_url)?;
         snapshot.commit().map_err(ExactSearchError::Storage)?;
-        Ok(result)
+        Ok(ExactTextPageWithRank {
+            results,
+            selected_rowids,
+        })
     }
 
     /// The exact legacy hit fields, from actual live body proof and the
@@ -283,6 +331,50 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn selected_rank_ids_are_actual_same_page_and_not_foreign_alias_or_deleted() {
+        let (db, _) = fixture();
+        let owner = AdmittedOwner::from_admission("fixture-owner").unwrap();
+        let scope = || ExactTextScope {
+            source: Some("telegram"),
+            account_ref: None,
+            conversation_ids: None,
+        };
+        let page = db
+            .exact_search_text_page_with_rank(
+                &owner,
+                scope(),
+                "alpha beta",
+                20,
+                0,
+                "https://fixture.invalid",
+            )
+            .unwrap();
+        assert_eq!(page.selected_rowids(), &[13, 10]);
+        let old_page = db
+            .exact_search_text_page(
+                &owner,
+                scope(),
+                "alpha beta",
+                20,
+                0,
+                "https://fixture.invalid",
+            )
+            .unwrap();
+        assert_eq!(page.results, old_page);
+        let page = db
+            .exact_search_text_page_with_rank(
+                &owner,
+                scope(),
+                "alpha beta",
+                1,
+                1,
+                "https://fixture.invalid",
+            )
+            .unwrap();
+        assert_eq!(page.selected_rowids(), &[10]);
+    }
+
     #[test]
     fn unsupported_short_never_falls_back_to_unindexed_database() {
         let db = ReadStore {

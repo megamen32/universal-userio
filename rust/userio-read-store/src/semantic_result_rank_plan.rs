@@ -3,7 +3,10 @@
 //! a message: live-row, coverage and hybrid text-selection proofs remain
 //! required. Pure rank inputs below are metadata, not trusted row receipts.
 use super::{BoundQdrantCandidateResponse, QdrantPostError, UntrustedQdrantCandidate};
-use crate::search_request_params::SemanticMessageMode;
+use crate::{
+    read_process_startup::trusted_composition::configured_search_admission::configured_semantic_admission::BoundHybridExactSelection,
+    search_request_params::SemanticMessageMode,
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,9 +64,13 @@ struct PendingSemanticPage<'a> {
 
 impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
     // Actual same-request source; no arbitrary owner, mode, page or filter.
-    // Hybrid requires a retained selected exact-rowid producer before even
-    // choosing a candidate page. Existing projected text JSON loses rowid.
-    fn plan_private_semantic_page(&self) -> Result<PendingSemanticPage<'_>, RankPlanError> {
+    // Hybrid requires a previously selected exact-text leg from that same
+    // retained proof, never a post-provider replacement query. The caller
+    // must have executed the supported text leg first.
+    fn plan_private_semantic_page(
+        &self,
+        hybrid_exact: Option<&BoundHybridExactSelection<'_, '_, '_>>,
+    ) -> Result<PendingSemanticPage<'_>, RankPlanError> {
         self.recheck()
             .map_err(|_: QdrantPostError| RankPlanError::Changed)?;
         let retained = self
@@ -79,11 +86,18 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             .bound
             .rechecked_metadata_inputs(retained.runtime)
             .map_err(|_| RankPlanError::Changed)?;
-        if params.mode != SemanticMessageMode::Semantic {
-            return Err(RankPlanError::MissingHybridTextSelection);
-        }
+        let exact_ids = match (params.mode, hybrid_exact) {
+            (SemanticMessageMode::Semantic, None) => &[][..],
+            (SemanticMessageMode::Hybrid, Some(selected)) => selected
+                .rechecked_rowids_for(retained.runtime, retained.bound)
+                .map_err(|_| RankPlanError::Changed)?,
+            (SemanticMessageMode::Hybrid, None) => {
+                return Err(RankPlanError::MissingHybridTextSelection)
+            }
+            (SemanticMessageMode::Semantic, Some(_)) => return Err(RankPlanError::Changed),
+        };
         let positions =
-            pending_candidate_positions(&self.candidates, &[], params.offset, params.limit)?;
+            pending_candidate_positions(&self.candidates, exact_ids, params.offset, params.limit)?;
         self.recheck()
             .map_err(|_: QdrantPostError| RankPlanError::Changed)?;
         Ok(PendingSemanticPage {
