@@ -288,6 +288,7 @@ pub(crate) enum SemanticMessageMode {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct SemanticMessageParameters {
     pub(crate) mode: SemanticMessageMode,
+    pub(crate) has_query_terms: bool,
     pub(crate) source: Option<String>,
     pub(crate) account_ref: Option<String>,
     pub(crate) conversation_ids: Vec<String>,
@@ -317,9 +318,15 @@ pub(crate) fn prepare_semantic_message_parameters<'a, 'r>(
         _ => return Err(UnsupportedScopeOrMode),
     };
     let match_type = syntax.match_type;
+    // Legacy normalize(query)[:256] and no semantic query for fewer than 2
+    // normalized characters. Keep only the boolean, not the query content.
+    let normalized = userio_core::search_raw_normalize::normalize_search_text(syntax.text);
+    let has_query_terms =
+        normalized.chars().take(256).count() >= 2 && normalized.split_whitespace().next().is_some();
     let (source, account_ref, conversation_ids, limit, offset) = supported_message_parts(syntax)?;
     Ok(SemanticMessageParameters {
         mode,
+        has_query_terms,
         source,
         account_ref: account_ref.map(str::to_owned),
         conversation_ids: conversation_ids

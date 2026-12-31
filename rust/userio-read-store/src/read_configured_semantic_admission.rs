@@ -12,6 +12,25 @@ pub(super) struct BoundConfiguredSemanticMessage<'store, 'request> {
     parameters: SemanticMessageParameters,
 }
 
+impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
+    /// Only the exact semantic-bound source may provide these existing
+    /// configured identity and syntax facts to the private metadata stage.
+    /// No raw bound, general admitted owner or permission can escape.
+    pub(super) fn rechecked_metadata_inputs<'proof>(
+        &'proof self,
+        runtime: &PrivateCombinedReadRuntime,
+    ) -> Result<
+        (
+            &'proof VerifiedConfiguredOwner<'store>,
+            &'proof SemanticMessageParameters,
+        ),
+        NativeReadReply,
+    > {
+        runtime.recheck_private_retained_semantic_message(self)?;
+        Ok((configured_only(&self.observed.inner)?, &self.parameters))
+    }
+}
+
 impl NativeReadRuntimeHandle {
     fn verify_private_configured_semantic_message<'store, 'request>(
         &'store self,

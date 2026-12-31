@@ -34,7 +34,7 @@ impl NamespaceObservationError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ObservedOrigin {
+pub(super) enum ObservedOrigin {
     RegisteredV2,
     LegacyFingerprintOnly,
 }
@@ -85,7 +85,7 @@ fn registered_collection(
     Ok(value)
 }
 
-fn observe_snapshot(
+pub(super) fn observe_snapshot(
     db: &Connection,
     owner: &str,
     current: &ConfiguredCoverageIdentity,

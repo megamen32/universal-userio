@@ -125,6 +125,7 @@ fn canonical_dimensions(saved: &str, environment: &str) -> String {
 
 // Keep only the exact collection and derived identity for the private
 // namespace observation. Endpoints/model fields remain local to projection.
+#[derive(Eq, PartialEq)]
 struct ConfiguredCoverageIdentity {
     fingerprint: String,
     collection: String,
@@ -243,6 +244,9 @@ mod retained_exact_handler;
 
 #[path = "semantic_namespace_observation.rs"]
 mod semantic_namespace_observation;
+
+#[path = "semantic_query_request.rs"]
+mod semantic_query_request;
 
 #[cfg(test)]
 #[path = "search_coverage_configuration_tests.rs"]
