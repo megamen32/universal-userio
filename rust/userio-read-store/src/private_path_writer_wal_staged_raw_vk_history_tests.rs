@@ -30,10 +30,9 @@ fn raw_selected_stage_literal_vk_stored_history_matches_legacy_pages() {
             writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES(?1,?2,?3,1,'personal','access','full_access')",rusqlite::params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice()]).unwrap();
         }
     }).unwrap();
-    let observer=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let version = observer.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0)).unwrap();
     let policy=crate::auth_startup_config::fictional_auth_startup_with_messenger_registry("fictional-vk-service",Some("[]")).unwrap();
     let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+    let version=transport.fictional_stage_data_version().unwrap();
     let history=|arguments:Value,auth:&str|{
         let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.messenger.history","arguments":arguments}}).to_string();
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
@@ -67,10 +66,11 @@ fn raw_selected_stage_literal_vk_stored_history_matches_legacy_pages() {
     assert_ne!(history(args.clone(),"fictional-vk-service").body["result"]["structuredContent"]["ok"],true);
     let mut refresh=args;refresh["refresh"]=json!(true);
     assert_ne!(history(refresh,"fictional-vk-full").body["result"]["structuredContent"]["ok"],true);
-    drop(transport);
     // Existing owned-draft housekeeping is unchanged; with no expired
     // drafts in this fixture the route must commit no database changes.
-    assert_eq!(observer.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0)).unwrap(),version);
+    assert_eq!(transport.fictional_stage_data_version(),Some(version));
+    drop(transport);
+    let observer=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(observer.query_row("SELECT count(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),6);
     assert_eq!(observer.query_row("SELECT count(*) FROM drafts",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }

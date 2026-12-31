@@ -382,56 +382,23 @@ fn configured_source_cursor_get_exact_scope_with_legacy_metadata_gate() {
 
 
 #[test]
-fn raw_direct_source_cursor_uses_credential_owner_without_resource_read_grant() {
+fn raw_read_runtime_refuses_direct_source_cursor_principals() {
+    // The ordinary configured-only reader is not the selected-stage direct
+    // stored/web credential boundary. Do not make it accept either principal.
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
     add_primary_fixture(&path);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
-        ('fictional-other-owner','fixture-mail','other-mail','route','gmail:fixture','Direct owner',2,'gmail:fixture','p1'),
-        ('fictional-configured-owner','fixture-mail','configured-mail','route','gmail:fixture','Configured owner',3,'gmail:fixture','p2');
-        INSERT INTO user_preferences VALUES
-        ('fictional-other-owner','source_cursor:mail','direct-cursor',0),
-        ('fictional-other-owner','source_cursor:gmail','',0),
-        ('fictional-other-owner','source_cursor:literal%3A','encoded-once',0),
-        ('fictional-other-owner','capability:read','0',0),
-        ('fictional-configured-owner','source_cursor:mail','configured-cursor',0);
-        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,direction,deleted_at,provider_read) VALUES
-        ('fictional-other-owner','telegram','direct-unread','fixture-mail','sender','Fixture direct content',1,'incoming',NULL,0),
-        ('fictional-other-owner','gmail:fixture','direct-deleted','fixture-mail','sender','Fixture deleted',2,'incoming',3,1),
-        ('fictional-other-owner','gmail:fixture','direct-outgoing','fixture-mail','sender','Fixture outgoing',3,'outgoing',NULL,0),
-        ('fictional-configured-owner','gmail:fixture','configured-id','fixture-mail','sender','Fixture configured',100,'incoming',NULL,0);").unwrap();
     let cookie = "A".repeat(43);
     db.execute("INSERT INTO oauth_sessions(session_hash,user_id,expires_at) VALUES(?1,'fictional-other-owner',4102444800)",
         [crate::private_token_digest::credential_digest(&cookie).as_slice()]).unwrap();
     drop(db);
     let before = fs::read(&path).unwrap();
-    let personal = "Authorization: Bearer fixture-primary-full\r\n";
     let web = format!("Cookie: userio_web_session={cookie}\r\n");
-    let configured = format!("Authorization: {AUTH}\r\n");
-    let get = |target: &str, headers: &str| {
-        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
-    };
-    let ids = json!(["direct-outgoing","direct-deleted","direct-unread"]);
-    for headers in [personal, web.as_str()] {
-        for (target, expected) in [
-            ("/v1/source-cursors/%20mail%20?user_id=fictional-configured-owner",
-             json!({"source":"mail","cursor":"direct-cursor","recent_message_ids":ids})),
-            ("/v1/source-cursors/gmail", json!({"source":"gmail","cursor":"","recent_message_ids":ids})),
-            ("/v1/source-cursors/email", json!({"source":"email","cursor":null,"recent_message_ids":ids})),
-            ("/v1/source-cursors/literal%253A", json!({"source":"literal%3A","cursor":"encoded-once","recent_message_ids":[]})),
-        ] {
-            let got = get(target, headers);
-            assert_eq!((got.status, got.body), (200, expected));
-        }
-        let empty = get("/v1/source-cursors/%20", headers);
-        assert_eq!((empty.status, empty.body), (400, json!({"error":"source is required"})));
+    for headers in ["Authorization: Bearer fixture-primary-full\r\n", web.as_str()] {
+        let reply = transport.serve_received(request(&transport, "GET", "/v1/source-cursors/mail", headers).unwrap()).unwrap();
+        assert_eq!(reply.status, 503);
+        assert!(reply.body.get("recent_message_ids").is_none());
     }
-    let got = get("/v1/source-cursors/mail", &configured);
-    assert_eq!((got.status,got.body),(200,json!({"source":"mail","cursor":"configured-cursor","recent_message_ids":["configured-id"]})));
-    let denied = get("/v1/source-cursors/mail", "Authorization: Bearer fixture-primary-readonly\r\n");
-    assert_eq!((denied.status,denied.body),(403,json!({"error":"read_only_token"})));
-    assert_eq!(get("/v1/source-cursors/mail", "Authorization: Bearer fictional-other\r\n").status,503);
-    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/source-cursors/mail",personal).unwrap()).unwrap().status,403);
-    assert_eq!(fs::read(&path).unwrap(),before);
+    assert_eq!(fs::read(&path).unwrap(), before);
 }

@@ -240,6 +240,17 @@ impl NativeConfiguredMetadataTransport {
         Self { runtime: TransportRuntime::Staged { primary: std::cell::RefCell::new(primary), policy } }
     }
 
+    // Synthetic acceptance tests observe the already-retained read connection.
+    // Opening another descriptor in the stage process would correctly fail
+    // writer/read custody, so never create a second observer here.
+    #[cfg(all(test, target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"), feature = "audited-writer-sqlite"))]
+    pub(crate) fn fictional_stage_data_version(&self) -> Option<i64> {
+        let TransportRuntime::Staged { primary, .. } = &self.runtime else { return None; };
+        primary.try_borrow().ok()?.with_read_runtime(|runtime| {
+            runtime.retained_stage_store().connection.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)).ok()
+        }).ok().flatten()
+    }
+
     /// Optional exact operator-selected synthetic loopback acceptance on
     /// the already-held stage owner/writer. No HTTP request activates it.
     #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="sms-native-provider-config"))]
