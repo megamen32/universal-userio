@@ -342,11 +342,22 @@ class UserAccountPoller:
         if account["provider"] == "max" and time.monotonic() < self._max_retry_after.get(retry_key, 0):
             return
         try:
+            if account["provider"] == "matrix":
+                # A queued job is not current read authority. Keep the same
+                # owner/registry/account and credential binding before vault
+                # access; a revoked or ambiguous Matrix read must not run.
+                registered = [row for row in self.service._store.accounts(user_id=account["user_id"])
+                    if row.get("id") == account["id"] and row.get("provider") == "matrix"
+                    and row.get("enabled") and "read" in row.get("capabilities", [])
+                    and row.get("credential_ref") == account["credential_ref"]]
+                if len(registered) != 1:
+                    return
             secret = self.vault.load(
                 str(account["credential_ref"]),
                 user_id=str(account["user_id"]), provider=str(account["provider"]),
             )
-            if secret.get("account_id") != account["id"]:
+            if (secret.get("account_id") != account["id"] or
+                    (account["provider"] == "matrix" and secret.get("user_id") != account["user_id"])):
                 raise ValueError("account reference mismatch")
             if account["provider"] == "max":
                 from .max_accounts import poll_personal_max

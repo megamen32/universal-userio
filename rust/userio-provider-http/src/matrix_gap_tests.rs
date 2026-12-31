@@ -203,6 +203,31 @@
     }
 
     #[test]
+    fn host_sync_keeps_selected_raw_slots_and_one_fixed_get() {
+        let body = br#"{"next_batch":"next","rooms":{"join":{
+                "z":{"timeline":{"limited":true,"prev_batch":"older","events":[{"type":"m.room.message","event_id":"$z","content":{"msgtype":"m.text","body":"Z"}}]}},
+                "foreign":{"timeline":{"events":[{"opaque":"foreign"}]}},
+                "a":{"timeline":{"events":[]}}
+            }}}"#;
+        let (mut client, trace) = sync_fixture(Some("prior"), &["z", "a"], 200, body);
+        let receipt = client.read_host_timelines().unwrap();
+        assert_eq!(
+            receipt
+                .timelines
+                .iter()
+                .map(|r| r.room_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["z", "a"]
+        );
+        assert_eq!(receipt.timelines[0].events[0]["content"]["body"], "Z");
+        assert!(receipt.timelines[0].limited);
+        assert_eq!(trace.borrow().len(), 1);
+        assert!(trace.borrow()[0]
+            .0
+            .ends_with("/_matrix/client/v3/sync?timeout=0&since=prior"));
+    }
+
+    #[test]
     fn native_sync_initial_receipt_only_and_empty_existing_cursor() {
         let (mut client, trace) = sync_fixture(
             None,

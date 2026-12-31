@@ -123,6 +123,12 @@ def native_matrix_original_timeline_reader_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_matrix_sync_reader_for(evaluate):
+    """Fixed private Matrix sync companion of the selected runtime."""
+    selected = _native_companion_for(evaluate, "matrix_sync")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

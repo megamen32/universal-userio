@@ -62,6 +62,7 @@ class MatrixReader:
     def __init__(self, homeserver:str, token:str, room_ids:tuple[str,...], own_user_id:str, runner:Any=_matrix_open, *, include_own:bool=False, projection_evaluator=None)->None:
         self.homeserver=homeserver.rstrip('/'); self.token=token; self.room_ids=frozenset(room_ids); self.own_user_id=own_user_id; self.runner=runner; self.include_own=include_own
         self.projection_evaluator=projection_evaluator
+        self._configured_sync_transport = runner is _matrix_open
         if not self.homeserver or not self.token or not self.room_ids or not self.own_user_id: raise ValueError('matrix config incomplete')
     def _gap(self, room_id, start, stop, limit, budget):
         if not isinstance(start,str) or not start:
@@ -102,7 +103,36 @@ class MatrixReader:
         if cursor: q['since']=cursor
         req=urllib.request.Request(self.homeserver+'/_matrix/client/v3/sync?'+urllib.parse.urlencode(q),headers={'Authorization':'Bearer '+self.token})
         if data is None:
-            with self.runner(req,timeout=30) as r: data=json.loads(r.read())
+            from ..rust_core_binding import native_matrix_sync_reader_for
+            reader = (native_matrix_sync_reader_for(self.projection_evaluator)
+                      if self._configured_sync_transport else None)
+            if reader is not None:
+                try:
+                    receipt=reader(self.homeserver,self.token,sorted(self.room_ids),cursor)
+                except Exception:
+                    raise RuntimeError('native Matrix sync unavailable') from None
+                if (type(receipt) is not dict or set(receipt) != {'next_batch','timelines'}
+                        or not isinstance(receipt['next_batch'],str)
+                        or len(receipt['next_batch'].encode()) > 64 * 1024
+                        or not isinstance(receipt['timelines'],list)
+                        or (cursor is None and receipt['timelines'])):
+                    raise RuntimeError('invalid Matrix sync response')
+                joined={}
+                for row in receipt['timelines']:
+                    if (type(row) is not dict or set(row) != {'room_id','limited','prev_batch','events'}
+                            or not isinstance(row['room_id'],str) or not row['room_id']
+                            or row['room_id'] in joined
+                            or (row['room_id'] not in self.room_ids and '*' not in self.room_ids)
+                            or type(row['limited']) is not bool
+                            or (row['prev_batch'] is not None and not isinstance(row['prev_batch'],str))
+                            or not isinstance(row['events'],list)):
+                        raise RuntimeError('invalid Matrix sync response')
+                    joined[row['room_id']]={'timeline':{'limited':row['limited'],
+                        'prev_batch':row['prev_batch'],'events':row['events']}}
+                data={'next_batch':receipt['next_batch'],'rooms':{'join':joined}}
+            else:
+                # REMOVE_AFTER 2027-03-31: explicit Python runtime GET rollback.
+                with self.runner(req,timeout=30) as r: data=json.loads(r.read())
         nxt=data.get('next_batch'); rooms=data.get('rooms',{}).get('join',{})
         if not isinstance(nxt,str) or not isinstance(rooms,dict): raise RuntimeError('invalid Matrix sync response')
         if cursor is None: return [],nxt

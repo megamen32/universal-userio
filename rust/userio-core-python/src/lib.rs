@@ -476,6 +476,32 @@ fn matrix_original_timeline<'py>(
     to_python(py, value)
 }
 
+/// Existing configured Matrix sync read. Only selected joined timelines,
+/// in provider order, are returned to the existing host poll worker.
+#[pyfunction]
+fn matrix_sync<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    room_ids: Vec<String>,
+    cursor: Option<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_provider_http::matrix_gap::{
+        ExistingMatrixReadConfig, ExistingMatrixSyncScope, MatrixSyncHttpClient,
+    };
+    let receipt = py.detach(|| {
+        let mut client = MatrixSyncHttpClient::from_existing_config(
+            ExistingMatrixReadConfig {homeserver:base.to_owned(),token:token.to_owned()},
+            ExistingMatrixSyncScope {room_ids,prior_sync:cursor},
+        )?;
+        client.read_host_timelines()
+    }).map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_matrix_sync_unavailable"))?;
+    let timelines: Vec<Value> = receipt.timelines.into_iter().map(|row| serde_json::json!({
+        "room_id":row.room_id,"limited":row.limited,"prev_batch":row.prev_batch,"events":row.events
+    })).collect();
+    to_python(py, serde_json::json!({"next_batch":receipt.next_batch,"timelines":timelines}))
+}
+
 #[pymodule]
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
@@ -484,6 +510,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;
     module.add_function(wrap_pyfunction!(matrix_original_timeline, module)?)?;
+    module.add_function(wrap_pyfunction!(matrix_sync, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;

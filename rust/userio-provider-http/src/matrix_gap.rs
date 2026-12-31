@@ -6,6 +6,9 @@ use std::io::Read;
 use std::time::Duration;
 use userio_core::matrix_bound_gap::{ExistingMatrixRoomGapClient, ExistingRoomGap, FixedGapRead};
 
+const MAX_MATRIX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MATRIX_CURSOR_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatrixHttpError {
     InvalidConfig,
@@ -72,8 +75,12 @@ impl MatrixGapRunner for UreqGapRunner {
         let mut body = Vec::new();
         response
             .into_reader()
+            .take(MAX_MATRIX_RESPONSE_BYTES as u64 + 1)
             .read_to_end(&mut body)
             .map_err(|_| MatrixHttpError::Transport)?;
+        if body.len() > MAX_MATRIX_RESPONSE_BYTES {
+            return Err(MatrixHttpError::InvalidPage);
+        }
         Ok(MatrixHttpResponse { status, body })
     }
 }
@@ -355,6 +362,14 @@ fn decode_sync(
     bytes: &[u8],
     scope: &ExistingMatrixSyncScope,
 ) -> Result<MatrixSyncReceipt, MatrixHttpError> {
+    decode_sync_with(bytes, scope, decode_event)
+}
+
+fn decode_sync_with(
+    bytes: &[u8],
+    scope: &ExistingMatrixSyncScope,
+    decode: impl Fn(&Value) -> Result<Value, MatrixHttpError>,
+) -> Result<MatrixSyncReceipt, MatrixHttpError> {
     let envelope: SyncEnvelope = serde_json::from_slice(bytes).map_err(|error| {
         if error.is_data() {
             MatrixHttpError::InvalidPage
@@ -362,6 +377,9 @@ fn decode_sync(
             MatrixHttpError::InvalidJson
         }
     })?;
+    if envelope.next_batch.len() > MAX_MATRIX_CURSOR_BYTES {
+        return Err(MatrixHttpError::InvalidPage);
+    }
     let mut timelines = Vec::new();
     if scope.prior_sync.is_none() {
         return Ok(MatrixSyncReceipt {
@@ -397,7 +415,7 @@ fn decode_sync(
             .map(str::to_owned);
         let events = raw_events
             .iter()
-            .map(decode_event)
+            .map(&decode)
             .collect::<Result<Vec<_>, _>>()?;
         timelines.push(MatrixSyncTimeline {
             room_id,
@@ -453,8 +471,23 @@ impl MatrixSyncHttpClient {
     /// receipt are returned. The existing poll caller owns gap composition
     /// and must not commit next_batch until every room completes.
     pub fn read(&mut self) -> Result<MatrixSyncReceipt, MatrixHttpError> {
+        let bytes = self.read_response()?;
+        decode_sync(&bytes, &self.scope)
+    }
+
+    /// Keep selected rooms in provider order and their raw event slots for
+    /// the existing host's gap/normalization and final cursor custody.
+    pub fn read_host_timelines(&mut self) -> Result<MatrixSyncReceipt, MatrixHttpError> {
+        let bytes = self.read_response()?;
+        decode_sync_with(&bytes, &self.scope, |event| Ok(event.clone()))
+    }
+
+    fn read_response(&mut self) -> Result<Vec<u8>, MatrixHttpError> {
         let mut url = format!("{}/_matrix/client/v3/sync?timeout=0", self.homeserver);
         if let Some(cursor) = self.scope.prior_sync.as_ref().filter(|s| !s.is_empty()) {
+            if cursor.len() > MAX_MATRIX_CURSOR_BYTES {
+                return Err(MatrixHttpError::InvalidPage);
+            }
             url.push_str("&since=");
             url.push_str(&encode(cursor, true));
         }
@@ -469,7 +502,10 @@ impl MatrixSyncHttpClient {
         if !(200..300).contains(&response.status) {
             return Err(MatrixHttpError::HttpStatus(response.status));
         }
-        decode_sync(&response.body, &self.scope)
+        if response.body.len() > MAX_MATRIX_RESPONSE_BYTES {
+            return Err(MatrixHttpError::InvalidPage);
+        }
+        Ok(response.body)
     }
 }
 
