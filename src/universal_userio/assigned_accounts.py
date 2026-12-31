@@ -31,7 +31,7 @@ def connected(store, token):
     if not consumer:
         return []
     with store._lock:
-        rows = store._connection.execute('SELECT host_account,account FROM assigned_accounts WHERE consumer=?', (consumer,)).fetchall()
+        rows = store._connection.execute('SELECT host_account,account FROM assigned_accounts WHERE consumer=? ORDER BY account', (consumer,)).fetchall()
     return [('assigned_' + row['host_account'], row['account']) for row in rows]
 
 

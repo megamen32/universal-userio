@@ -120,7 +120,9 @@ does not answer, the accounts go on as they are. The claims in `CLAIMS` keep two
 reading one account. `set_profile` and `set_showcase` are never offered for an assigned account,
 as for a linked one.
 
-`deploy/assigned.yaml` runs it next to the session host. Run one such process per consumer.
+`deploy/assigned.yaml` runs it next to the session host. Run one such process per consumer. Publish
+nothing of it: `/assigned/` and UserIO's `/v1/assigned-accounts/internal/` are for these two
+processes alone.
 
 ### Операции аккаунта
 
