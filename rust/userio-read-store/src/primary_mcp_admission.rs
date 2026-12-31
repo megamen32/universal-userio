@@ -10,6 +10,7 @@ use crate::{
     configured_auth_match::ProxyRouteEligibility,
     http_credential_dispatch::ObservedHttpCredential,
     mcp_channels_list::McpListError,
+    mcp_channels_read_plain::PlainReadError,
     mcp_inbox_list::InboxError,
     owner_read_router::{project_capability_status, validate_preference_schema},
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
@@ -42,6 +43,7 @@ const MODERN: &str = "2026-07-28";
 enum PrimaryReadTool {
     Triage,
     StoredChannelsList,
+    StoredChannelRead,
     WorkspaceExclusionsList,
     WorkspaceClaimLog,
     WorkspacePolicyGet,
@@ -70,6 +72,7 @@ impl PrimaryReadTool {
         match request.pointer("/params/name").and_then(Value::as_str) {
             Some("userio.workspace.triage.get") => Ok(Self::Triage),
             Some("userio.channels.list") => Ok(Self::StoredChannelsList),
+            Some("userio.channels.read") => Ok(Self::StoredChannelRead),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
@@ -86,6 +89,7 @@ impl PrimaryReadTool {
         match self {
             Self::Triage => "userio.workspace.triage.get",
             Self::StoredChannelsList => "userio.channels.list",
+            Self::StoredChannelRead => "userio.channels.read",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
@@ -118,6 +122,7 @@ impl PrimaryReadTool {
             Self::StoredInbox => "limit, channel, ignored_chats",
             Self::WorkspacePoll => "after, limit",
             Self::UnreadResource | Self::RecentConversationsResource => "",
+            Self::StoredChannelRead => "channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -533,6 +538,16 @@ fn read_primary_body(
                     )
                     .map_err(|_| unavailable())?
                 }
+                PrimaryReadTool::StoredChannelRead => {
+                    match store
+                        .owner_primary_channel_message_in_snapshot(&owner, arguments, &snapshot)
+                    {
+                        Ok(body) => body,
+                        Err(PlainReadError::Invalid(reason)) => json!({"ok":false,"error":reason}),
+                        Err(PlainReadError::Unsupported) => return Err(forbidden()),
+                        Err(PlainReadError::Unavailable) => return Err(unavailable()),
+                    }
+                }
                 PrimaryReadTool::StoredChannelsList => {
                     // Exact legacy primary plain-list selection, not the
                     // separate richer configured HTTP GET enrichment.
@@ -751,6 +766,7 @@ impl NativeReadRuntimeHandle {
             }
             (
                 PrimaryReadTool::StoredChannelsList
+                | PrimaryReadTool::StoredChannelRead
                 | PrimaryReadTool::WorkspacePolicyChatsList
                 | PrimaryReadTool::StoredInbox
                 | PrimaryReadTool::WorkspacePoll,

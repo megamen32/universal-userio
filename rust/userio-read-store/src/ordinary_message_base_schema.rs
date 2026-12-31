@@ -193,6 +193,31 @@ fn keys_match(db: &Connection, name: &str, expected: &[Key]) -> rusqlite::Result
     Ok(rows.next()?.is_none())
 }
 
+/// Same established attachment table structural validation for a readonly
+/// snapshot. No migration or existence inference; all legacy read columns
+/// must exist before an empty attachment result can be asserted.
+pub(crate) fn validate_message_attachments_read_snapshot(
+    snapshot: &Transaction<'_>,
+) -> Result<(), OrdinaryMessageBaseError> {
+    let table = TABLES
+        .iter()
+        .find(|table| table.name == "message_attachments")
+        .ok_or(OrdinaryMessageBaseError::IncompatibleObject(
+            "message_attachments",
+        ))?;
+    if !table_exists(snapshot, table)? {
+        return Err(OrdinaryMessageBaseError::IncompatibleObject(
+            "message_attachments",
+        ));
+    }
+    let _statement = snapshot.prepare(
+        "SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
+         transcript,transcription_status,transcription_model,provider_media_id
+         FROM main.message_attachments LIMIT 0",
+    )?;
+    Ok(())
+}
+
 fn table_exists(db: &Connection, table: &Table) -> Result<bool, OrdinaryMessageBaseError> {
     let reject = || OrdinaryMessageBaseError::IncompatibleObject(table.name);
     let Some((name, kind, tbl)) = object(db, table.name)? else {

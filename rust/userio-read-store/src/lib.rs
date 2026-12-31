@@ -99,6 +99,7 @@ mod workspace_triage_base_schema;
 // Private primary MCP stored list body, no authority or route activation.
 #[allow(dead_code)]
 mod mcp_channels_list;
+mod mcp_channels_read_plain;
 // Private inbox page and exact association absence proof only.
 #[allow(dead_code)]
 mod mcp_inbox_list;

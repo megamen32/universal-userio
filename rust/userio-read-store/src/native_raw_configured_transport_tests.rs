@@ -2620,3 +2620,130 @@ fn configured_source_cursor_get_exact_scope_with_legacy_metadata_gate() {
     assert_eq!(fs::read(&path).unwrap(),malformed);
     drop(transport);
 }
+
+#[test]
+fn actual_primary_channels_read_plain_stored_message_and_refusal() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE message_attachments (
+        user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
+        filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+        transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
+        PRIMARY KEY(user_id,source,message_id,idx));
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','same','own','route','sms','Own chat',2,'sms:10','p1'),
+        ('fictional-configured-owner','same','foreign','route','sms','Foreign chat',999,'sms:10','p2');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_reply_to,provider_thread_id,provider_read,direction) VALUES
+        ('fictional-other-owner','sms','one','same','sender','Own inbound',1,'','',0,'incoming'),
+        ('fictional-other-owner','sms','out','same','sender','Own outbound',2,'opaque','thread',1,'outgoing'),
+        ('fictional-configured-owner','sms','one','same','foreign','Foreign content',999,'','',0,'incoming'),
+        ('fictional-configured-owner','sms','foreign-only','same','foreign','Foreign only',999,'','',0,'incoming'),
+        ('fictional-other-owner','sms','reply','same','sender','Unresolved reply',3,'unverified-target','',0,'incoming'),
+        ('fictional-other-owner','sms','attachment','same','sender','With attachment',4,'','',0,'outgoing'),
+        ('fictional-other-owner','sms','ambiguous','same','sender','One source',5,'','',0,'outgoing'),
+        ('fictional-other-owner','vk','ambiguous','same','sender','Another source',6,'','',0,'outgoing');
+        INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename)
+            VALUES('fictional-other-owner','sms','attachment',0,'image','image/png','not-read'),
+                  ('fictional-configured-owner','sms','one',0,'image','image/png','foreign-not-read');").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |args: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.channels.read","arguments":args}})
+    };
+    let read = primary_request(
+        &transport,
+        good,
+        &call(
+            json!({"channel":"sms","message_id":" one ","include_images":"false","owner":"fictional-configured-owner"}),
+        ),
+        true,
+    );
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        read.body["result"]["structuredContent"],
+        json!({"ok":true,"message":{
+        "source":"sms","message_id":"one","conversation_id":"same","sender":"sender","body":"Own inbound",
+        "direction":"incoming","received_at":1.0,"seen_at":null,"edited_at":null,"provider_read":0,
+        "provider_reply_to":"","provider_thread_id":""},"media_delivery":[],
+        "warnings":["field owner is unknown and was ignored; known: channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images"]})
+    );
+    let outbound = primary_request(&transport, good, &call(json!({"message_id":"out"})), true);
+    assert_eq!(outbound.status, 200);
+    assert_eq!(
+        outbound.body["result"]["structuredContent"]["message"]["body"],
+        "Own outbound"
+    );
+    assert_eq!(
+        outbound.body["result"]["structuredContent"]["message"]["provider_reply_to"],
+        "opaque"
+    );
+    for (args, error) in [
+        (json!({"message_id":"foreign-only"}), "message not found"),
+        (
+            json!({"message_id":"ambiguous"}),
+            "message_id is ambiguous; provide channel",
+        ),
+        (
+            json!({"message_id":"one","ignored_chats":[" same "]}),
+            "chat not found",
+        ),
+        (
+            json!({"message_id":"one","chat_id":"same"}),
+            "provide exactly one of chat_id or message_id",
+        ),
+        (
+            json!({"message_id":"one","include_images":null}),
+            "include_images must be a boolean",
+        ),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":error})
+        );
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({"message_id":"one"})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for args in [
+        json!({"message_id":"reply"}),
+        json!({"message_id":"attachment","include_images":false}),
+        json!({"channel":"telegram","message_id":"one"}),
+        json!({"channel":"max","message_id":"one"}),
+        json!({"chat_id":"same"}),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(
+            &transport,
+            &headers,
+            &call(json!({"message_id":"one"})),
+            false,
+        );
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
