@@ -24,12 +24,7 @@ fn fixture(fixture: &Fixture) -> (NativeConfiguredMetadataTransport, std::path::
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    (
-        NativeConfiguredMetadataTransport {
-            runtime: TransportRuntime::Read(runtime),
-        },
-        path,
-    )
+    (NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) }, path)
 }
 
 fn request<'a>(
@@ -209,9 +204,7 @@ fn raw_context_route_owns_legacy_context_and_retained_model_labels() {
             .unwrap()
             .open_combined_read_runtime()
             .unwrap();
-        NativeConfiguredMetadataTransport {
-            runtime: TransportRuntime::Read(runtime),
-        }
+        NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) }
     };
     let transport = open(false);
     let unavailable = open(true);
@@ -531,6 +524,10 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
     let delete_patch = json!({"jsonrpc":"2.0","id":15,"method":"tools/call",
         "params":{"name":"userio.draft.delete","arguments":{"draft_id":"fictional-draft"}}});
 
+
+
+
+
     let before = fs::read(&path).unwrap();
     for headers in [direct, configured.as_str()] {
         let reply = primary_request(&transport, headers, &patch, true);
@@ -549,35 +546,20 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         assert!(unknown.body.get("result").is_none());
         let reply = primary_request(&transport, headers, &default_patch, true);
         assert_eq!(reply.status, 200);
-        assert_eq!(
-            reply.body["result"]["structuredContent"],
-            json!({"ok":false,"error":"send_capability_disabled"})
-        );
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
         let reply = primary_request(&transport, headers, &prepare_patch, true);
         assert_eq!(reply.status, 200);
-        assert_eq!(
-            reply.body["result"]["structuredContent"],
-            json!({"ok":false,"error":"send_capability_disabled"})
-        );
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
         let reply = primary_request(&transport, headers, &status_patch, true);
         assert_eq!(reply.status, 200);
-        assert_eq!(
-            reply.body["result"]["structuredContent"],
-            json!({"ok":false,"error":"send_capability_disabled"})
-        );
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
         let reply = primary_request(&transport, headers, &replay_patch, true);
         assert_eq!(reply.status, 200);
-        assert_eq!(
-            reply.body["result"]["structuredContent"],
-            json!({"ok":false,"error":"send_capability_disabled"})
-        );
-        for patch in [&edit_patch, &delete_patch] {
-            let reply = primary_request(&transport, headers, patch, true);
-            assert_eq!(reply.status, 200);
-            assert_eq!(
-                reply.body["result"]["structuredContent"],
-                json!({"ok":false,"error":"send_capability_disabled"})
-            );
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
+        for patch in [&edit_patch,&delete_patch]{
+            let reply=primary_request(&transport,headers,patch,true);
+            assert_eq!(reply.status,200);
+            assert_eq!(reply.body["result"]["structuredContent"],json!({"ok":false,"error":"send_capability_disabled"}));
         }
     }
     let readonly = primary_request(
@@ -607,35 +589,20 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
     );
     let default_refused = primary_request(&transport, &configured, &default_patch, true);
     assert_eq!(default_refused.status, 503);
-    assert_eq!(
-        default_refused.body,
-        json!({"error":"primary MCP writer unavailable"})
-    );
+    assert_eq!(default_refused.body, json!({"error":"primary MCP writer unavailable"}));
     let prepare_refused = primary_request(&transport, &configured, &prepare_patch, true);
     assert_eq!(prepare_refused.status, 503);
-    assert_eq!(
-        prepare_refused.body,
-        json!({"error":"primary MCP writer unavailable"})
-    );
+    assert_eq!(prepare_refused.body, json!({"error":"primary MCP writer unavailable"}));
     let status_refused = primary_request(&transport, &configured, &status_patch, true);
     assert_eq!(status_refused.status, 503);
-    assert_eq!(
-        status_refused.body,
-        json!({"error":"primary MCP writer unavailable"})
-    );
+    assert_eq!(status_refused.body, json!({"error":"primary MCP writer unavailable"}));
     let replay_refused = primary_request(&transport, &configured, &replay_patch, true);
     assert_eq!(replay_refused.status, 503);
-    assert_eq!(
-        replay_refused.body,
-        json!({"error":"primary MCP writer unavailable"})
-    );
-    for patch in [&edit_patch, &delete_patch] {
-        let refused = primary_request(&transport, &configured, patch, true);
-        assert_eq!(refused.status, 503);
-        assert_eq!(
-            refused.body,
-            json!({"error":"primary MCP writer unavailable"})
-        );
+    assert_eq!(replay_refused.body, json!({"error":"primary MCP writer unavailable"}));
+    for patch in [&edit_patch,&delete_patch]{
+        let refused=primary_request(&transport,&configured,patch,true);
+        assert_eq!(refused.status,503);
+        assert_eq!(refused.body,json!({"error":"primary MCP writer unavailable"}));
     }
     let refused = primary_request(&transport, direct, &patch, true);
     assert_eq!(
@@ -652,10 +619,7 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         .body
         .to_string()
         .contains("userio.workspace.triage.set"));
-    assert!(!tools
-        .body
-        .to_string()
-        .contains("userio.workspace.policy.set_default"));
+    assert!(!tools.body.to_string().contains("userio.workspace.policy.set_default"));
     assert!(!tools.body.to_string().contains("userio.messages.prepare"));
     assert!(!tools.body.to_string().contains("userio.draft.status"));
     assert!(!tools.body.to_string().contains("userio.messages.send"));
@@ -763,9 +727,7 @@ fn raw_configured_webhook_metadata_has_no_resource_read_grant() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport {
-        runtime: TransportRuntime::Read(runtime),
-    };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let other_f = Fixture::new();
     let (other, _) = fixture(&other_f);
     let target = "/v1/webhooks/incoming";
@@ -966,9 +928,7 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport {
-        runtime: TransportRuntime::Read(runtime),
-    };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let other_f = Fixture::new();
     let (other, _) = fixture(&other_f);
     let good = format!("Authorization: {AUTH}\r\n");
@@ -2030,9 +1990,7 @@ fn raw_runtime_release_identity_uses_retained_startup_fact_without_readiness() {
             .unwrap()
             .open_combined_read_runtime()
             .unwrap();
-        let transport = NativeConfiguredMetadataTransport {
-            runtime: TransportRuntime::Read(runtime),
-        };
+        let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
         let before = fs::read(&path).unwrap();
         // This fixture has read=false; release display is not resource read.
         for target in ["/v1/runtime", "/v1/runtime?owner=fictional-other-owner"] {
@@ -2425,9 +2383,7 @@ fn actual_raw_context_wire_keeps_same_owned_snapshot_order_or_refuses() {
         .unwrap()
         .open_combined_read_runtime()
         .unwrap();
-    let transport = NativeConfiguredMetadataTransport {
-        runtime: TransportRuntime::Read(runtime),
-    };
+    let transport = NativeConfiguredMetadataTransport { runtime: TransportRuntime::Read(runtime) };
     let good = format!("Authorization: {AUTH}\r\n");
     let before = fs::read(&path).unwrap();
     let wire = transport
@@ -2766,50 +2722,30 @@ fn configured_workspace_claim_log_get_uses_verified_owner_and_exact_legacy_body(
     drop(db);
     let good = format!("Authorization: {AUTH}\r\n");
     let get = |target: &str, headers: &str| {
-        transport
-            .serve_received(request(&transport, "GET", target, headers).unwrap())
-            .unwrap()
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
     };
     let own = "/v1/workspace/claims/1000";
-    assert_eq!(get(own, &good).status, 403);
+    assert_eq!(get(own, &good).status,403);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
     drop(db);
     let before = fs::read(&path).unwrap();
-    let reply = get(
-        "/v1/workspace/claims//+1_000//?user_id=fictional-other-owner",
-        &good,
-    );
-    assert_eq!(reply.status, 200);
-    assert_eq!(
-        reply.body,
-        json!({
-            "claim":{"event_seq":1000,"worker_id":"own-worker","status":"claimed","lease_expires_at":50.5,"attempts":2,"claimed_at":1.25,"updated_at":9.5,"completed_at":null,"last_error":null},
-            "log":[
-                {"id":1,"event_seq":1000,"worker_id":"own-worker","action":"claim","at":1.25,"detail":"own detail"},
-                {"id":5,"event_seq":1000,"worker_id":"own-worker","action":"renew","at":9.5,"detail":null}]
-        })
-    );
+    let reply = get("/v1/workspace/claims//+1_000//?user_id=fictional-other-owner", &good);
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body,json!({
+        "claim":{"event_seq":1000,"worker_id":"own-worker","status":"claimed","lease_expires_at":50.5,"attempts":2,"claimed_at":1.25,"updated_at":9.5,"completed_at":null,"last_error":null},
+        "log":[
+            {"id":1,"event_seq":1000,"worker_id":"own-worker","action":"claim","at":1.25,"detail":"own detail"},
+            {"id":5,"event_seq":1000,"worker_id":"own-worker","action":"renew","at":9.5,"detail":null}]
+    }));
     let missing = get("/v1/workspace/claims/1001", &good);
-    assert_eq!(
-        (missing.status, missing.body),
-        (404, json!({"error":"'workspace claim not found'"}))
-    );
-    assert_eq!(get("/v1/workspace/claims/0", &good).status, 400);
-    assert_eq!(get("/v1/workspace/claims/1/2", &good).status, 404);
-    assert_eq!(
-        get(own, "Authorization: Bearer fictional-other\r\n").status,
-        503
-    );
-    assert_eq!(
-        transport
-            .serve_received(request(&transport, "POST", own, &good).unwrap())
-            .unwrap()
-            .status,
-        403
-    );
+    assert_eq!((missing.status, missing.body), (404, json!({"error":"'workspace claim not found'"})));
+    assert_eq!(get("/v1/workspace/claims/0", &good).status,400);
+    assert_eq!(get("/v1/workspace/claims/1/2", &good).status,404);
+    assert_eq!(get(own,"Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST",own,&good).unwrap()).unwrap().status,403);
     drop(transport);
-    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(path).unwrap(),before);
 }
 
 #[test]
@@ -2917,56 +2853,34 @@ fn configured_inbox_get_plain_page_channel_alias_and_owner_guard() {
     drop(db);
     let good = format!("Authorization: {AUTH}\r\n");
     let get = |target: &str, headers: &str| {
-        transport
-            .serve_received(request(&transport, "GET", target, headers).unwrap())
-            .unwrap()
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
     };
-    assert_eq!(get("/v1/inbox?channel=mail", &good).status, 403);
+    assert_eq!(get("/v1/inbox?channel=mail", &good).status,403);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
     drop(db);
-    let before = fs::read(&path).unwrap();
-    let default = get("/v1/inbox?limit=1", &good);
-    assert_eq!(default.status, 200);
-    let page = default.body["messages"].as_array().unwrap();
-    assert_eq!(page.len(), 50);
-    assert_eq!(page[0]["message_id"], "bulk-51");
-    assert_eq!(page[49]["message_id"], "bulk-2");
-    assert_eq!(default.body.as_object().unwrap().len(), 1);
-    let expected = json!({"messages":[{"source":"gmail:fixture","message_id":"mail","sender":"sender","body":"Own mail unread reply","received_at":1.0,"conversation_id":"email","identity_id":null}]});
-    for target in [
-        "/v1/inbox?channel=mail",
-        "/v1/inbox?channel=email",
-        "/v1/inbox?channel=gmail",
-        "/v1/inbox?channel=&channel=gmail&channel=telegram&user_id=fictional-other-owner",
-    ] {
-        let reply = get(target, &good);
-        assert_eq!((reply.status, reply.body), (200, expected.clone()));
+    let before=fs::read(&path).unwrap();
+    let default = get("/v1/inbox?limit=1",&good);
+    assert_eq!(default.status,200);
+    let page=default.body["messages"].as_array().unwrap();
+    assert_eq!(page.len(),50);
+    assert_eq!(page[0]["message_id"],"bulk-51");
+    assert_eq!(page[49]["message_id"],"bulk-2");
+    assert_eq!(default.body.as_object().unwrap().len(),1);
+    let expected=json!({"messages":[{"source":"gmail:fixture","message_id":"mail","sender":"sender","body":"Own mail unread reply","received_at":1.0,"conversation_id":"email","identity_id":null}]});
+    for target in ["/v1/inbox?channel=mail","/v1/inbox?channel=email","/v1/inbox?channel=gmail",
+        "/v1/inbox?channel=&channel=gmail&channel=telegram&user_id=fictional-other-owner"] {
+        let reply=get(target,&good);
+        assert_eq!((reply.status,reply.body),(200,expected.clone()));
     }
-    assert_eq!(
-        get("/v1/inbox?channel=matrix", &good).body["messages"][0]["message_id"],
-        "matrix"
-    );
-    for target in [
-        "/v1/inbox?channel=+gmail+",
-        "/v1/inbox?channel=MAIL",
-        "/v1/inbox?channel=legacy:unknown",
-    ] {
-        assert_eq!(get(target, &good).body, json!({"messages":[]}));
+    assert_eq!(get("/v1/inbox?channel=matrix",&good).body["messages"][0]["message_id"],"matrix");
+    for target in ["/v1/inbox?channel=+gmail+","/v1/inbox?channel=MAIL","/v1/inbox?channel=legacy:unknown"] {
+        assert_eq!(get(target,&good).body,json!({"messages":[]}));
     }
-    assert_eq!(
-        get("/v1/inbox", "Authorization: Bearer fictional-other\r\n").status,
-        503
-    );
-    assert_eq!(
-        transport
-            .serve_received(request(&transport, "POST", "/v1/inbox", &good).unwrap())
-            .unwrap()
-            .status,
-        403
-    );
+    assert_eq!(get("/v1/inbox","Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/inbox",&good).unwrap()).unwrap().status,403);
     drop(transport);
-    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(path).unwrap(),before);
 }
 
 #[test]
@@ -2995,78 +2909,36 @@ fn configured_source_cursor_get_exact_scope_with_legacy_metadata_gate() {
     drop(db);
     let good = format!("Authorization: {AUTH}\r\n");
     let get = |target: &str, headers: &str| {
-        transport
-            .serve_received(request(&transport, "GET", target, headers).unwrap())
-            .unwrap()
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
     };
-    let before = fs::read(&path).unwrap();
-    let ids = json!(["own-outgoing", "own-deleted", "own-read", "own-unread"]);
+    let before=fs::read(&path).unwrap();
+    let ids=json!(["own-outgoing","own-deleted","own-read","own-unread"]);
     // The existing ordinary source-cursor metadata route is owner-authenticated,
     // but unlike inbox it has no local read/send flag. The retained authority
     // must not become a resource-read grant.
-    let reply = get(
-        "/v1/source-cursors/%20mail%20?user_id=fictional-other-owner",
-        &good,
-    );
-    assert_eq!(
-        (reply.status, reply.body),
-        (
-            200,
-            json!({"source":"mail","cursor":"own-cursor","recent_message_ids":ids})
-        )
-    );
-    let reply = get("/v1/source-cursors/%67mail", &good);
-    assert_eq!(
-        (reply.status, reply.body),
-        (
-            200,
-            json!({"source":"gmail","cursor":"","recent_message_ids":ids})
-        )
-    );
-    let reply = get("/v1/source-cursors/foo+bar", &good);
-    assert_eq!(
-        (reply.status, reply.body),
-        (
-            200,
-            json!({"source":"foo+bar","cursor":"plus-cursor","recent_message_ids":[]})
-        )
-    );
-    let reply = get("/v1/source-cursors/telegram", &good);
-    let page = reply.body["recent_message_ids"].as_array().unwrap();
-    assert_eq!((reply.status, page.len()), (200, 500));
-    assert_eq!(page[0], "bulk-501");
-    assert_eq!(page[499], "bulk-2");
-    let reply = get("/v1/source-cursors/%20", &good);
-    assert_eq!(
-        (reply.status, reply.body),
-        (400, json!({"error":"source is required"}))
-    );
-    assert_eq!(
-        get(
-            "/v1/source-cursors/mail",
-            "Authorization: Bearer fictional-other\r\n"
-        )
-        .status,
-        503
-    );
-    assert_eq!(
-        transport
-            .serve_received(request(&transport, "POST", "/v1/source-cursors/mail", &good).unwrap())
-            .unwrap()
-            .status,
-        403
-    );
-    assert_eq!(fs::read(&path).unwrap(), before);
+    let reply=get("/v1/source-cursors/%20mail%20?user_id=fictional-other-owner",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"mail","cursor":"own-cursor","recent_message_ids":ids})));
+    let reply=get("/v1/source-cursors/%67mail",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"gmail","cursor":"","recent_message_ids":ids})));
+    let reply=get("/v1/source-cursors/foo+bar",&good);
+    assert_eq!((reply.status,reply.body),(200,json!({"source":"foo+bar","cursor":"plus-cursor","recent_message_ids":[]})));
+    let reply=get("/v1/source-cursors/telegram",&good);
+    let page=reply.body["recent_message_ids"].as_array().unwrap();
+    assert_eq!((reply.status,page.len()),(200,500));
+    assert_eq!(page[0],"bulk-501");
+    assert_eq!(page[499],"bulk-2");
+    let reply=get("/v1/source-cursors/%20",&good);
+    assert_eq!((reply.status,reply.body),(400,json!({"error":"source is required"})));
+    assert_eq!(get("/v1/source-cursors/mail","Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/source-cursors/mail",&good).unwrap()).unwrap().status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(
-        "ALTER TABLE messages RENAME TO original_messages;
-        CREATE TABLE messages(user_id TEXT COLLATE NOCASE,source TEXT,message_id TEXT);",
-    )
-    .unwrap();
+    db.execute_batch("ALTER TABLE messages RENAME TO original_messages;
+        CREATE TABLE messages(user_id TEXT COLLATE NOCASE,source TEXT,message_id TEXT);").unwrap();
     drop(db);
     let malformed = fs::read(&path).unwrap();
-    assert_eq!(get("/v1/source-cursors/mail", &good).status, 503);
-    assert_eq!(fs::read(&path).unwrap(), malformed);
+    assert_eq!(get("/v1/source-cursors/mail", &good).status,503);
+    assert_eq!(fs::read(&path).unwrap(),malformed);
     drop(transport);
 }
 
@@ -3339,64 +3211,28 @@ fn configured_automatic_preflight_get_exact_reason_precedence_and_owner_refusal(
     drop(db);
     let good = format!("Authorization: {AUTH}\r\n");
     let get = |target: &str, headers: &str| {
-        transport
-            .serve_received(request(&transport, "GET", target, headers).unwrap())
-            .unwrap()
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
     };
-    let route = "/v1/workspace/preflight/1";
-    assert_eq!(
-        get(route, &good).body,
-        json!({"error":"service account with read capability required"})
-    );
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let route="/v1/workspace/preflight/1";
+    assert_eq!(get(route,&good).body,json!({"error":"service account with read capability required"}));
+    let db=rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
     db.execute("UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='automatic_ai_paused'", []).unwrap();
     drop(db);
-    let before = fs::read(&path).unwrap();
-    for (event, reason) in [
-        (1, ""),
-        (2, "automated_source"),
-        (3, "automated_source"),
-        (4, "automated_source"),
-        (5, "already_read"),
-        (6, "source_deleted"),
-        (7, "owner_already_replied"),
-        (8, "workspace_policy_denied"),
-        (9, "workspace_policy_denied"),
-    ] {
-        let reply = get(
-            &format!("/v1/workspace/preflight/{event}?user_id=fictional-other-owner"),
-            &good,
-        );
-        assert_eq!(
-            (reply.status, reply.body),
-            (
-                200,
-                json!({"needed":reason.is_empty(),"reason":reason,"event_seq":event})
-            )
-        );
+    let before=fs::read(&path).unwrap();
+    for (event,reason) in [(1,""),(2,"automated_source"),(3,"automated_source"),(4,"automated_source"),(5,"already_read"),(6,"source_deleted"),(7,"owner_already_replied"),(8,"workspace_policy_denied"),(9,"workspace_policy_denied")] {
+        let reply=get(&format!("/v1/workspace/preflight/{event}?user_id=fictional-other-owner"),&good);
+        assert_eq!((reply.status,reply.body),(200,json!({"needed":reason.is_empty(),"reason":reason,"event_seq":event})));
     }
-    assert_eq!(get("/v1/workspace/preflight/10", &good).status, 503);
-    assert_eq!(get("/v1/workspace/preflight/1/", &good).status, 400);
-    assert_eq!(
-        get(route, "Authorization: Bearer fictional-other\r\n").status,
-        503
-    );
-    assert_eq!(
-        transport
-            .serve_received(request(&transport, "POST", route, &good).unwrap())
-            .unwrap()
-            .status,
-        403
-    );
-    assert_eq!(fs::read(&path).unwrap(), before);
-    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(get("/v1/workspace/preflight/10",&good).status,503);
+    assert_eq!(get("/v1/workspace/preflight/1/",&good).status,400);
+    assert_eq!(get(route,"Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST",route,&good).unwrap()).unwrap().status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+    let db=rusqlite::Connection::open(&path).unwrap();
     db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='automatic_ai_paused'", []).unwrap();
     drop(db);
-    assert_eq!(
-        get("/v1/workspace/preflight/2", &good).body,
-        json!({"needed":false,"reason":"automatic_ai_paused","event_seq":2})
-    );
+    assert_eq!(get("/v1/workspace/preflight/2",&good).body,json!({"needed":false,"reason":"automatic_ai_paused","event_seq":2}));
     drop(transport);
 }
 
