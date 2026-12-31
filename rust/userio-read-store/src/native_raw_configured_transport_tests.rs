@@ -3606,3 +3606,50 @@ fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
     assert_eq!(runtime.serve_stage_raw_request(policy,"GET","/v1/search?q=alpha&match_type=exact",&[("Authorization",AUTH),("Host","127.0.0.1:8123")]).status,403);
     assert_eq!(fs::read(&path).unwrap(),before);
 }
+
+#[test]
+fn raw_primary_account_onboarding_link_uses_admitted_username_and_fixed_provider() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'").unwrap();
+    drop(db);
+    let full="Authorization: Bearer fixture-primary-full\r\n";
+    let configured=format!("Authorization: {AUTH}\r\n");
+    let link=|arguments:serde_json::Value,headers:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.accounts.add","arguments":arguments}});
+        primary_request(&transport,headers,&body,true)
+    };
+    let tg=link(json!({"provider":"telegram","userio_username":"fictional-foreign"}),full);
+    assert_eq!(tg.status,200);
+    let tg=&tg.body["result"]["structuredContent"];
+    assert_eq!(tg["ok"],true);
+    assert_eq!(tg["status"],"awaiting_user");
+    assert_eq!(tg["provider"],"telegram");
+    assert_eq!(tg["userio_username"],"fictional-other");
+    assert_eq!(tg["login_url"],"https://msg.bezrabotnyi.com/login?next=%2Ftelegram-qr%2F");
+    assert_eq!(tg["connect_url"],"https://msg.bezrabotnyi.com/telegram-qr/");
+    assert_eq!(tg["next_tool"],"userio.accounts.list");
+    assert_eq!(tg["instructions"],"Откройте ссылку и войдите в тот же профиль UserIO, который указан в userio_username. Подключение завершите на странице. Нажмите «Показать QR-код» или «Переподключить Telegram». QR-код обновляется автоматически; ссылка остаётся прежней. Отсканируйте его в Telegram: Настройки → Устройства → Подключить устройство. Код входа и облачный пароль вводите только на странице. Для восстановления выберите тот же Telegram-аккаунт.");
+    let vk=link(json!({"provider":"vk"}),&configured);
+    assert_eq!(vk.status,200);
+    let vk=&vk.body["result"]["structuredContent"];
+    assert_eq!(vk["userio_username"],"fictional-owner");
+    assert_eq!(vk["provider"],"vk-personal");
+    assert_eq!(vk["login_url"],"https://msg.bezrabotnyi.com/login?next=%2Faccounts%2Fconnect%2Fnew%3Fservice%3Dvk-personal");
+    assert_eq!(vk["connect_url"],"https://msg.bezrabotnyi.com/accounts/connect/new?service=vk-personal");
+    let picker=link(json!({}),full);
+    assert_eq!(picker.body["result"]["structuredContent"]["provider"],serde_json::Value::Null);
+    assert_eq!(picker.body["result"]["structuredContent"]["connect_url"],"https://msg.bezrabotnyi.com/accounts/connect/new");
+    assert_eq!(link(json!({"provider":"phone"}),full).body["result"]["structuredContent"]["provider"],"calls");
+    assert_eq!(link(json!({"provider":"mail"}),full).body["result"]["structuredContent"]["provider"],"imap");
+    assert_eq!(link(json!({"provider":"chatgpt"}),full).body["result"]["structuredContent"]["connect_url"],"https://msg.bezrabotnyi.com/connect-mcp");
+    assert_ne!(link(json!({"provider":"https://fixture.invalid"}),full).body["result"]["structuredContent"]["ok"],true);
+    assert_ne!(link(json!({}),"Authorization: Bearer fixture-primary-readonly\r\n").body["result"]["structuredContent"]["ok"],true);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES('fictional-other-owner','capability:read','0',0) ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;").unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM provider_accounts",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+    drop(db);
+    assert_eq!(link(json!({}),full).body["result"]["structuredContent"]["error"],"read_capability_disabled");
+}
