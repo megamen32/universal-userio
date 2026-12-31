@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_wait_manifest_for(evaluate):
+    """Fixed decoder for the existing operator-owned wait-bank manifest."""
+    selected = _native_companion_for(evaluate, "speech_wait_manifest")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_fixed_speech_cache_for(evaluate):
     """Fixed process-local prepared speech asset cache."""
     selected = _native_companion_for(evaluate, "voice_fixed_speech_cache")

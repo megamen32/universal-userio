@@ -1,6 +1,8 @@
 """Stable process-local cache shared by the existing host producer and consumers."""
+import json
 from universal_userio.rust_core_binding import (
     CoreBindingError, configured_read_evaluator, native_voice_fixed_speech_cache_for,
+    native_speech_wait_manifest_for,
 )
 
 
@@ -62,3 +64,21 @@ class ReadySpeechCache:
         if self._native is None:
             return len(self._legacy)
         return self._native.length()
+
+
+def decode_wait_manifest(content):
+    evaluate = configured_read_evaluator()
+    if evaluate is None:  # explicit Python rollback
+        rows = json.loads(content)
+        if len(rows) != 30:
+            raise ValueError("expected 30 prerecorded wait phrases")
+        return ((row["text"],row["file"]) for row in rows)
+    decode = native_speech_wait_manifest_for(evaluate)
+    if decode is None:
+        raise CoreBindingError()
+    rows = decode(content)
+    if (type(rows) is not list or len(rows) != 30
+            or any(type(row) is not tuple or len(row) != 2
+                   or type(row[0]) is not str or type(row[1]) is not str for row in rows)):
+        raise CoreBindingError()
+    return rows

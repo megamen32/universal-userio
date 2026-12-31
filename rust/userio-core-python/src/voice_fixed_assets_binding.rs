@@ -26,3 +26,8 @@ impl NativeFixedSpeechCache {
 pub(super) fn voice_fixed_speech_cache() -> NativeFixedSpeechCache {
     NativeFixedSpeechCache { cache: FixedSpeechCache::default() }
 }
+
+#[pyfunction]
+pub(super) fn speech_wait_manifest(content: &str) -> PyResult<Vec<(String,String)>> {
+    userio_core::parse_wait_manifest(content).map_err(pyo3::exceptions::PyValueError::new_err)
+}

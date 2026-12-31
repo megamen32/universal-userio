@@ -189,7 +189,7 @@ LOADING_WORDS = ('Распознавание речи ещё загружает�
 WAITING_WORDS = ('Ещё смотрю.', 'Пока работаю над этим.', 'Нужно ещё немного времени.')
 SILENCE_SECONDS = 9.0
 CODE_WORDS = ('Наберите код на клавиатуре телефона и нажмите решётку.', 'Код не подошёл. Наберите ещё раз.')
-from universal_userio.voice.agentcall_fixed_assets import ReadySpeechCache
+from universal_userio.voice.agentcall_fixed_assets import ReadySpeechCache, decode_wait_manifest
 READY_SPEECH = ReadySpeechCache()  # text -> final speech, populated by the host producer
 
 GUEST_GREETING = (
@@ -2333,13 +2333,11 @@ class EventBroker:
 
 def load_wait_prompts() -> tuple[tuple[str, bytes], ...]:
     bank = Path(os.environ.get('AGENTCALL_ASSET_ROOT', '/usr/local/lib/agentcall')) / 'wait-prompts'
-    rows = json.loads((bank / "manifest.json").read_text())
-    if len(rows) != 30:
-        raise ValueError("expected 30 prerecorded wait phrases")
+    rows = decode_wait_manifest((bank / "manifest.json").read_text())
     return tuple(
-        (row["text"], CallController._require_real_pcm(
-            wav_to_native_pcm((bank / row["file"]).read_bytes()), "prepared-wait", row["text"]
-        )) for row in rows
+        (text, CallController._require_real_pcm(
+            wav_to_native_pcm((bank / file).read_bytes()), "prepared-wait", text
+        )) for text, file in rows
     )
 
 

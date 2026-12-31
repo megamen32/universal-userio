@@ -510,3 +510,18 @@ def test_native_fixed_speech_cache_keeps_original_asset_metadata():
     assert cache.length() == 1
     assert cache.remove("prompt")
     assert cache.length() == 0
+
+
+def test_native_wait_manifest_preserves_order_and_refuses_malformed_rows():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    rows = [{"text":f"Ждём {i}","file":f"nested/{i}.wav","ignored":True} for i in range(30)]
+    assert _userio_core.speech_wait_manifest(json.dumps(rows)) == [
+        (row["text"],row["file"]) for row in rows]
+    with pytest.raises(ValueError,match="expected 30"):
+        _userio_core.speech_wait_manifest(json.dumps(rows[:-1]))
+    rows[-1]["file"] = None
+    with pytest.raises(ValueError):
+        _userio_core.speech_wait_manifest(json.dumps(rows))
