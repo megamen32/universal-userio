@@ -3403,40 +3403,44 @@ async def pump_audio(
     import array as _array
     _frames = 0
     _peak = 0
-    input_resample = None
-    archive_resample = None
     close_published = False
+    reading_private = False
     def partial_audio(pcm):
         if recorder is not None:
-            if len(pcm)>=2:recorder.incoming(pcm[:len(pcm)//2*2])
-            recorder.fail('received_frame_incomplete')
-            if on_recording_failure:on_recording_failure()
+            # Even a truncated/cancelled frame must not leak private code PCM.
+            try:
+                private = reading_private or bool(code_entry is not None and code_entry.active)
+                data = media.partial(pcm,private)
+                if data:
+                    recorder.incoming(data)
+            finally:
+                recorder.fail('received_frame_incomplete')
+                if on_recording_failure:on_recording_failure()
     try:
+        from universal_userio.voice.agentcall_incoming_media import create_incoming_media
+        media = create_incoming_media(AUDIO_RATES,resample_pcm16)
         while True:
+            reading_private = bool(code_entry is not None and code_entry.active)
             kind, payload = await read_audiosocket_frame(reader,partial_audio if recorder is not None else None)
-            if kind == HANGUP_KIND:
+            rate = media.classify(kind)
+            if rate == 0:
                 # Publish closure immediately so capture/STT can flush packets
                 # already queued; waiting for handle_call's finalizer can lose
                 # the last recognized turn behind the idle timeout.
                 await bounded_put(queue, None, 'caller audio close', 1)
                 close_published = True
                 break
-            rate = AUDIO_RATES.get(kind)
             if rate is None:
                 continue
-            if code_entry is not None and code_entry.active:
-                # The code is for the phone alone: the recording and recognition get silence.
-                code_entry.hear(payload if rate == 8000 else resample_pcm16(payload, rate, 8000, None)[0])
-                payload = bytes(len(payload))
+            # The code is for the phone alone: recording and recognition get silence.
+            payload, code_pcm = media.redact(payload,rate,bool(code_entry is not None and code_entry.active))
+            if code_pcm is not None:
+                code_entry.hear(code_pcm)
             if recorder is not None:
-                archive_pcm=payload
                 archive_rate=getattr(recorder,'sample_rate',8000)
-                if rate!=archive_rate:
-                    archive_pcm,archive_resample=resample_pcm16(payload,rate,archive_rate,archive_resample)
-                recorder.incoming(archive_pcm)
+                recorder.incoming(media.archive(payload,rate,archive_rate))
                 if on_recording_failure:on_recording_failure()
-            if rate!=8000:
-                payload,input_resample=resample_pcm16(payload,rate,8000,input_resample)
+            payload=media.recognition(payload,rate)
             _frames += 1
             try:
                 _a = _array.array("h"); _a.frombytes(payload)

@@ -544,3 +544,23 @@ def test_native_playback_packets_are_exact_across_chunks():
         p.push(b"c")
     with pytest.raises(ValueError):
         _userio_core.voice_playback_packetizer(22050)
+
+
+def test_native_incoming_media_keeps_independent_states_and_redaction():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    import struct
+    media=_userio_core.voice_incoming_media()
+    data=struct.pack("<5h",100,200,300,400,500)
+    assert media.classify(0)==0 and media.classify(0x16)==48000 and media.classify(5) is None
+    assert media.redact(data,48000,False)==(data,None)
+    assert media.archive(data,48000,16000)==struct.pack("<2h",100,400)
+    assert media.recognition(data,48000)==struct.pack("<h",100)
+    clean,monitor=media.redact(struct.pack("<2h",600,700),48000,True)
+    assert clean==bytes(4) and monitor==struct.pack("<h",600)
+    assert media.archive(clean,48000,16000)==bytes(2)
+    assert media.recognition(clean,48000)==bytes(2)
+    assert media.partial(b"abc",True)==bytes(2)
+    assert media.partial(b"abc",False)==b"ab"

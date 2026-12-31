@@ -30,6 +30,8 @@ mod voice_prepared_registry_binding;
 mod voice_speech_pcm_binding;
 mod voice_fixed_assets_binding;
 mod voice_playback_packetizer_binding;
+mod voice_incoming_media_binding;
+use voice_incoming_media_binding::{voice_incoming_media, NativeIncomingMedia};
 use voice_playback_packetizer_binding::{voice_playback_packetizer, NativePlaybackPacketizer};
 use voice_fixed_assets_binding::{voice_fixed_speech_cache, NativeFixedSpeechCache, speech_wait_manifest};
 use voice_speech_pcm_binding::{speech_wav_decode, speech_pcm_quality, speech_pcm_resample};
@@ -916,6 +918,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
+    module.add_class::<NativeIncomingMedia>()?;
+    module.add_function(wrap_pyfunction!(voice_incoming_media, module)?)?;
     module.add_class::<NativePlaybackPacketizer>()?;
     module.add_function(wrap_pyfunction!(voice_playback_packetizer, module)?)?;
     module.add_class::<NativeFixedSpeechCache>()?;

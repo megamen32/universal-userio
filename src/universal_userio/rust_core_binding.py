@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_incoming_media_for(evaluate):
+    """Fixed per-call incoming media classifier and redaction/resampling state."""
+    selected = _native_companion_for(evaluate, "voice_incoming_media")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_playback_packetizer_for(evaluate):
     """Fixed process-local frame producer for the existing playback writer."""
     selected = _native_companion_for(evaluate, "voice_playback_packetizer")

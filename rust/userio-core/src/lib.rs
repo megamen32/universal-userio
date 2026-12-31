@@ -105,6 +105,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_incoming_media;
+pub use voice_incoming_media::IncomingMedia;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;
 mod voice_playback_packetizer;
