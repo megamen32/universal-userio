@@ -98,6 +98,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("max.plan_group_sender_lookup") => match crate::max_catalog_projection::group_sender_lookup(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("max.project_attachment_display") => match crate::max_catalog_projection::attachment_display(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

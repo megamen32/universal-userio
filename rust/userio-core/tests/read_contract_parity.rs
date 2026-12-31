@@ -274,3 +274,20 @@ fn matrix_gap_page_metadata_v1() {
     request["input"]["token"]=json!("fictional-cursor");
     assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_input");
 }
+
+#[test]
+fn max_group_sender_lookup_plan_v1() {
+    let mut request=json!({"version":1,"request_id":"max-senders-fixture",
+        "operation":"max.plan_group_sender_lookup","input":{"now":10.0,"senders":[
+            {"sender_id":"2","cached":false,"retry_at":10.0},
+            {"sender_id":"1","cached":true,"retry_at":0},
+            {"sender_id":"10","cached":false,"retry_at":1},
+            {"sender_id":"3","cached":false,"retry_at":11.0}
+        ]}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"batches":[["10","2"]]}));
+    request["input"]["senders"][0]["sender_id"]=json!("٢");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_input");
+    request["input"]["senders"][0]["sender_id"]=json!("2");
+    request["input"]["senders"][0]["cached"]=json!(0);
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_input");
+}

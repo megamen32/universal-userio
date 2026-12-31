@@ -55,6 +55,55 @@ pub(crate) fn evaluate(input: &Value) -> Result<Value, &'static str> {
     Ok(json!({"titles": titles}))
 }
 
+/// Plan only the existing bound MAX group's contact read batches. The
+/// provider client, account, original rows and monotonic clock remain with
+/// the caller. No body, cache contents, credentials or lookup are admitted.
+pub(crate) fn group_sender_lookup(input: &Value) -> Result<Value, &'static str> {
+    if !keys(input, &["now", "senders"]) {
+        return Err("invalid_input");
+    }
+    let now = input["now"]
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or("invalid_input")?;
+    let senders = input["senders"]
+        .as_array()
+        .filter(|rows| rows.len() <= 2048)
+        .ok_or("invalid_input")?;
+    let mut observed = BTreeMap::new();
+    for row in senders {
+        if !keys(row, &["sender_id", "cached", "retry_at"]) {
+            return Err("invalid_input");
+        }
+        let id = row["sender_id"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 20
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && id.parse::<u64>().is_ok()
+            })
+            .ok_or("invalid_input")?;
+        let cached = row["cached"].as_bool().ok_or("invalid_input")?;
+        let retry = row["retry_at"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .ok_or("invalid_input")?;
+        if let Some(previous) = observed.insert(id, (cached, retry)) {
+            if previous != (cached, retry) {
+                return Err("invalid_input");
+            }
+        }
+    }
+    // Preserve the legacy sorted string IDs (not numeric sorting), collapse
+    // duplicates and retain the fixed provider contact batch size of 100.
+    let ids: Vec<_> = observed
+        .into_iter()
+        .filter_map(|(id, (cached, retry))| (!cached && retry <= now).then_some(id))
+        .collect();
+    Ok(json!({"batches": ids.chunks(100).collect::<Vec<_>>()}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
