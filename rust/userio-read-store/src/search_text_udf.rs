@@ -57,3 +57,6 @@ pub(crate) fn register_search_text_udf(connection: &Connection) -> rusqlite::Res
 #[cfg(test)]
 #[path = "search_text_udf_tests.rs"]
 mod tests;
+
+#[path = "search_normalization_custody.rs"]
+pub(crate) mod search_normalization_custody;
