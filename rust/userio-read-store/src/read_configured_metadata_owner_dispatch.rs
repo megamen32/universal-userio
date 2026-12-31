@@ -207,6 +207,22 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(NativeReadReply { status: 200, body }.into());
         }
+        if selected_target == ConfiguredMetadataTarget::SourceCursor {
+            // The staged direct verifier already applied the actual legacy
+            // stored/web credential scope for this raw target. The configured
+            // service has its separate receipt path; source cursor metadata
+            // has no extra resource-read capability check.
+            use crate::cursor_reads::ConfiguredCursorReadError;
+            let response = match self.service.store().direct_source_cursor_metadata(owner, raw_target) {
+                Ok(body) => NativeReadReply { status: 200, body },
+                Err(ConfiguredCursorReadError::SourceRequired) => NativeReadReply {
+                    status: 400,
+                    body: json!({"error":"source is required"}),
+                },
+                Err(ConfiguredCursorReadError::Unavailable) => unavailable(),
+            };
+            return Ok(response.into());
+        }
         if selected_target == ConfiguredMetadataTarget::Inbox {
             if !capabilities.read {
                 return Ok(NativeReadReply {
