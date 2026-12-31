@@ -316,6 +316,15 @@ def check_activated_primary(binary: Path) -> None:
             preference_post(send,{"enabled":True},403,{"Authorization":"Bearer fictional-readonly"})
             assert preference_post(caps,{"capabilities":{"subscribe":True,"send":True}},200)=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
             preference_post(send,{"enabled":False},403,{"Cookie":value,"Origin":"https://fictional.invalid"})
+            reading="/v1/preferences/reading"
+            assert preference_post(reading,{"auto_read":False},200)=={"auto_read":False}
+            assert json.loads(web_lifecycle("GET",reading,{"Cookie":value})[3])=={"auto_read":False}
+            preference_post(reading,{"auto_read":"true"},400)
+            preference_post(reading,{"auto_read":True},403,{"Authorization":"Bearer fictional-readonly"})
+            assert preference_post(caps,{"capabilities":{"read":False}},200)["capabilities"]["read"] is False
+            assert preference_post(reading,{"auto_read":True},200)=={"auto_read":True}
+            assert preference_post(caps,{"capabilities":{"read":True}},200)["capabilities"]["read"] is True
+            assert json.loads(web_lifecycle("GET",reading,{"Cookie":value})[3])=={"auto_read":True}
             # Actual raw direct ordinary detail (separate from MCP envelope).
             status,loc,ck,body=web_lifecycle("GET","/v1/conversations/nonexistent",{"Cookie":value})
             assert (status,loc,ck,json.loads(body))==(404,None,None,{"error":"conversation not found"})
