@@ -3,6 +3,9 @@
 use super::{current_time, PrimaryPrincipalPair, PrimaryWriteOperation};
 use crate::{
     auth_startup_config::SelectedAuthStartup,
+    conversation_delete_local::{
+        apply_primary_configured_delete_local, apply_primary_stored_delete_local, DeleteLocalError,
+    },
     draft_prepare_store::{
         apply_primary_configured_prepare_request, apply_primary_stored_prepare_request,
         PrepareTextError,
@@ -49,6 +52,7 @@ use serde_json::Value;
 pub(super) enum WriteRefusal {
     Disabled,
     ReadDisabled,
+    DeliveryInProgress,
     Unavailable,
 }
 use WriteRefusal::*;
@@ -91,6 +95,13 @@ fn draft_error(error: PrepareTextError) -> WriteRefusal {
     }
 }
 
+fn delete_local_error(error: DeleteLocalError) -> WriteRefusal {
+    match error {
+        DeleteLocalError::Admission(PrimaryWriteError::ReadDisabled) => ReadDisabled,
+        DeleteLocalError::DeliveryInProgress => DeliveryInProgress,
+        _ => Unavailable,
+    }
+}
 fn mark_seen_error(error: PrimaryMarkSeenError) -> WriteRefusal {
     match error {
         PrimaryMarkSeenError::Admission(PrimaryWriteError::ReadDisabled) => ReadDisabled,
@@ -192,6 +203,11 @@ pub(super) fn execute(
             apply_primary_stored_draft_delete,
             apply_primary_configured_draft_delete,
             draft_mutation_error
+        ),
+        PrimaryWriteOperation::DeleteLocalConversation => invoke!(
+            apply_primary_stored_delete_local,
+            apply_primary_configured_delete_local,
+            delete_local_error
         ),
         PrimaryWriteOperation::MarkSeen => invoke!(
             apply_primary_stored_mark_seen,

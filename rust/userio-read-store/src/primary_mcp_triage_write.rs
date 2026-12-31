@@ -31,6 +31,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.draft.delete" => Some(PrimaryWriteOperation::DraftDelete),
         "userio.message.mark_seen" => Some(PrimaryWriteOperation::MarkSeen),
         "userio.workspace.claim" => Some(PrimaryWriteOperation::WorkspaceClaim),
+        "userio.conversation.delete_local" => Some(PrimaryWriteOperation::DeleteLocalConversation),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -207,6 +208,14 @@ pub(super) fn serve_write(
             crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
             (args.clone(), "draft_id")
         }
+        PrimaryWriteOperation::DeleteLocalConversation => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::conversation_delete_local::validate_delete_local(args)
+                .map_err(|_| invalid_frame())?;
+            (args.clone(), "conversation_id, confirm")
+        }
         PrimaryWriteOperation::MarkSeen => {
             let args = request
                 .pointer("/params/arguments")
@@ -303,6 +312,18 @@ pub(super) fn serve_write(
     // A positive read-side send observation is never writer authority.
     // The activated staged caller supplies the real same-store retained
     // connection; the ordinary configured runtime passes None.
+    if operation == PrimaryWriteOperation::DeleteLocalConversation
+        && normalized_patch.get("confirm").and_then(Value::as_bool) != Some(true)
+    {
+        return tool_response(
+            request,
+            operation.tool(),
+            searched_fields,
+            json!({"ok":false,"error":"exact_confirmation_required"}),
+            &[],
+            compact,
+        );
+    }
     let Some(writer) = writer else {
         return Ok(NativeReadReply {
             status: 503,
@@ -324,6 +345,9 @@ pub(super) fn serve_write(
         }
         Err(activated_effect::WriteRefusal::ReadDisabled) => {
             json!({"ok":false,"error":"read_capability_disabled"})
+        }
+        Err(activated_effect::WriteRefusal::DeliveryInProgress) => {
+            json!({"ok":false,"error":"conversation has a delivery in progress","next_step":"Fix the reported argument and call the same tool again.","retry_allowed":true})
         }
         Err(activated_effect::WriteRefusal::Unavailable) => return Err(unavailable()),
     };

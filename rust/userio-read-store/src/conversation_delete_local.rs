@@ -3,17 +3,24 @@
 //! already-admitted principal and selected writable store. The read-only
 //! runtime cannot call it. The confirmation is not authentication.
 use crate::AdmittedOwner;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
 #[derive(Debug)]
 pub(crate) enum DeleteLocalError {
     ConversationRequired,
+    Admission(crate::primary_write_transaction::PrimaryWriteError),
+    InvalidRequest,
     DeliveryInProgress,
     UnexpectedReadback,
     Storage(rusqlite::Error),
 }
 
+impl From<crate::primary_write_transaction::PrimaryWriteError> for DeleteLocalError {
+    fn from(error: crate::primary_write_transaction::PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
+}
 impl From<rusqlite::Error> for DeleteLocalError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
@@ -34,6 +41,19 @@ pub(crate) fn delete_local(
     owner: &AdmittedOwner<'_>,
     arguments: &Value,
 ) -> Result<Value, DeleteLocalError> {
+    if arguments.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return Ok(json!({"ok":false,"error":"exact_confirmation_required"}));
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = delete_local_in_transaction(&tx, owner, arguments)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn delete_local_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    arguments: &Value,
+) -> Result<Value, DeleteLocalError> {
     use DeleteLocalError::*;
     if arguments.get("confirm").and_then(Value::as_bool) != Some(true) {
         return Ok(json!({"ok":false,"error":"exact_confirmation_required"}));
@@ -47,7 +67,6 @@ pub(crate) fn delete_local(
         .filter(|s| !s.is_empty())
         .ok_or(ConversationRequired)?;
     let owner = owner.user_id();
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let alias = {
         let mut stmt = tx.prepare(include_str!("conversation_delete_local_alias.sql"))?;
         let mut rows = stmt.query(params![owner, raw])?;
@@ -79,7 +98,6 @@ pub(crate) fn delete_local(
         exists
     };
     if !exists {
-        tx.commit()?;
         return Ok(result(false));
     }
     let events: Vec<i64> = {
@@ -141,8 +159,73 @@ pub(crate) fn delete_local(
     {
         return Err(UnexpectedReadback);
     }
-    tx.commit()?;
     Ok(result(true))
+}
+
+pub(crate) fn validate_delete_local(args: &Value) -> Result<(), DeleteLocalError> {
+    let fields = args.as_object().ok_or(DeleteLocalError::InvalidRequest)?;
+    if fields.len() != 2
+        || !fields.contains_key("confirm")
+        || !fields.contains_key("conversation_id")
+    {
+        return Err(DeleteLocalError::InvalidRequest);
+    }
+    if fields.get("confirm").and_then(Value::as_bool) == Some(true)
+        && !fields
+            .get("conversation_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                !s.trim_matches(|c: char| {
+                    c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+                })
+                .is_empty()
+            })
+    {
+        return Err(DeleteLocalError::ConversationRequired);
+    }
+    Ok(())
+}
+pub(crate) fn apply_primary_stored_delete_local(
+    connection: &mut Connection,
+    bearer: &str,
+    outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, DeleteLocalError> {
+    validate_delete_local(args)?;
+    crate::primary_write_transaction::execute_stored_write(
+        connection,
+        bearer,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::DeleteLocalConversation,
+        clock,
+        |tx, owner, _| delete_local_in_transaction(tx, owner, args),
+    )
+}
+pub(crate) fn apply_primary_configured_delete_local(
+    connection: &mut Connection,
+    policy: &crate::auth_startup_config::SelectedAuthStartup,
+    authorization: &str,
+    store: &crate::ReadStore,
+    outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, DeleteLocalError> {
+    validate_delete_local(args)?;
+    crate::primary_write_transaction::execute_configured_write(
+        connection,
+        policy,
+        authorization,
+        store,
+        outer,
+        inner,
+        crate::primary_write_transaction::PrimaryWriteOperation::DeleteLocalConversation,
+        clock,
+        |tx, owner, _| delete_local_in_transaction(tx, owner, args),
+    )
 }
 
 #[cfg(test)]
