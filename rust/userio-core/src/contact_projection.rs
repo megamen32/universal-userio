@@ -76,6 +76,74 @@ pub fn project<'a>(
     }))
 }
 
+/// Existing literal contact branches do not perform provider lookup or send.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiteralContactError {
+    PhoneRequired,
+    MatrixRoomRequired,
+    UnsupportedProvider,
+}
+
+fn python_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+}
+
+/// Project the already selected enabled owner account's literal address only.
+pub fn project_literal_contact(
+    provider: &str,
+    account_ref: &str,
+    identifier: &str,
+) -> Result<Value, LiteralContactError> {
+    use LiteralContactError::*;
+    let identifier = identifier.trim_matches(python_space);
+    let provider = provider.trim_matches(python_space).to_ascii_lowercase();
+    let (source, peer, route, kind) = match provider.as_str() {
+        "sms" | "whatsapp" => {
+            use unicode_general_category::{get_general_category, GeneralCategory};
+            // Python r"[^\d]" keeps Unicode decimal digits; its following
+            // ASCII phone regex rejects non-ASCII and out-of-range lengths.
+            let digits: String = identifier
+                .chars()
+                .filter(|c| get_general_category(*c) == GeneralCategory::DecimalNumber)
+                .collect();
+            if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(PhoneRequired);
+            }
+            if provider == "sms" {
+                let address = crate::sms_native_history::sms_address(&format!("+{digits}"))
+                    .map_err(|_| PhoneRequired)?;
+                ("sms", address, "sms", "direct")
+            } else {
+                ("whatsapp", digits, "whatsapp-reply", "direct")
+            }
+        }
+        "matrix" => {
+            let Some((local, host)) = identifier.strip_prefix('!').and_then(|v| v.split_once(':'))
+            else {
+                return Err(MatrixRoomRequired);
+            };
+            if local.is_empty()
+                || host.is_empty()
+                || local.chars().any(python_space)
+                || host.chars().any(|c| python_space(c) || c == '/')
+            {
+                return Err(MatrixRoomRequired);
+            }
+            (
+                account_ref,
+                identifier.to_owned(),
+                "matrix-read-only",
+                "group",
+            )
+        }
+        _ => return Err(UnsupportedProvider),
+    };
+    Ok(
+        json!({"provider":provider,"account_ref":account_ref,"channel":source,
+        "peer_id":peer,"display_name":peer,"route_id":route,"peer_kind":kind,"identifier":identifier}),
+    )
+}
+
 pub(crate) fn evaluate(input: &Value) -> Result<Value, &'static str> {
     if !crate::command::keys(input, &["account_ref", "requested_username", "result"]) {
         return Err("invalid_request");

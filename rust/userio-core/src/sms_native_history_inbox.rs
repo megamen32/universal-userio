@@ -35,7 +35,7 @@ impl CapturedSmsInbox {
 /// Legacy sms_address normalizes ordinary Russian ASCII formatting and
 /// preserves sender names/short codes. Unproved non-ASCII numeric-only
 /// forms refuse rather than guess Python str.isdigit normalization.
-fn sms_address(value: &str) -> Result<String, HistoryError> {
+pub(crate) fn sms_address(value: &str) -> Result<String, HistoryError> {
     let value = python_trim(value);
     if value.is_empty() {
         return Err(HistoryError::InvalidPage);

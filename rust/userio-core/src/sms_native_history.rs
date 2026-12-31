@@ -5,6 +5,7 @@ use serde_json::Value;
 
 #[path = "sms_native_history_inbox.rs"]
 mod captured_inbox;
+pub(crate) use captured_inbox::sms_address;
 
 const LIMIT: usize = 100;
 const PATH: &str = "/v1/history";
