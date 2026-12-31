@@ -288,13 +288,30 @@ fn snapshot_shape(db: &Connection, max_bytes: u64) -> Result<(u64, u64), Snapsho
     Ok((pages, page_size))
 }
 
-fn copy_bounded_snapshot(source: &Connection, max_bytes: u64) -> Result<Connection, SnapshotError> {
-    let shape = snapshot_shape(source, max_bytes.min(MAX_SNAPSHOT_BYTES))?;
-    let mut copy = Connection::open_in_memory().map_err(|_| SnapshotError::Storage)?;
+fn copy_snapshot_into(
+    source: &Connection,
+    copy: &mut Connection,
+    max_bytes: u64,
+) -> Result<(u64, u64), SnapshotError> {
+    let shape = snapshot_shape(source, max_bytes)?;
+    if !copy.is_autocommit()
+        || copy
+            .is_readonly("main")
+            .map_err(|_| SnapshotError::Storage)?
+        || copy
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| SnapshotError::Storage)?
+    {
+        return Err(SnapshotError::InvalidSnapshot);
+    }
     copy.pragma_update(None, "page_size", shape.1 as i64)
         .map_err(|_| SnapshotError::Storage)?;
     {
-        let backup = Backup::new(source, &mut copy).map_err(|_| SnapshotError::Storage)?;
+        let backup = Backup::new(source, copy).map_err(|_| SnapshotError::Storage)?;
         let mut completed = false;
         // Bounded number of steps. A restart, BUSY or LOCKED is refused,
         // rather than waiting on or repeatedly copying a changing source.
@@ -321,12 +338,17 @@ fn copy_bounded_snapshot(source: &Connection, max_bytes: u64) -> Result<Connecti
             return Err(SnapshotError::ChangedSource);
         }
     }
-    if snapshot_shape(source, max_bytes.min(MAX_SNAPSHOT_BYTES))? != shape {
+    if snapshot_shape(source, max_bytes)? != shape {
         return Err(SnapshotError::ChangedSource);
     }
-    if snapshot_shape(&copy, max_bytes.min(MAX_SNAPSHOT_BYTES))? != shape {
+    if snapshot_shape(copy, max_bytes)? != shape {
         return Err(SnapshotError::InvalidSnapshot);
     }
+    check_snapshot_integrity(copy)?;
+    Ok(shape)
+}
+
+fn check_snapshot_integrity(copy: &Connection) -> Result<(), SnapshotError> {
     {
         let mut statement = copy
             .prepare("PRAGMA quick_check")
@@ -345,6 +367,12 @@ fn copy_bounded_snapshot(source: &Connection, max_bytes: u64) -> Result<Connecti
             return Err(SnapshotError::InvalidSnapshot);
         }
     }
+    Ok(())
+}
+
+fn copy_bounded_snapshot(source: &Connection, max_bytes: u64) -> Result<Connection, SnapshotError> {
+    let mut copy = Connection::open_in_memory().map_err(|_| SnapshotError::Storage)?;
+    copy_snapshot_into(source, &mut copy, max_bytes.min(MAX_SNAPSHOT_BYTES))?;
     copy.pragma_update(None, "query_only", true)
         .map_err(|_| SnapshotError::Storage)?;
     if !copy
@@ -387,6 +415,9 @@ impl<'a, 'plan, 'scope> PendingBackupRecovery<'a, 'plan, 'scope> {
 #[cfg(test)]
 #[path = "private_path_writer_wal_backup_tests.rs"]
 mod tests;
+
+#[path = "private_path_writer_wal_backup_destination.rs"]
+mod destination;
 
 #[cfg(test)]
 #[path = "private_path_writer_wal_backup_destination_tests.rs"]
