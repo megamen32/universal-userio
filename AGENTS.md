@@ -48,6 +48,11 @@ Do not restart/remove a working voice runtime to simplify a diagram or migrate
 an adapter without checking active calls, authorization, verified replacement
 and rollback. Never expose credentials, phone numbers or private transcripts.
 
+Guard only effects UserIO owns. Let harmless replays through or consult the
+component that owns the state. Keep and log fences for harmful repeats under
+an exact event identity, not a chat, person or payload. Preserve sign-in,
+permissions, and owner limits.
+
 Discover exact installed API/MCP schemas and capabilities before use. Accepted,
 queued, ringing, answered and explicitly confirmed decisions are different.
 Actively verify an unknown delivery against the original request identity,
