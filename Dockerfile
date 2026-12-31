@@ -111,9 +111,12 @@ COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --from=himalaya-build /out/bin/himalaya /opt/userio-migration-deps/himalaya
 COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
-# Site add-ons: a public clone has only the README of this directory and no
-# release.json. scripts/container_release.py puts them into its release context.
+# Optional installation add-ons stay outside the public source package.
 COPY --chmod=u=rwX,go=rX deploy/containers/external/ /opt/userio-migration-deps/
+# Keep the deployed standalone entry and its sibling modules together, including
+# direct public-clone image builds that do not use the release context helper.
+COPY --chmod=0755 scripts/userio_hermes_dispatcher.py /opt/userio-migration-deps/userio_hermes_dispatcher.py
+COPY --chmod=u=rwX,go=rX scripts/userio_hermes_dispatcher_lib/ /opt/userio-migration-deps/userio_hermes_dispatcher_lib/
 COPY --chmod=0644 deploy/containers/release.jso[n] /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \

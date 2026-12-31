@@ -1,7 +1,11 @@
 """Account-bound passive ingress using a separately configured local secret."""
+import base64
+from collections import deque
 import hmac
 import json
 import re
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -75,14 +79,213 @@ def _superseded_native_delivery(prior, message, original_at):
     return edit > max(original_at, message.edited_at or 0)
 
 
-def ingest(service, entry, payload, now):
-    # Serialize the replay-version check and passive receipt with live-history
-    # ingestion; otherwise a refresh may edit the row between check and receive.
-    with service._store._lock:
-        if isinstance(payload, dict) and set(payload) == {'route_id', 'account_id', 'event'}:
-            return _event(service, entry, payload, now)
-        return _ingest_locked(service, entry, payload, now)
+class VoiceRetryQueue:
+    """Durable, deduplicated retries with background execution and bounded backoff."""
 
+    def __init__(self, store=None, work_factory=None, *, retry_delay=5.0,
+                 max_attempts=5, start_worker=False):
+        self._store = store
+        self._work_factory = work_factory
+        self._retry_delay = retry_delay
+        self._max_attempts = max_attempts
+        self._items = {}
+        self._lock = threading.Condition()
+        self._stop = threading.Event()
+        self._worker = None
+        if store is not None:
+            with store._lock:
+                with store._connection:
+                    store._connection.execute("""CREATE TABLE IF NOT EXISTS voice_transcription_retries(
+                        retry_key TEXT PRIMARY KEY, entry_json TEXT NOT NULL,
+                        payload_json TEXT NOT NULL, next_attempt REAL NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0)""")
+                    columns = {row[1] for row in store._connection.execute(
+                        "PRAGMA table_info(voice_transcription_retries)")}
+                    if "attempts" not in columns:
+                        store._connection.execute(
+                            "ALTER TABLE voice_transcription_retries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        if start_worker:
+            self.start_background()
+
+    def start_background(self):
+        if self._worker is None or not self._worker.is_alive():
+            self._stop.clear()
+            self._worker = threading.Thread(
+                target=self._run, name="userio-voice-retry", daemon=True)
+            self._worker.start()
+        return self
+
+    def close(self):
+        self._stop.set()
+        if self._worker is not None:
+            self._worker.join(timeout=2)
+
+    @property
+    def pending(self):
+        if self._store is not None:
+            with self._store._lock:
+                return self._store._connection.execute(
+                    "SELECT COUNT(*) FROM voice_transcription_retries").fetchone()[0]
+        with self._lock:
+            return len(self._items)
+
+    def add(self, key, work, record=None):
+        if self._store is not None:
+            if record is None:
+                raise ValueError("durable voice retry requires a record")
+            with self._store._lock:
+                with self._store._connection:
+                    inserted = self._store._connection.execute(
+                        """INSERT OR IGNORE INTO voice_transcription_retries
+                           VALUES(?,?,?,?,?)""",
+                        (key, json.dumps(record["entry"]), json.dumps(record["payload"]),
+                         time.time(), 0)).rowcount
+            return bool(inserted)
+        with self._lock:
+            if key in self._items:
+                return False
+            self._items[key] = {"work": work, "attempts": 0, "next_at": 0.0}
+            self._lock.notify_all()
+            return True
+
+    def retry_once(self):
+        if self._store is None:
+            with self._lock:
+                due = [item for item in self._items.items() if item[1]["next_at"] <= time.monotonic()]
+                if not due:
+                    return False
+                key, item = due[0]
+            try:
+                succeeded = bool(item["work"]())
+            except Exception:
+                succeeded = False
+            with self._lock:
+                if succeeded or item["attempts"] + 1 >= self._max_attempts:
+                    self._items.pop(key, None)
+                else:
+                    item["attempts"] += 1
+                    item["next_at"] = time.monotonic() + self._retry_delay * (2 ** (item["attempts"] - 1))
+            return succeeded
+
+        with self._store._lock:
+            row = self._store._connection.execute(
+                """SELECT retry_key,entry_json,payload_json,attempts
+                   FROM voice_transcription_retries
+                   WHERE next_attempt <= ? ORDER BY next_attempt LIMIT 1""",
+                (time.time(),)).fetchone()
+        if row is None:
+            return False
+        key, entry_json, payload_json, attempts = row
+        record = {"entry": json.loads(entry_json), "payload": json.loads(payload_json)}
+        try:
+            succeeded = bool(self._work_factory(record))
+        except Exception:
+            succeeded = False
+        with self._store._lock:
+            with self._store._connection:
+                if succeeded or attempts + 1 >= self._max_attempts:
+                    self._store._connection.execute(
+                        "DELETE FROM voice_transcription_retries WHERE retry_key=?", (key,))
+                else:
+                    self._store._connection.execute(
+                        """UPDATE voice_transcription_retries
+                           SET next_attempt=?, attempts=? WHERE retry_key=?""",
+                        (time.time() + self._retry_delay * (2 ** attempts), attempts + 1, key))
+        return succeeded
+
+    def _run(self):
+        while not self._stop.is_set():
+            if not self.retry_once():
+                self._stop.wait(0.25)
+
+
+
+def _retry_voice_record(service, record):
+    entry, original = record["entry"], record["payload"]
+    refreshed, failed = _prepare_voice_event(service, entry, original)
+    if failed is not None:
+        return False
+    with service._store._lock:
+        _event(service, entry, refreshed, time.time())
+    return True
+
+
+def _voice_retry_queue(service):
+    queue = getattr(service, 'voice_retry_queue', None)
+    if queue is None:
+        # Seven retries at an exponential 30-second delay span more than an hour.
+        queue = VoiceRetryQueue(
+            service._store, lambda record: _retry_voice_record(service, record),
+            retry_delay=30.0, max_attempts=8)
+        service.voice_retry_queue = queue
+    return queue
+
+
+def _prepare_voice_event(service, entry, payload):
+    if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'event'}:
+        return payload, None
+    event = payload.get('event')
+    message = event.get('message') if isinstance(event, dict) else None
+    media = message.get('media') if isinstance(message, dict) else None
+    if (not isinstance(message, dict) or message.get('outgoing')
+            or not isinstance(media, dict) or media.get('kind') != 'voice'):
+        return payload, None
+    registry = getattr(service, 'connector_registry', None)
+    connector = None
+    if registry is not None:
+        try:
+            connector = registry.select(entry['user_id'], entry['account_ref'], 'download')
+        except Exception:
+            connector = None
+
+    def download(handle):
+        if registry is None or connector is None:
+            raise RuntimeError('voice download connector unavailable')
+        response = registry.execute(entry['user_id'], entry['account_ref'], 'download',
+                                    {'media_handle': handle}, connector=connector)
+        return response.get('content', response)
+
+    from .messenger_max_media import transcribe
+    enriched = enrich_voice_message(message, download=download, transcribe=transcribe)
+    prepared = dict(payload, event=dict(event, message=enriched))
+    return prepared, message if enriched.get('body') == '[Voice message]' else None
+
+
+
+def _voice_placeholder_event(payload):
+    event = payload["event"]
+    message = event["message"]
+    media = message["media"]
+    placeholder = dict(message, body="[Voice message]", attachments=[{
+        "kind": "voice",
+        "content_type": str(media.get("mime_type") or media.get("content_type") or "audio/ogg"),
+        "provider_ref": media["media_handle"],
+        "transcription_status": "retryable",
+    }])
+    return dict(payload, event=dict(event, message=placeholder))
+
+def ingest(service, entry, payload, now):
+    # Admit voice immediately. Download and Whisper run only in the retry worker.
+    is_voice = (isinstance(payload, dict) and set(payload) == {"route_id", "account_id", "event"}
+                and isinstance(payload.get("event"), dict)
+                and isinstance(payload["event"].get("message"), dict)
+                and isinstance(payload["event"]["message"].get("media"), dict)
+                and payload["event"]["message"]["media"].get("kind") == "voice"
+                and isinstance(payload["event"]["message"]["media"].get("media_handle"), str)
+                and bool(payload["event"]["message"]["media"]["media_handle"])
+                and not payload["event"]["message"].get("outgoing"))
+    prepared = _voice_placeholder_event(payload) if is_voice else payload
+    with service._store._lock:
+        if isinstance(prepared, dict) and set(prepared) == {"route_id", "account_id", "event"}:
+            result = _event(service, entry, prepared, now)
+        else:
+            result = _ingest_locked(service, entry, prepared, now)
+    if is_voice:
+        msg = payload["event"]["message"]
+        key = f"{entry['user_id']}|{entry['account_ref']}|{msg.get('peer_id')}:{msg.get('id')}"
+        _voice_retry_queue(service).add(
+            key, lambda: False, record={"entry": entry, "payload": payload})
+    return result
 
 def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
     if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'message'}:
@@ -119,6 +322,9 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
             raise PermissionError('inbound_scope_denied')
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
+        if (message.body == '[Voice message]' and prior['body'] != '[Voice message]'):
+            return {'conversation_id': cid, 'accepted': False, 'draft': None,
+                    'account_id': account, 'message_id': prior['message_id']}
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
             # A newer version of this exact owned message is durable.
             # Acknowledge the queued older delivery without rewriting the edit,
@@ -137,6 +343,52 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
     return {'conversation_id': conversation_id, 'accepted': accepted, 'draft': None,
             'account_id': account, 'message_id': message.message_id}
 
+
+
+def enrich_voice_message(message, *, download, transcribe):
+    """Enrich a session-host voice message without changing its identity.
+
+    Download/transcription failures are deliberately represented on the same
+    attachment.  The caller can safely retry the event; no second message is
+    produced and the original voice remains visible meanwhile.
+    """
+    if not isinstance(message, dict):
+        return message
+    media = message.get("media")
+    if not isinstance(media, dict) or media.get("kind") != "voice":
+        return message
+    handle = media.get("media_handle")
+    if not isinstance(handle, str) or not handle:
+        raise ValueError("voice media handle is missing")
+    mime = str(media.get("mime_type") or media.get("content_type") or "audio/ogg")
+    attachment = {
+        "kind": "voice", "content_type": mime,
+        "provider_ref": handle, "transcription_status": "retryable",
+    }
+    try:
+        file = download(handle)
+        if not isinstance(file, dict):
+            raise ValueError("voice download returned no file")
+        encoded = file.get("dataBase64") or file.get("data_base64")
+        if not isinstance(encoded, str):
+            raise ValueError("voice download returned no bytes")
+        data = base64.b64decode(encoded, validate=True)
+        mime = str(file.get("mimeType") or file.get("mime_type") or mime)
+        attachment["content_type"] = mime
+        if file.get("filename"):
+            attachment["filename"] = str(file["filename"])
+        result = transcribe(data, mime)
+        transcript = str(result.get("transcript") or "").strip() if isinstance(result, dict) else str(result or "").strip()
+        if not transcript:
+            raise ValueError("voice transcription returned no text")
+        attachment.update(transcript=transcript[:32000], transcription_status="completed")
+        body = "[Voice message]\n" + transcript
+    except Exception:
+        body = "[Voice message]"
+    result = dict(message)
+    result["body"] = body
+    result["attachments"] = [attachment]
+    return result
 
 def _event(service, entry, payload, now):
     from datetime import datetime
@@ -165,11 +417,26 @@ def _event(service, entry, payload, now):
         direction = 'outgoing' if msg['outgoing'] else 'incoming'
         sender = peer if msg['outgoing'] else str(msg.get('sender_id') or peer)
         envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=sender, peer_id=peer,
-                        message_id=f"{account}|{peer}:{msg['id']}", body=msg['message'], direction=direction,
+                        message_id=f"{account}|{peer}:{msg['id']}", body=msg.get('body', msg['message']), direction=direction,
                         received_at=datetime.fromisoformat(msg['date']).timestamp(),
-                        provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'])
-        result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
-                                     message=envelope), now, direction=direction))
+                        provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'],
+                        attachments=msg.get('attachments', []))
+        if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
+            existing = store.message(envelope['message_id'], source='telegram', user_id=user)
+            if existing is not None and msg.get('body') != '[Voice message]':
+                with db:
+                    db.execute('UPDATE messages SET body=? WHERE user_id=? AND source=? AND message_id=?',
+                               (msg['body'], user, 'telegram', envelope['message_id']))
+                    db.execute('UPDATE message_attachments SET transcript=?, transcription_status=? '
+                               'WHERE user_id=? AND source=? AND message_id=? AND idx=0',
+                               (msg['attachments'][0].get('transcript'), 'completed', user, 'telegram', envelope['message_id']))
+                result.update(message_id=envelope['message_id'], conversation_id=existing['conversation_id'], accepted=False)
+            else:
+                result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
+                                             message=envelope), now, direction=direction))
+        else:
+            result.update(_ingest_locked(service, entry, dict(route_id='telegram', account_id=account,
+                                         message=envelope), now, direction=direction))
         if not msg['outgoing']:
             return result
         origin = event['origin']
