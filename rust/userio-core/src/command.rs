@@ -38,7 +38,7 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
-        Some("matrix.accept_gap_page") => match crate::matrix_adapter_core::evaluate_gap_page(input) {
+        Some("matrix.accept_gap_page") => match crate::matrix_yandex_adapter_commands::evaluate_gap_page(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
