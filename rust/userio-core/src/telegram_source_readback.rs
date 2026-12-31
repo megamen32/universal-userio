@@ -137,6 +137,9 @@ pub(crate) fn observe<'a>(
 #[path = "telegram_source_request_bound.rs"]
 pub(crate) mod request_bound;
 
+#[path = "telegram_history_registry_selection.rs"]
+pub(crate) mod registry_selection;
+
 #[cfg(test)]
 #[path = "telegram_source_readback_tests.rs"]
 mod tests;
