@@ -320,6 +320,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/phone_alias_base_schema_tests.rs',
     'rust/userio-read-store/src/search_backfill_private_plan.rs',
     'rust/userio-read-store/src/search_backfill_private_plan_tests.rs',
+    'rust/userio-read-store/src/writer_connection_policy.rs',
+    'rust/userio-read-store/src/writer_connection_policy_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
     'rust/userio-read-store/src/search_routing.rs',
     'rust/userio-read-store/src/secretary_store_get.sql',
