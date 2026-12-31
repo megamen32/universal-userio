@@ -24,6 +24,9 @@ mod workspace_policy_negative_migration;
 // Unactivated exact initial Telegram peer recovery proposal.
 #[allow(dead_code)]
 mod legacy_telegram_peer_recovery;
+// Unactivated exact legacy conversation metadata classification proposal.
+#[allow(dead_code)]
+mod legacy_conversation_kind_proposal;
 mod accounts;
 mod conversation_identity;
 mod conversations;
