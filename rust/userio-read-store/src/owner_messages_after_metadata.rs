@@ -11,6 +11,7 @@ const ALIAS_SQL: &str =
 const ANCHOR_ROWID_SQL: &str =
     "SELECT rowid FROM main.messages WHERE user_id=?1 AND conversation_id=?2 AND rowid=?3 LIMIT 2";
 const ANCHOR_KEY_SQL:&str="SELECT rowid FROM main.messages WHERE user_id=?1 AND conversation_id=?2 AND message_id=?3 LIMIT 2";
+const ANCHOR_SOURCE_KEY_SQL:&str="SELECT rowid FROM main.messages WHERE user_id=?1 AND conversation_id=?2 AND message_id=?3 AND source=?4 LIMIT 2";
 const OUTGOING_SQL:&str="SELECT message_id,received_at,direction FROM main.messages
     WHERE user_id=?1 AND conversation_id=?2 AND direction='outgoing' AND deleted_at IS NULL
     AND (received_at,rowid)>(SELECT received_at,rowid FROM main.messages WHERE user_id=?1 AND rowid=?3)
@@ -33,41 +34,79 @@ impl From<rusqlite::Error> for OwnerMessagesAfterError {
     }
 }
 
-fn read_snapshot(
+/// Shared exact one-hop legacy alias lookup inside a retained snapshot.
+pub(crate) fn resolve_owner_alias_snapshot(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     conversation_id: &str,
-    message_id: &str,
-) -> Result<Vec<OwnerOutgoingMetadata>, OwnerMessagesAfterError> {
-    // Exact one-hop alias; do not require canonical conversation row
-    // existence or resolve an alias chain differently than the legacy method.
-    let conversation = db
+) -> Result<String, OwnerMessagesAfterError> {
+    Ok(db
         .query_row(
             ALIAS_SQL,
             params![owner.user_id(), conversation_id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
-        .unwrap_or_else(|| conversation_id.to_owned());
-    let anchors: Vec<i64> = if let Some(raw) = message_id.strip_prefix("rowid:") {
+        .unwrap_or_else(|| conversation_id.to_owned()))
+}
+
+/// Shared exact bounded legacy _message_anchor query. Explicit rowid wins;
+/// source is applied only to message-id selection. Deleted anchors qualify.
+pub(crate) fn resolve_store_anchor_snapshot(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    conversation: &str,
+    message_id: &str,
+    source: &str,
+    explicit_rowid: Option<i64>,
+) -> Result<Option<i64>, OwnerMessagesAfterError> {
+    let selected_rowid = if let Some(rowid) = explicit_rowid {
+        Some(rowid)
+    } else if let Some(raw) = message_id.strip_prefix("rowid:") {
         let Some(rowid) = parse_rowid(raw).map_err(OwnerMessagesAfterError::Anchor)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
+        Some(rowid)
+    } else {
+        None
+    };
+    let anchors: Vec<i64> = if let Some(rowid) = selected_rowid {
         let mut statement = db.prepare(ANCHOR_ROWID_SQL)?;
         let rows = statement.query_map(params![owner.user_id(), conversation, rowid], |row| {
             row.get(0)
         })?;
         rows.collect::<rusqlite::Result<_>>()?
-    } else {
+    } else if source.is_empty() {
         let mut statement = db.prepare(ANCHOR_KEY_SQL)?;
         let rows = statement
             .query_map(params![owner.user_id(), conversation, message_id], |row| {
                 row.get(0)
             })?;
         rows.collect::<rusqlite::Result<_>>()?
+    } else {
+        let mut statement = db.prepare(ANCHOR_SOURCE_KEY_SQL)?;
+        let rows = statement.query_map(
+            params![owner.user_id(), conversation, message_id, source],
+            |row| row.get(0),
+        )?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
-    // Legacy anchor is unique across sources and permits a deleted anchor.
-    let [anchor] = anchors.as_slice() else {
+    Ok(match anchors.as_slice() {
+        [anchor] => Some(*anchor),
+        _ => None,
+    })
+}
+
+fn read_snapshot(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    conversation_id: &str,
+    message_id: &str,
+) -> Result<Vec<OwnerOutgoingMetadata>, OwnerMessagesAfterError> {
+    let conversation = resolve_owner_alias_snapshot(db, owner, conversation_id)?;
+    let Some(anchor) =
+        resolve_store_anchor_snapshot(db, owner, &conversation, message_id, "", None)?
+    else {
         return Ok(Vec::new());
     };
     let mut statement = db.prepare(OUTGOING_SQL)?;

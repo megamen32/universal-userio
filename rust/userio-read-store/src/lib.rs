@@ -577,3 +577,7 @@ mod message_metadata_ambiguity_read;
 // Private owner outgoing metadata after anchor; no body/reply authority.
 #[allow(dead_code)]
 mod owner_messages_after_metadata;
+
+// Private pre-token bounded context metadata window, no body or model.
+#[allow(dead_code)]
+mod bounded_context_metadata_window;
