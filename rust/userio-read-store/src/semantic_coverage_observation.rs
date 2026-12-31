@@ -270,6 +270,9 @@ impl BoundQdrantQueryMetadata<'_, '_, '_> {
     }
 }
 
+#[path = "semantic_response_coverage_cache.rs"]
+mod semantic_response_coverage_cache;
+
 #[cfg(test)]
 #[path = "semantic_coverage_observation_tests.rs"]
 mod tests;
