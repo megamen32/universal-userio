@@ -328,6 +328,9 @@ mod semantic_trigger_stage;
 #[allow(dead_code)]
 mod semantic_queue_reconcile_plan;
 mod search_backfill_private_plan;
+// Private pure semantic priority/tail batch plan, no indexing effects.
+#[allow(dead_code)]
+mod semantic_backfill_batch_plan;
 #[cfg(test)]
 mod search_exact_bench;
 // Private already-admitted owner list read effects.
