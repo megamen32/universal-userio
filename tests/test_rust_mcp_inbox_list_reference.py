@@ -253,3 +253,33 @@ def test_native_primary_transport_dispatches_exact_bounded_no_reply_inbox():
     body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
     assert "PrivateInboxPage::PendingAssociation" in body
     assert "inspect_core_read_schema()" in body
+
+def test_primary_nonmax_reply_validates_same_snapshot_scope_schema():
+    source=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    assert "resolve_verified_nonmax" in source
+    assert "validate_task_reply_scope_read_snapshot" in source
+    assert "validate_draft_read_snapshot" in source
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "nonmax_association::resolve_verified_nonmax" in body
+
+def test_verified_nonmax_fixture_uses_exact_legacy_schema_and_owner_scope_sql():
+    import re
+    import sqlite3
+    base=(SOURCE.parent.parent/"tests/fixtures")
+    ddl=(base/"mcp_inbox_verified_reply_schema.sql").read_text()
+    legacy=(ROOT/"src/universal_userio/store.py").read_text()
+    for statement in re.findall(r"CREATE (?:TABLE|INDEX) IF NOT EXISTS .*?;",ddl,re.S):
+        assert statement in legacy
+    db=sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys=ON")
+    for table in json.loads((base/"core_read_schema.json").read_text()):
+        db.execute(table["ddl"])
+    db.executescript(ddl)
+    raw=(SOURCE.parent/"native_raw_configured_transport_tests.rs").read_text().split("fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema",1)[1]
+    sql=re.search(r'db\.execute_batch\("(INSERT INTO conversations.*?)"\)',raw,re.S).group(1)
+    db.executescript(sql)
+    resolver=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    scoped=re.search(r'const TASK_SCOPES_SQL: &str =\s*"(.*?)";',resolver,re.S).group(1)
+    assert len(db.execute(scoped,("fictional-other-owner","scoped","telegram:10","telegram")).fetchall())==1
+    assert not db.execute(scoped,("fictional-other-owner","orphan","telegram:10","telegram")).fetchall()
+    assert len(db.execute(scoped,("fictional-configured-owner","orphan","telegram:10","telegram")).fetchall())==1

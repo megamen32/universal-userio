@@ -198,6 +198,34 @@ fn existing_checked(
     Ok(present)
 }
 
+/// The existing exact legacy mandate and qualification shapes, observed on
+/// the caller's retained read-only snapshot. No CREATE or read of task rows.
+pub(crate) fn validate_task_reply_scope_read_snapshot(
+    db: &Connection,
+) -> Result<(), TaskMandateOperationsBaseError> {
+    require_prior(db)?;
+    for object in PRIOR_OBJECTS.iter().chain(OBJECTS) {
+        let shadow: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=?1 COLLATE NOCASE)",
+            [object.name],
+            |r| r.get(0),
+        )?;
+        if shadow {
+            return Err(TaskMandateOperationsBaseError::IncompatibleObject(
+                object.name,
+            ));
+        }
+    }
+    for object in OBJECTS {
+        if !existing_checked(db, object)? {
+            return Err(TaskMandateOperationsBaseError::IncompatibleObject(
+                object.name,
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Six adjacent exact legacy CREATE statements after the preceding mandate
 /// and operation structures. All existing metadata preflighted; one nested
 /// savepoint, never commits the caller transaction.

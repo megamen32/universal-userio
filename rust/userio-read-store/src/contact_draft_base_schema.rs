@@ -159,6 +159,20 @@ fn validate_drafts(db: &Connection) -> Result<(), ContactDraftBaseError> {
     Ok(())
 }
 
+/// Existing draft base shape only, with no temp shadow. The read caller
+/// retains the same immutable owner snapshot; no draft content is selected.
+pub(crate) fn validate_draft_read_snapshot(db: &Connection) -> Result<(), ContactDraftBaseError> {
+    let shadow: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='drafts' COLLATE NOCASE)",
+        [],
+        |r| r.get(0),
+    )?;
+    if shadow {
+        return Err(ContactDraftBaseError::Incompatible("drafts"));
+    }
+    validate_drafts(db)
+}
+
 fn require_isolated(tx: &Transaction<'_>) -> Result<(), ContactDraftBaseError> {
     if tx.is_autocommit() {
         return Err(ContactDraftBaseError::NotIsolated);

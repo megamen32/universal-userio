@@ -87,6 +87,33 @@ pub(super) fn read_task_scopes(
     Ok(scopes)
 }
 
+/// Actual stored non-MAX task scopes, bound to the existing owner and
+/// current transaction. MAX still needs its separate exact receipt schema
+/// and operation/mirror proof; never dispatch it through the empty branch.
+pub(super) fn resolve_verified_nonmax(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    row: &InboxRow,
+    current: &CurrentRow,
+) -> Result<Value, AssociationUnavailable> {
+    use crate::{
+        contact_draft_base_schema::validate_draft_read_snapshot,
+        task_mandate_operations_base_schema::qualification_claims::validate_task_reply_scope_read_snapshot,
+    };
+    use AssociationUnavailable::ScopeEvidenceUnavailable;
+    if row.conversation_source.eq_ignore_ascii_case("max")
+        || db.is_autocommit()
+        || !db
+            .is_readonly("main")
+            .map_err(|_| ScopeEvidenceUnavailable)?
+    {
+        return Err(ScopeEvidenceUnavailable);
+    }
+    validate_task_reply_scope_read_snapshot(db).map_err(|_| ScopeEvidenceUnavailable)?;
+    validate_draft_read_snapshot(db).map_err(|_| ScopeEvidenceUnavailable)?;
+    resolve(db, owner, row, current)
+}
+
 pub(super) fn resolve(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
