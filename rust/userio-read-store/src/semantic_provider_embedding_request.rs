@@ -56,6 +56,9 @@ pub(super) struct BoundEmbeddingRequestShape<
         'request,
     >,
     shape: SemanticEmbeddingQueryShape,
+    // One fixed attempt on this retained opaque request; never replay an
+    // unknown or failed effect through the same receipt.
+    attempted: std::cell::Cell<bool>,
 }
 
 impl<'agents, 'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'request>
@@ -86,6 +89,7 @@ impl<'agents, 'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'request>
         Ok(BoundEmbeddingRequestShape {
             agents: self,
             shape,
+            attempted: std::cell::Cell::new(false),
         })
     }
 }
@@ -102,6 +106,9 @@ impl BoundEmbeddingRequestShape<'_, '_, '_, '_, '_, '_, '_, '_, '_> {
         Ok(())
     }
 }
+
+#[path = "semantic_provider_embedding_post.rs"]
+mod embedding_post;
 
 #[cfg(test)]
 mod tests {

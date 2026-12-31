@@ -7,6 +7,19 @@ const QUERY_INSTRUCTION: &str =
     "Given a query, retrieve relevant messages from a conversation history.";
 const QUERY_INSTRUCTION_MODEL_MARKER: &str = "qwen3-embedding";
 
+/// Pure legacy endpoint suffix from a caller-supplied base string. Not a
+/// getter of any retained endpoint or a request/transport permission.
+pub fn legacy_embedding_endpoint(base: &str) -> String {
+    let base = python_trim(base).trim_end_matches('/');
+    if base.ends_with("/embeddings") {
+        base.to_owned()
+    } else if base.ends_with("/v1") {
+        format!("{base}/embeddings")
+    } else {
+        format!("{base}/v1/embeddings")
+    }
+}
+
 /// Exact legacy model-specific query formatting for ordinary typed strings.
 /// The caller has already selected the model and query. Existing instruction
 /// prefix is retained without duplication; documents are not touched.

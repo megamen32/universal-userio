@@ -44,6 +44,7 @@ struct ConstructionPolicy {
     redirects: u32,
     use_implicit_proxy: bool,
     response_limit: usize,
+    idle_connections: usize,
 }
 
 fn policy(
@@ -77,6 +78,7 @@ fn policy(
         redirects: 0,
         use_implicit_proxy: false,
         response_limit: operation.response_limit(),
+        idle_connections: 0,
     })
 }
 
@@ -86,7 +88,7 @@ trait AgentFactory {
 }
 struct PinnedUreqFactory;
 impl AgentFactory for PinnedUreqFactory {
-    type Agent = ureq::Agent;
+    type Agent = ureq::AgentBuilder;
     fn build(&mut self, policy: ConstructionPolicy, trust: SemanticAgentTrust<'_>) -> Self::Agent {
         // Existing pinned Ureq overall timeout does not override connect
         // timeout, so explicitly set all. Its DNS resolver cannot be
@@ -98,6 +100,9 @@ impl AgentFactory for PinnedUreqFactory {
             .timeout_read(policy.timeout)
             .timeout_write(policy.timeout)
             .timeout(policy.timeout)
+            // Legacy fixed POST is one attempt, not a recycled-connection retry.
+            .max_idle_connections(policy.idle_connections)
+            .max_idle_connections_per_host(policy.idle_connections)
             .redirects(policy.redirects)
             .redirect_auth_headers(ureq::RedirectAuthHeaders::Never);
         // Ureq default roots are effective only for DefaultHttpsTrust.
@@ -107,9 +112,9 @@ impl AgentFactory for PinnedUreqFactory {
             SemanticAgentTrust::ConfiguredCa(context) => context.apply_to_ureq_builder(builder),
             SemanticAgentTrust::DefaultHttpsTrust | SemanticAgentTrust::PlainHttpNoTls => builder,
         };
-        // Build config/pool only. No request(), call(), send(), actual
-        // DNS, proxy environment lookup, token attachment or handshake.
-        builder.build()
+        // Return configuration only. The private backend owns the actual
+        // Agent, endpoint and credentials together. No build/send here.
+        builder
     }
 }
 
@@ -123,28 +128,15 @@ fn construct_with_factory<F: AgentFactory>(
     Ok((policy, agent))
 }
 
-/// Non-executable agent bound to one exact validated endpoint shape. The
-/// address and Agent remain private with no getter, Clone or Debug. No
-/// credential input; actual opaque backend custody must remain retained
-/// by the future internal caller. This is not permission or handshake proof.
-pub struct DormantSemanticHttpAgent<'endpoint> {
-    endpoint: &'endpoint UntrustedSemanticEndpoint,
-    policy: ConstructionPolicy,
-    agent: ureq::Agent,
-}
-
-/// Construct a pinned agent without any network operation or public request
-/// API. This is a source contract only; actual transport caller is absent.
-pub fn construct_dormant_semantic_http_agent<'endpoint>(
-    endpoint: &'endpoint UntrustedSemanticEndpoint,
+/// Pure pinned builder configuration only, not a retained Agent, endpoint
+/// getter, executable request or credential source. Actual private backend
+/// owns and builds the agent together with the verified endpoint/custody.
+pub fn configure_semantic_http_builder(
+    endpoint: &UntrustedSemanticEndpoint,
     trust: SemanticAgentTrust<'_>,
-) -> Result<DormantSemanticHttpAgent<'endpoint>, SemanticAgentError> {
-    let (policy, agent) = construct_with_factory(endpoint, trust, &mut PinnedUreqFactory)?;
-    Ok(DormantSemanticHttpAgent {
-        endpoint,
-        policy,
-        agent,
-    })
+) -> Result<ureq::AgentBuilder, SemanticAgentError> {
+    let (_, builder) = construct_with_factory(endpoint, trust, &mut PinnedUreqFactory)?;
+    Ok(builder)
 }
 
 // The future internal transport must decode using the exact operation, not
@@ -160,14 +152,14 @@ fn decode_operation(
         SemanticHttpOperation::Embedding => parse_untrusted_embedding_response(status, reader),
     }
 }
-impl DormantSemanticHttpAgent<'_> {
-    pub(crate) fn decode_untrusted_response(
-        &self,
-        status: u16,
-        reader: impl Read,
-    ) -> Result<UntrustedSemanticHttpEnvelope, SemanticHttpShapeError> {
-        decode_operation(self.policy.operation, status, reader)
-    }
+/// Pure bounded response decoding for the exact operation of an already
+/// validated endpoint shape. This envelope alone is not a response receipt.
+pub fn decode_semantic_http_response(
+    endpoint: &UntrustedSemanticEndpoint,
+    status: u16,
+    reader: impl Read,
+) -> Result<UntrustedSemanticHttpEnvelope, SemanticHttpShapeError> {
+    decode_operation(endpoint.operation(), status, reader)
 }
 
 #[cfg(test)]
@@ -217,6 +209,7 @@ mod tests {
         assert!(policy.https_only);
         assert_eq!(policy.timeout, Duration::from_secs(45));
         assert_eq!(policy.redirects, 0);
+        assert_eq!(policy.idle_connections, 0);
         assert!(!policy.use_implicit_proxy);
         assert_eq!(policy.response_limit, 8_000_000);
         assert_eq!(factory.calls, [policy]);

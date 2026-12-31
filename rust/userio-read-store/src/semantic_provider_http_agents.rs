@@ -8,8 +8,7 @@ use std::ffi::OsString;
 use userio_provider_http::{
     semantic_endpoint_contract::{EndpointScheme, UntrustedSemanticEndpoint},
     semantic_http_agent::{
-        construct_dormant_semantic_http_agent, DormantSemanticHttpAgent, SemanticAgentError,
-        SemanticAgentTrust,
+        configure_semantic_http_builder, SemanticAgentError, SemanticAgentTrust,
     },
 };
 
@@ -61,6 +60,14 @@ impl BoundProviderTlsContext<'_, '_, '_, '_, '_, '_, '_> {
     }
 }
 
+// Owned inside this private backend composition, never exported across
+// crates. The fictional variant exists only for synthetic runner tests.
+enum PrivateSemanticAgent {
+    Real(ureq::Agent),
+    #[cfg(test)]
+    Fictional,
+}
+
 /// Actual backend-only agent objects, tied by immutable borrow to the exact
 /// TLS/client/token custody. No token values cross into provider-http, no
 /// raw agent/URL getter. Not an executable request or provider permission.
@@ -83,8 +90,8 @@ pub(super) struct BoundSemanticHttpAgents<
         'store,
         'request,
     >,
-    qdrant: DormantSemanticHttpAgent<'agents>,
-    embedding: DormantSemanticHttpAgent<'agents>,
+    qdrant: PrivateSemanticAgent,
+    embedding: PrivateSemanticAgent,
 }
 
 impl<'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'request>
@@ -111,17 +118,48 @@ impl<'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'request>
         self.recheck()
             .map_err(ProviderAgentConstructionError::Tls)?;
         let inputs = self.agent_inputs();
-        let qdrant = construct_dormant_semantic_http_agent(inputs.qdrant, inputs.qdrant_trust)
-            .map_err(ProviderAgentConstructionError::Agent)?;
-        let embedding =
-            construct_dormant_semantic_http_agent(inputs.embedding, inputs.embedding_trust)
-                .map_err(ProviderAgentConstructionError::Agent)?;
+        let qdrant = PrivateSemanticAgent::Real(
+            configure_semantic_http_builder(inputs.qdrant, inputs.qdrant_trust)
+                .map_err(ProviderAgentConstructionError::Agent)?
+                .build(),
+        );
+        let embedding = PrivateSemanticAgent::Real(
+            configure_semantic_http_builder(inputs.embedding, inputs.embedding_trust)
+                .map_err(ProviderAgentConstructionError::Agent)?
+                .build(),
+        );
         self.recheck()
             .map_err(ProviderAgentConstructionError::Tls)?;
         Ok(BoundSemanticHttpAgents {
             tls: self,
             qdrant,
             embedding,
+        })
+    }
+    #[cfg(test)]
+    fn fictional_agents_with_held_defaults<'agents>(
+        &'agents self,
+        defaults: &SelectedClientDefaults,
+        select_tokens: impl FnMut(&str) -> Option<OsString>,
+    ) -> Result<
+        BoundSemanticHttpAgents<
+            'agents,
+            'tls,
+            'client,
+            'borrow,
+            'embedding,
+            'query,
+            'store,
+            'request,
+        >,
+        ProviderAgentConstructionError,
+    > {
+        self.recheck_with_held_tls_defaults(defaults, select_tokens)
+            .map_err(ProviderAgentConstructionError::Tls)?;
+        Ok(BoundSemanticHttpAgents {
+            tls: self,
+            qdrant: PrivateSemanticAgent::Fictional,
+            embedding: PrivateSemanticAgent::Fictional,
         })
     }
 }

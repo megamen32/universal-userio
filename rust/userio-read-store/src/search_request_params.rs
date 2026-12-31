@@ -340,6 +340,13 @@ pub(crate) fn prepare_semantic_message_parameters<'a, 'r>(
     })
 }
 
+// Pure extraction from caller-owned ordered decoded query pairs. No
+// retained request getter; the actual semantic mode proof checks the same
+// pairs before use.
+pub(crate) fn first_stripped_search_query<'r>(query: &'r [(&'r str, &'r str)]) -> &'r str {
+    python_strip(first(query, "q", ""))
+}
+
 /// Reuse the exact ordered semantic syntax boundary, including the first
 /// q value and legacy strip behavior. Produce only an opaque body shape;
 /// no raw query getter or effect. The retained caller supplies selected
@@ -354,7 +361,7 @@ pub(crate) fn prepare_semantic_embedding_request_shape<'a, 'r>(
     if !parameters.has_query_terms {
         return Err(SearchRequestError::UnsupportedScopeOrMode);
     }
-    let text = python_strip(first(query, "q", ""));
+    let text = first_stripped_search_query(query);
     userio_core::semantic_embedding_request::single_query_embedding_shape(selected_model, text)
         .ok_or(SearchRequestError::UnsupportedScopeOrMode)
 }

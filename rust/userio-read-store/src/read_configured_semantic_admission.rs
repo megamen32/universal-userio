@@ -4,8 +4,8 @@
 //! No provider, query execution, settings, route activation or readiness.
 use super::*;
 use crate::search_request_params::{
-    prepare_semantic_embedding_request_shape, prepare_semantic_message_parameters,
-    SemanticMessageParameters,
+    first_stripped_search_query, prepare_semantic_embedding_request_shape,
+    prepare_semantic_message_parameters, SemanticMessageParameters,
 };
 
 pub(super) struct BoundConfiguredSemanticMessage<'store, 'request> {
@@ -57,6 +57,26 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
             selected_model,
         )
         .map_err(request_error)
+    }
+
+    // The actual backend effect is a descendant of the same private
+    // configured composition. Return the private body type, never raw q.
+    pub(super) fn rechecked_backend_embedding_post_body(
+        &self,
+        runtime: &PrivateCombinedReadRuntime,
+        selected_model: &str,
+    ) -> Result<BackendEmbeddingPostBody, NativeReadReply> {
+        let shape = self.rechecked_embedding_request_shape(runtime, selected_model)?;
+        let pairs = self.observed.parsed.query_pairs();
+        let text = first_stripped_search_query(&pairs);
+        Ok(BackendEmbeddingPostBody {
+            shape,
+            model: selected_model.to_owned(),
+            input: [userio_core::semantic_embedding_request::instruction_query(
+                selected_model,
+                text,
+            )],
+        })
     }
 }
 

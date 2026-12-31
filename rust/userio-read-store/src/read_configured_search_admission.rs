@@ -41,6 +41,15 @@ pub(super) struct BoundConfiguredSearch<'store, 'request> {
     parsed: ParsedReadTarget<'request>,
 }
 
+/// Backend-private wire values kept in this one private configured
+/// semantic composition tree. No getter, Debug, Serialize or public owner.
+/// The actual fixed POST child serializes model/input locally only.
+struct BackendEmbeddingPostBody {
+    shape: userio_core::semantic_embedding_request::SemanticEmbeddingQueryShape,
+    model: String,
+    input: [String; 1],
+}
+
 fn refused(status: u16, error: &str) -> NativeReadReply {
     NativeReadReply {
         status,

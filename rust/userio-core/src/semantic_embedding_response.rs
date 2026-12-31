@@ -284,8 +284,25 @@ pub fn normalize_embedding_response(
     transport: EmbeddingTransport,
     response: &Value,
 ) -> Result<Vec<Vec<f64>>, EmbeddingResponseError> {
-    use EmbeddingResponseError::*;
     let expected = expected_response_model(contract, transport)?;
+    normalize_embedding_response_with_expected_model(
+        expected,
+        contract.dimensions,
+        contract.batch_size,
+        response,
+    )
+}
+
+/// Same pure response validation after the applicable transport pin has
+/// already been selected by the actual private configured request source.
+/// This function supplies no response provenance or admission.
+pub fn normalize_embedding_response_with_expected_model(
+    expected: Option<&str>,
+    dimensions: usize,
+    batch_size: usize,
+    response: &Value,
+) -> Result<Vec<Vec<f64>>, EmbeddingResponseError> {
+    use EmbeddingResponseError::*;
     if expected.is_some_and(|model| {
         response
             .as_object()
@@ -303,12 +320,12 @@ pub fn normalize_embedding_response(
         indexed.push((response_index(object.get("index"))?, row));
     }
     indexed.sort_by(|left, right| left.0.cmp(&right.0));
-    if indexed.len() != contract.batch_size {
+    if indexed.len() != batch_size {
         return Err(IncompleteBatch);
     }
     indexed
         .into_iter()
-        .map(|(_, row)| vector_from_row(row, contract.dimensions))
+        .map(|(_, row)| vector_from_row(row, dimensions))
         .collect()
 }
 

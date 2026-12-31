@@ -88,6 +88,12 @@ impl UntrustedSemanticEndpoint {
     pub(crate) fn operation(&self) -> SemanticHttpOperation {
         self.operation
     }
+    /// Negative exact-target consistency check, not an endpoint getter or
+    /// request permission. The private backend derives target from its own
+    /// retained selected base and requires this fixed embedding operation.
+    pub fn confirms_embedding_target(&self, target: &str) -> bool {
+        self.operation == SemanticHttpOperation::Embedding && self.exact_target == target
+    }
     // Reserved for a future actual trusted provider transport in this crate.
     // The value remains untrusted shape; no public operation is attached.
     pub(crate) fn exact_target(&self) -> &str {
@@ -183,14 +189,7 @@ pub fn embedding_endpoint(
     base: &str,
     selected_timeout: Option<i64>,
 ) -> Result<UntrustedSemanticEndpoint, SemanticHttpShapeError> {
-    let base = python_strip(base).trim_end_matches('/');
-    let target = if base.ends_with("/embeddings") {
-        base.to_owned()
-    } else if base.ends_with("/v1") {
-        format!("{base}/embeddings")
-    } else {
-        format!("{base}/v1/embeddings")
-    };
+    let target = userio_core::semantic_embedding_request::legacy_embedding_endpoint(base);
     checked_endpoint(
         target,
         embedding_timeout_seconds(selected_timeout),
