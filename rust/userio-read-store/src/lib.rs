@@ -33,6 +33,9 @@ mod ordinary_schema_prefix;
 // Unactivated fixed initial auth schema DDL, no credential or owner rows.
 #[allow(dead_code)]
 mod auth_base_schema;
+// Unactivated fixed identity/rules and enrollment/routes base metadata.
+#[allow(dead_code)]
+mod identity_rule_route_base_schema;
 // Private rollback-only exact relative base subset; no complete startup.
 #[allow(dead_code)]
 mod ordinary_base_order_observation;
