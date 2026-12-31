@@ -506,6 +506,8 @@ impl PrivateDeploymentPathWriter {
 #[path = "private_path_writer_owner.rs"]
 #[allow(dead_code)]
 mod owner_preflight;
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use owner_preflight::audited_writer_sqlite_compiled_check;
 
 #[cfg(test)]
 #[path = "private_path_writer_tests.rs"]

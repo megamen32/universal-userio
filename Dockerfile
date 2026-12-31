@@ -55,8 +55,21 @@ COPY rust/userio-read-store/Cargo.toml rust/userio-read-store/Cargo.lock /userio
 COPY rust/userio-read-store/src /userio-read-store/src
 COPY rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock /userio-provider-http/
 COPY rust/userio-provider-http/src /userio-provider-http/src
-RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev pkg-config && rm -rf /var/lib/apt/lists/*
-RUN cargo build --release --locked --bin userio-native-server
+# The standalone candidate uses the exact audited bundled SQLite source in
+# Cargo.lock. No system SQLite fallback or environment-supplied SQLite flags.
+RUN apt-get update && apt-get install -y --no-install-recommends binutils pkg-config && rm -rf /var/lib/apt/lists/*
+ENV LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+RUN test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite
+# Provenance of this exact built executable, not an attestation of live writer
+# authority or recovery. The diagnostic opens no database or listener.
+RUN set -eu; binary=/build/target/release/userio-native-server; \
+    readelf -d "$binary" > /tmp/userio-native-dynamic.txt; \
+    if grep -Eiq 'NEEDED.*sqlite' /tmp/userio-native-dynamic.txt; then exit 1; else test "$?" -eq 1; fi; \
+    test "$("$binary" --check-audited-writer-sqlite)" = AUDITED_WRITER_SQLITE=compatible; \
+    digest="$(sha256sum "$binary" | cut -d ' ' -f1)"; \
+    printf '%s\n' sqlite_binding=libsqlite3-sys@0.35.0 sqlite_linkage=static sqlite_runtime_metadata=compatible "native_server_sha256=$digest" > /build/native-writer-sqlite-manifest.txt; \
+    rm /tmp/userio-native-dynamic.txt
 
 # Explicit fixture-only native runtime image. Neither the Python backend nor
 # the default final image is changed. The native CLI requires its own port.
@@ -68,6 +81,7 @@ COPY --from=telegram-rust-build --chmod=0755 /build/target/release/userio-telegr
 COPY --from=telegram-rust-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build --chmod=u=rwX,go=rX /build/src /opt/userio-telegram-grammers/src
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/native-writer-sqlite-manifest.txt /opt/universal-userio/native-core-source/native-writer-sqlite-manifest.txt
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
 COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
@@ -123,6 +137,7 @@ COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /
 COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/native-writer-sqlite-manifest.txt /opt/universal-userio/native-core-source/native-writer-sqlite-manifest.txt
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
 COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/

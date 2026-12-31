@@ -187,6 +187,13 @@ fn read_runtime_identity() -> Result<Options, RuntimeIdentityError> {
     Ok(options)
 }
 
+// Only binary-build diagnostics. No DB, connection, descriptor, principal
+// or transition capability can cross this re-export.
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) fn audited_writer_sqlite_compiled_check() -> bool {
+    read_runtime_identity().is_ok()
+}
+
 /// Inspect only public VFS/file-method tables for the already retained
 /// main connection. All function pointers necessary for POSIX locking and
 /// WAL shared-memory support must exist; none of those methods is invoked.

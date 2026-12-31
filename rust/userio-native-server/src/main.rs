@@ -78,6 +78,22 @@ fn response_for(reply: Reply, target: &str) -> Response<Cursor<Vec<u8>>> {
 fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    // Build/provenance-only diagnostic of this exact executable. Never
+    // starts paths, environment-configured admission, DB or listener.
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_env = "gnu", target_env = "musl"),
+        feature = "audited-writer-sqlite"
+    ))]
+    if args.as_slice() == ["--check-audited-writer-sqlite"] {
+        if !userio_read_store::audited_writer_sqlite_compiled_check() {
+            return Err(io::Error::other("audited SQLite metadata incompatible").into());
+        }
+        println!("AUDITED_WRITER_SQLITE=compatible");
+        return Ok(());
+    }
+
     #[cfg(all(unix, feature = "configured-metadata-transport"))]
     if matches!(args.as_slice(), ["--configured-metadata", "--port", _]) {
         let port = parse_startup_port(&args[1..], |_| None).map_err(io::Error::other)?;

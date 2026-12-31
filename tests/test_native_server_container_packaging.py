@@ -117,7 +117,10 @@ def test_native_core_path_dependency_and_receipt_closure():
         assert f"/userio-core/{path}" in target
     assert "native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/userio-telegram-grammers -type f" in target
     assert "COPY rust/userio-read-store/src /userio-read-store/src" in build
-    assert "libsqlite3-dev pkg-config" in build and "libsqlite3-0" in target
+    # The candidate now compiles the reviewed bundled SQLite; the legacy
+    # image may still carry system SQLite for its existing Python runtime.
+    assert "libsqlite3-dev" not in build and "libsqlite3-0" in target
+    assert "--features audited-writer-sqlite" in build
     for relative in ("Cargo.toml", "Cargo.lock", "src/lib.rs",
                      "tests/fixtures/unicode-15.0.0/CaseFolding.txt"):
         path = "rust/userio-core/" + relative

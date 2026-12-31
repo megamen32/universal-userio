@@ -565,6 +565,13 @@ fn compose_read_runtime(
 #[allow(dead_code)]
 #[path = "writer_startup_descriptor.rs"]
 mod writer_startup_descriptor;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(crate) use writer_startup_descriptor::audited_writer_sqlite_compiled_check;
 
 #[path = "read_configured_metadata.rs"]
 mod configured_metadata;

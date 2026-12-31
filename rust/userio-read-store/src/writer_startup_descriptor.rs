@@ -283,3 +283,10 @@ mod tests;
 ))]
 #[path = "private_path_writer.rs"]
 mod private_path_writer;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub(crate) use private_path_writer::audited_writer_sqlite_compiled_check;

@@ -286,6 +286,8 @@ impl ExistingOwnerPreflight<'_> {
 #[path = "private_path_writer_busy_policy.rs"]
 #[allow(dead_code)]
 mod busy_policy;
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use busy_policy::audited_writer_sqlite_compiled_check;
 
 #[cfg(test)]
 #[path = "private_path_writer_owner_tests.rs"]

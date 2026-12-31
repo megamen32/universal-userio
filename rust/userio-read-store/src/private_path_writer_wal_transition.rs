@@ -170,6 +170,8 @@ impl PendingWalTransition<'_> {
 #[path = "private_path_writer_wal_runtime.rs"]
 #[allow(dead_code)]
 mod runtime_identity;
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use runtime_identity::audited_writer_sqlite_compiled_check;
 
 #[cfg(test)]
 #[path = "private_path_writer_wal_transition_tests.rs"]

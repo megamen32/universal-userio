@@ -293,6 +293,20 @@ mod read_startup_config;
 // Uncalled process-selected non-secret startup inputs, not authority.
 #[allow(dead_code)]
 mod read_process_startup;
+
+/// Necessary compiled SQLite metadata check for the audited native build.
+/// This is intentionally not an owner/writer receipt or deployment approval.
+/// It takes no inputs, touches no database and cannot enable the runtime.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite"
+))]
+pub fn audited_writer_sqlite_compiled_check() -> bool {
+    read_process_startup::trusted_composition::audited_writer_sqlite_compiled_check()
+}
+
 pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 #[cfg(all(unix, feature = "raw-http-transport"))]
 pub use read_process_startup::raw_configured_transport::{
