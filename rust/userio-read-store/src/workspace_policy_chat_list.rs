@@ -81,6 +81,20 @@ impl ReadStore {
         filters: ChatListFilters<'_>,
     ) -> Result<Value, ChatListError> {
         require_verified_read(read)?;
+        let snapshot = self.connection.unchecked_transaction()?;
+        let body = Self::workspace_policy_chats_list_in_snapshot(owner, read, filters, &snapshot)?;
+        snapshot.commit()?;
+        Ok(body)
+    }
+
+    /// The caller retains the actual same-store read admission and snapshot.
+    pub(crate) fn workspace_policy_chats_list_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        filters: ChatListFilters<'_>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, ChatListError> {
+        require_verified_read(read)?;
         if !(1..=200).contains(&filters.limit) {
             return Err(ChatListError::InvalidLimit);
         }
@@ -100,7 +114,6 @@ impl ReadStore {
         // behavior. Values are bound, never interpolated into SQL.
         let pattern = (!filters.query.is_empty())
             .then(|| format!("%{}%", filters.query.chars().take(128).collect::<String>()));
-        let snapshot = self.connection.unchecked_transaction()?;
         let selected: Vec<SelectedChat> = {
             let mut statement = snapshot.prepare(include_str!("workspace_policy_chat_list.sql"))?;
             let rows = statement.query_map(
@@ -131,7 +144,7 @@ impl ReadStore {
             rows.collect::<rusqlite::Result<_>>()?
         };
         let revision = policy_revision(
-            preference(&snapshot, owner.user_id(), "workspace_policy_revision")?.as_deref(),
+            preference(snapshot, owner.user_id(), "workspace_policy_revision")?.as_deref(),
         )?;
         let mut chats = Vec::with_capacity(selected.len());
         for selected in selected {
@@ -144,7 +157,7 @@ impl ReadStore {
                 chat_name: &selected.name,
             };
             let mut projected = read_snapshot_with_revision(
-                &snapshot,
+                snapshot,
                 owner,
                 &selected.id,
                 Some(scope),
@@ -164,7 +177,6 @@ impl ReadStore {
             }
             chats.push(projected);
         }
-        snapshot.commit()?;
         Ok(json!({"ok":true,"chats":chats,"revision":revision}))
     }
 }

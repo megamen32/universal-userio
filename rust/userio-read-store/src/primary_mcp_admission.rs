@@ -18,7 +18,10 @@ use crate::{
         receive_refusal,
     },
     workspace_chat_policy::ReadCapabilityFact,
-    workspace_chat_policy_reader::claim_log::ClaimLogReadError,
+    workspace_chat_policy_reader::{
+        chat_list::{ChatListError, ChatListFilters},
+        claim_log::ClaimLogReadError,
+    },
     workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
     AdmittedOwner, ReadStore,
 };
@@ -42,6 +45,7 @@ enum PrimaryReadTool {
     WorkspaceClaimLog,
     WorkspacePolicyGet,
     WorkspacePolicyEvaluate,
+    WorkspacePolicyChatsList,
 }
 
 impl PrimaryReadTool {
@@ -53,6 +57,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
             Some("userio.workspace.policy.evaluate") => Ok(Self::WorkspacePolicyEvaluate),
+            Some("userio.workspace.policy.chats.list") => Ok(Self::WorkspacePolicyChatsList),
             _ => Err(forbidden()),
         }
     }
@@ -65,6 +70,7 @@ impl PrimaryReadTool {
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
             Self::WorkspacePolicyEvaluate => "userio.workspace.policy.evaluate",
+            Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list",
         }
     }
 
@@ -76,6 +82,7 @@ impl PrimaryReadTool {
             Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet => "",
             Self::WorkspaceClaimLog => "event_seq",
             Self::WorkspacePolicyEvaluate => "conversation_id",
+            Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
         }
@@ -254,6 +261,55 @@ fn read_primary_body(
                         )
                         .map_err(|_| unavailable())?;
                     json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::WorkspacePolicyChatsList => {
+                    // Values have already been normalized by the exact
+                    // descriptor. A nullable string filter is falsy in the
+                    // legacy store; missing integer fields alone default.
+                    let string = |key| arguments.get(key).and_then(Value::as_str).unwrap_or("");
+                    let number = |key, default| match arguments.get(key) {
+                        None => default,
+                        Some(value) => value.as_i64().unwrap_or(-1),
+                    };
+                    let filters = ChatListFilters {
+                        source: string("source"),
+                        account_ref: string("account_ref"),
+                        peer_id: string("peer_id"),
+                        conversation_kind: string("conversation_kind"),
+                        action: string("action"),
+                        query: string("query"),
+                        limit: number("limit", 100),
+                        offset: number("offset", 0),
+                    };
+                    if !store
+                        .inspect_core_read_schema()
+                        .map_err(|_| unavailable())?
+                        .issues()
+                        .is_empty()
+                    {
+                        return Err(unavailable());
+                    }
+                    match ReadStore::workspace_policy_chats_list_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        filters,
+                        &snapshot,
+                    ) {
+                        Ok(body) => body,
+                        Err(ChatListError::InvalidLimit) => {
+                            json!({"ok":false,"error":"limit must be between 1 and 200"})
+                        }
+                        Err(ChatListError::InvalidOffset) => {
+                            json!({"ok":false,"error":"offset must be between 0 and 100000"})
+                        }
+                        Err(ChatListError::UnsupportedKind) => {
+                            json!({"ok":false,"error":"unsupported conversation_kind"})
+                        }
+                        Err(ChatListError::UnsupportedAction) => {
+                            json!({"ok":false,"error":"unsupported action"})
+                        }
+                        Err(_) => return Err(unavailable()),
+                    }
                 }
                 PrimaryReadTool::WorkspacePolicyEvaluate => {
                     // Validate all policy/alias/join tables and retain the
@@ -520,7 +576,10 @@ impl NativeReadRuntimeHandle {
             {
                 ()
             }
-            (PrimaryReadTool::StoredChannelsList, Some(_)) => (),
+            (
+                PrimaryReadTool::StoredChannelsList | PrimaryReadTool::WorkspacePolicyChatsList,
+                Some(_),
+            ) => (),
             _ => return Err(forbidden()),
         }
         if !inbound.proves_no_inbound_match_for(policy) {

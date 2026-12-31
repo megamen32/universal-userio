@@ -65,3 +65,13 @@ def test_retained_reader_boundary_and_single_revision():
     assert "read_snapshot_with_revision" in src and 'remove("policy_revision")' in src
     assert src.count('preference(')==1
     assert all(part not in src for part in ("execute(", "execute_batch(", "from_admission(", "OpenFlags::"))
+
+def test_native_primary_transport_dispatches_exact_workspace_policy_chat_list():
+    surface=(ROOT/"src/universal_userio/mcp_surface.py").read_text()
+    assert '"userio.workspace.policy.chats.list": "read"' in surface
+    source=(RUST/"src/primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.workspace.policy.chats.list")' in source
+    assert 'Self::WorkspacePolicyChatsList => "userio.workspace.policy.chats.list"' in source
+    assert "workspace_policy_chats_list_in_snapshot(" in source
+    post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::WorkspacePolicyChatsList" in post
