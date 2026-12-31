@@ -395,6 +395,9 @@ mod draft_max_nonce_pin;
 // Existing first-write draft context snapshot persistence.
 #[allow(dead_code)]
 mod draft_context_bind;
+// Private pre-provider WhatsApp original attempt pin; existing admitted writer only.
+#[allow(dead_code)]
+mod draft_whatsapp_connector_pin;
 // Existing ordinary text-only proposed draft INSERT.
 #[allow(dead_code)]
 mod draft_add_text;
