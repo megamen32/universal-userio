@@ -150,7 +150,12 @@ def test_hidden_chats_are_persisted_on_connection_token(tmp_path):
                               peer_id="102", conversation_kind="direct"),
                  conversation_id="visible-chat", policy=ConversationPolicy("fixture"),
                  account_ref=account, user_id=owner.user_id)
-    token = PersonalTokens(store).create(owner.user_id, "connection", hidden_chats=["private-chat"])["token"]
+    token = PersonalTokens(store).create(owner.user_id, "connection", hidden_chats=["old-private-chat"])["token"]
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO phone_conversation_aliases (user_id,old_id,canonical_id) VALUES (?,?,?)",
+            (owner.user_id, "old-private-chat", "private-chat"),
+        )
     principal = store.authenticate_token(token)
     assert principal.hidden_chats == ("private-chat",)
     surface = UserIOMcpSurface(store, UserIOService(store, None, None))
@@ -174,7 +179,7 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
                            can_read=True, can_reply=False, credential_ref="fixture")
     for number, cid in enumerate(("closed-a", "closed-b", "visible"), 1):
         peer = str(number)
-        store.ingest(InboxMessage("telegram", f"{account}|{peer}:1", peer, f"needle {cid}", number,
+        store.ingest(InboxMessage("telegram", f"{account}|{peer}:1", peer, f"needle {cid}", 4 - number,
                                   peer_id=peer, conversation_kind="direct"),
                      conversation_id=cid, policy=ConversationPolicy("fixture"),
                      account_ref=account, user_id=owner.user_id)
@@ -190,6 +195,7 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
             return surface.dispatch(name, args, principal=principal)
 
         assert [x["id"] for x in call("userio.channels.list", {"channel": "telegram"})["chats"]] == ["visible"]
+        assert [x["id"] for x in call("userio.channels.list", {"limit": 1})["chats"]] == ["visible"]
         assert {x["id"] for x in call("userio.channels.list", {"channel": "telegram"}, control)["chats"]} == {
             "closed-a", "closed-b", "visible",
         }
@@ -208,5 +214,44 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
         )["events"]} == {"needle visible"}
         assert {event["conversation_id"] for event in call("userio.workspace.poll", {"after": 0})["events"]} == {"visible"}
         assert {m["conversation_id"] for m in call("userio.inbox.list_new", {})["messages"]} == {"visible"}
+        assert [m["conversation_id"] for m in call("userio.inbox.list_new", {"limit": 1})["messages"]] == ["visible"]
         tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-b"])
         assert call("userio.channels.read", {"channel": "telegram", "chat_id": "closed-a"})["chat"]["id"] == "closed-a"
+
+
+@pytest.mark.parametrize("channel", ["telegram", "max"])
+def test_hidden_chat_is_rejected_before_configured_connector_read(tmp_path, channel):
+    from universal_userio.mcp_dispatch import UserIOToolDispatcher
+
+    store = SQLiteUserIOStore(tmp_path / "connector-read.sqlite")
+    owner = store.owner()
+    account = f"{channel}:fixture"
+    store.register_account(account_id=account, provider=channel, display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    for peer, chat_id in (("101", "hidden"), ("102", "visible")):
+        store.ingest(InboxMessage(channel, f"{account}|{peer}:1", peer, "fixture", 1,
+                                  peer_id=peer, conversation_kind="direct"),
+                     conversation_id=chat_id, policy=ConversationPolicy("fixture"),
+                     account_ref=account, user_id=owner.user_id)
+
+    reads = []
+
+    def read(user_id, account_ref, target):
+        assert (user_id, account_ref) == (owner.user_id, account)
+        reads.append(target)
+        return {"chat": {"id": target["chat_id"]}}
+
+    service = UserIOService(store, None, None)
+    service.connector_registry = SimpleNamespace(
+        registrations=True, has_account=lambda uid, ref: (uid, ref) == (owner.user_id, account), read=read,
+    )
+    principal = UserPrincipal(owner.user_id, owner.username, owner.role, hidden_chats=("hidden",))
+    for dispatcher in (UserIOMcpSurface(store, service), UserIOToolDispatcher(store, service)):
+        reads.clear()
+        for target in ({"chat_id": "hidden"}, {"message_id": f"{account}|101:1"}):
+            assert dispatcher.dispatch("userio.channels.read", {"channel": channel, **target},
+                                       principal=principal) == {"ok": False, "error": "closed for this connection"}
+        assert reads == []
+        assert dispatcher.dispatch("userio.channels.read", {"channel": channel, "chat_id": "visible"},
+                                   principal=principal)["chat"]["id"] == "visible"
+        assert reads == [{"chat_id": "visible"}]

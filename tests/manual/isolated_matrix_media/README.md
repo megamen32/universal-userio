@@ -23,7 +23,8 @@ probes. No test audio, credentials or conversations are published.
 
 The public `Isolated Matrix media QA` workflow runs on the exact reviewed
 PR head (or exact manual-dispatch commit), not a moving branch checkout.
-It builds the QA Dockerfile, verifies the source label, and uploads **only**
+It builds the QA image with the production Dockerfile's locked native-core wheel
+from the same checkout, verifies the source label, and uploads **only**
 a Docker-loadable zstd image archive and image receipt (source SHA/tree,
 immutable image ID, image archive SHA-256) before any runtime data exists.
 The same image ID is then launched in the disposable hosted Docker stand.
@@ -82,8 +83,7 @@ does **not** establish K3s CNI isolation or authorize cluster activation.
 
 ```sh
 # On an approved build host, from the reviewed checkout:
-docker build -f tests/manual/isolated_matrix_media/Dockerfile \
-  -t userio-matrix-media-qa:local .
+bash tests/manual/isolated_matrix_media/build_image.sh
 ```
 
 `k3s.json` describes the namespace, deny-all ingress/egress policy and bounded
