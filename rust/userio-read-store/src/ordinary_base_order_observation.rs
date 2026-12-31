@@ -14,6 +14,7 @@ use crate::{
     secretary_schema_migration::workspace_secretary_base_schema::{
         stage_secretary_jobs_base_schema, stage_workspace_events_base_schema,
     },
+    workspace_policy_base_schema::stage_workspace_policy_base,
 };
 use rusqlite::Transaction;
 
@@ -26,6 +27,7 @@ pub(crate) enum OrdinaryBaseStage {
     MessageIndexes,
     WorkspaceEvents,
     SecretaryJobs,
+    WorkspacePolicyEmpty,
     ContactDraft,
     ReconciliationEvents,
     DraftContext,
@@ -38,7 +40,6 @@ pub(crate) enum OrdinaryBaseStage {
 pub(crate) enum MissingBasePhase {
     AuthOwnerBootstrapAndLegacyProof,
     UnportedBaseTablesAndIndexes,
-    WorkspacePolicyExactEmptyDdlOrder,
     RemainingAdditivePolicyAndDerivedSourcePhases,
     PostBaseConstructorAndWritableCustody,
 }
@@ -46,13 +47,12 @@ pub(crate) enum MissingBasePhase {
 // These are intentional gaps, not skipped successes. No owner/bootstrap,
 // contact-address aliases, claim/triage, mandate/lease, drafts index,
 // identities/reply rules, account enrollments/routes, settings or summary
-// tables are synthesized. Empty policy DDL exists but its index currently
-// follows the other tables rather than its exact legacy position. Telegram
-// state belongs to the later constructor, not _data_schema.
+// tables are synthesized. The empty policy table/index definitions now
+// follow exact legacy order; policy data, grants and eligibility remain
+// outside this observation. Telegram state belongs to the later constructor.
 const MISSING: &[MissingBasePhase] = &[
     MissingBasePhase::AuthOwnerBootstrapAndLegacyProof,
     MissingBasePhase::UnportedBaseTablesAndIndexes,
-    MissingBasePhase::WorkspacePolicyExactEmptyDdlOrder,
     MissingBasePhase::RemainingAdditivePolicyAndDerivedSourcePhases,
     MissingBasePhase::PostBaseConstructorAndWritableCustody,
 ];
@@ -121,6 +121,7 @@ fn stage_subset(
     stage!(MessageIndexes, stage_message_base_indexes(tx)); // 674
     stage!(WorkspaceEvents, stage_workspace_events_base_schema(tx)); // 678
     stage!(SecretaryJobs, stage_secretary_jobs_base_schema(tx)); // 724
+    stage!(WorkspacePolicyEmpty, stage_workspace_policy_base(tx)); // 740-758
     stage!(ContactDraft, create_contact_draft_base(tx)); // 759
     stage!(ReconciliationEvents, create_reconciliation_events_base(tx)); // 776
     stage!(DraftContext, stage_draft_context_base_schema(tx)); // 866

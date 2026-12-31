@@ -16,6 +16,7 @@ STAGES = [
     ("MessageIndexes", ("messages_conversation_idx", "messages_source_freshness_idx")),
     ("WorkspaceEvents", ("workspace_events", "workspace_events_user_seq_idx")),
     ("SecretaryJobs", ("conversation_secretary_jobs", "conversation_secretary_jobs_status_idx")),
+    ("WorkspacePolicyEmpty", ("workspace_exclusions", "workspace_exclusions_user_source_idx", "workspace_policy_defaults", "workspace_chat_rules")),
     ("ContactDraft", ("contact_names", "drafts")),
     ("ReconciliationEvents", ("draft_delivery_reconciliation_events", "draft_delivery_reconciliation_events_idx")),
     ("DraftContext", ("draft_context_snapshots", "draft_reply_origins")),
@@ -47,7 +48,11 @@ def test_source_stages_match_exact_relative_legacy_order():
     assert [name for name,_ in legacy_statements() if name in expected]==expected
     assert "transaction.rollback()" in "".join(RUST.split())
     assert "stage_telegram_state_schema(" not in RUST
-    assert "stage_workspace_policy_base(" not in RUST
+    assert "stage_workspace_policy_base(tx)" in RUST
+    assert "WorkspacePolicyExactEmptyDdlOrder" not in RUST
+    for gap in ("AuthOwnerBootstrapAndLegacyProof", "UnportedBaseTablesAndIndexes",
+        "RemainingAdditivePolicyAndDerivedSourcePhases", "PostBaseConstructorAndWritableCustody"):
+        assert "MissingBasePhase::"+gap in RUST
 
 
 def test_exact_legacy_subset_on_empty_fixture_rolls_back():
@@ -61,7 +66,11 @@ def test_exact_legacy_subset_on_empty_fixture_rolls_back():
             db.execute(stmt)
     actual={r[0] for r in db.execute("SELECT name FROM sqlite_schema")}
     assert expected <= actual
-    assert not {"workspace_policy_defaults","workspace_claims","contact_address_aliases","telegram_read_state","search_index_state"} & actual
+    assert not {"workspace_claims","contact_address_aliases","telegram_read_state","search_index_state"} & actual
+    for name in ("workspace_exclusions", "workspace_policy_defaults", "workspace_chat_rules"):
+        assert db.execute("SELECT count(*) FROM "+name).fetchone()==(0,)
+    actual_order=[r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE name IN ("+",".join("?" for _ in expected)+") ORDER BY rowid",tuple(expected))]
+    assert actual_order==[name for _,names in STAGES for name in names]
     assert db.execute("PRAGMA user_version").fetchone()==(7,)
     db.rollback()
     assert db.execute("SELECT name,sql FROM sqlite_schema").fetchall()==before
