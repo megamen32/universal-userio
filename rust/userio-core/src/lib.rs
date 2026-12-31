@@ -108,6 +108,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_engine_plan;
+pub use voice_engine_plan::{voice_engine_plan,VoiceEnginePlan};
 mod voice_worker_boot_route;
 pub use voice_worker_boot_route::{VoiceWorkerBootRoute,VoiceWorkerBootKey};
 mod voice_question_utterance;

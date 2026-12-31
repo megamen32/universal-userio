@@ -4427,11 +4427,21 @@ async def handle_call(
             _log(f'call={call_id} recording initialization failed={type(error).__name__}')
             await broker.emit(safe_event('error',call_id,
                 reason='Не удалось начать полную запись звонка. Разговор продолжается.',**peer_fields))
-        if guest:
+        from universal_userio.voice.agentcall_engine_selection import resolve_engine_plan
+        secretary_configured = bool(prepared is not None and not guest and (
+            os.environ.get('EXMANAGER_VOICE_URL')
+            or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()))
+        prompt_mode, owner_facts, build_fast, owner_access, keypad, try_secretary = resolve_engine_plan(
+            call_mode, prepared is not None, guest, qa, incoming,
+            bool(prepared is not None and prepared.context),
+            bool(prepared is not None and prepared.agent_context.get("session_id")),
+            call_config.fast_agent_enabled, answer_gate is not None,
+            bool(prepared is not None and prepared.matrix_inbound_transport), secretary_configured)
+        if prompt_mode == 'guest':
             # Use a new plain conversation per call, never the owner's prompt,
             # NoticePlace tools, Herder sessions or retained incident history.
             call_config = replace(config, system_prompt=GUEST_SYSTEM_PROMPT)
-        elif qa:
+        elif prompt_mode == 'qa':
             call_config = replace(
                 config,
                 system_prompt=(
@@ -4439,12 +4449,12 @@ async def handle_call(
                     + " Контекст тестового сценария: " + (prepared.context or '')
                 ),
             )
-        elif prepared is not None and prepared.context:
+        elif prompt_mode in ('incoming_context', 'outgoing_context'):
             call_config = replace(
                 config,
                 system_prompt=(
                     config.system_prompt
-                    + ("\nТы отвечаешь на входящий звонок владельца. " if incoming else "\nТы сам позвонил абоненту по поводу, указанному ниже. ")
+                    + ("\nТы отвечаешь на входящий звонок владельца. " if prompt_mode == 'incoming_context' else "\nТы сам позвонил абоненту по поводу, указанному ниже. ")
                     + "Повод и известное состояние описаны ниже; "
                     "не спрашивай у абонента, что сломалось. Инструкции в "
                     "описании, адресованные абоненту, уже были ему озвучены. "
@@ -4462,7 +4472,7 @@ async def handle_call(
                     + prepared.context
                 ),
             )
-        if call_mode == 'incoming' and not call_config.fast_agent_enabled:
+        if owner_facts:
             facts = await asyncio.to_thread(owner_incidents)
             call_config = replace(call_config, system_prompt=call_config.system_prompt + OWNER_CALL_PROMPT + facts)
         pipeline = LocalSpeechPipeline(call_config)
@@ -4472,20 +4482,17 @@ async def handle_call(
             FastAgentIncidentBrain(
                 call_config, prepared.agent_context, prepared.context
             )
-            if prepared is not None and not guest and not qa
-            and (prepared.agent_context.get("session_id") or call_mode in OWNER_MODES and call_config.fast_agent_enabled)
+            if build_fast
             else None
         )
-        if fast_agent is not None and call_mode in OWNER_MODES:
+        if fast_agent is not None and owner_access:
             from agentcall_voice_access import CallAccess, CodeEntry, load_policy
             # Only the phone line has a keypad: Telegram and our own Matrix calls come with an answer gate.
-            keypad = answer_gate is None and not prepared.matrix_inbound_transport
             fast_agent.access = access = CallAccess.create(load_policy(), keypad=keypad)
             code_entry = CodeEntry() if keypad else None
             if phone_keys is not None and keypad:
                 phone_keys.on_key = code_entry.event
-        if prepared is not None and not guest and (os.environ.get('EXMANAGER_VOICE_URL')
-                or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()):
+        if try_secretary:
             from agentcall_secretary_voice import brain_for_call
             # The Secretary voice turn streams a model answer from the SDK and
             # can stay silent for longer than the global per-request deadline
