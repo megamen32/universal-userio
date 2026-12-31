@@ -123,3 +123,32 @@ def test_primary_list_requires_actual_readonly_or_test_only_query_only_before_ro
     assert body.index('is_readonly("main")') < body.index("unchecked_transaction()")
     assert body.index("#[cfg(test)]") < body.index('"PRAGMA query_only"') < body.index("unchecked_transaction()")
     assert body.index("if !readonly") < body.index("unchecked_transaction()") < body.index(".conversations(")
+
+
+def test_verified_plain_adapter_selection_inherits_only_existing_stored_list():
+    from universal_userio.adapters import UnifiedChannels, StoredChannelAdapter, ChatGPTWebChannelAdapter
+    with patch.dict(os.environ, {}, clear=True):
+        for name in (None, "mail", "gmail", "email", "telegram", "whatsapp", "matrix", "vk", "yandex", "dion"):
+            actual = UnifiedChannels(None, None, "a").adapter(name)
+            assert type(actual).list is StoredChannelAdapter.list
+        for provider in ("sms", "max", "chatgpt"):
+            assert UnifiedChannels._types[provider].list is not StoredChannelAdapter.list
+        assert ChatGPTWebChannelAdapter.list is not StoredChannelAdapter.list
+    result = reference({"channel":"telegram","limit":1,"user_id":"b"})["body"]
+    assert result["chats"][0]["id"] == "t-new"
+    assert result["warnings"] == [
+        "field user_id is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"
+    ]
+
+
+def test_actual_primary_socket_uses_same_read_snapshot_stored_list_and_tool_receipt():
+    admission = (ROOT / "rust/userio-read-store/src/primary_mcp_admission.rs").read_text()
+    stored_list = SOURCE.read_text()
+    assert "owner_primary_mcp_channels_list_in_snapshot(" in admission
+    assert "StoredHttpStage::PostOuter" in admission
+    assert "tool.name()" in admission
+    assert "inspect_core_read_schema()" in stored_list
+    assert "std::ptr::eq(&self.connection, &**snapshot)" in stored_list
+    # Neither the configured HTTP GET enrichment nor provider registry calls
+    # are substituted for the exact primary StoredChannelAdapter list body.
+    assert "ScopedConversationListEffects" not in stored_list

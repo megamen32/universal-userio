@@ -1,13 +1,14 @@
 //! Exact primary UserIOMcpSurface plain stored userio.channels.list body.
 //! The separate dispatcher has different post-filter semantics and is not
-//! accepted here. No GET admission conversion, provider, ACK, or public route.
+//! accepted here. No GET admission conversion, provider, or ACK. The real
+//! primary transport owns stored-personal admission and snapshot.
 use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 const TOOL: &str = "userio.channels.list";
 
 #[derive(Debug, PartialEq, Eq)]
-enum McpListError {
+pub(crate) enum McpListError {
     Unavailable,
     Unsupported,
     Refused(&'static str),
@@ -215,11 +216,70 @@ impl ReadStore {
             .connection
             .unchecked_transaction()
             .map_err(|_| Unavailable)?;
+        let result = self.project_plain_list_rows(verified.owner, &selection);
+        snapshot.rollback().map_err(|_| Unavailable)?;
+        result
+    }
+
+    /// The actual primary direct personal receiver already holds its same
+    /// verified read capability decision, owner and immutable normalized
+    /// arguments inside the current same-store snapshot. Select only the
+    /// exact legacy UnifiedChannels StoredChannelAdapter list inheritance
+    /// proven by the fixed adapter names; live/provider/search and unproved
+    /// account filters refuse before any content query. The original owner
+    /// query's unqualified joins rely on the reviewed BINARY schema.
+    pub(crate) fn owner_primary_mcp_channels_list_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        arguments: &Value,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, McpListError> {
+        use McpListError::{Refused, Unavailable};
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => return Err(Refused("read_capability_disabled")),
+            ReadCapabilityFact::Unverified => return Err(Unavailable),
+        }
+        let selection = prepare_plain_list(arguments)?;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self
+                .connection
+                .is_readonly("main")
+                .map_err(|_| Unavailable)?
+            || !self
+                .connection
+                .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+                .map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+        // Reobserve the exact existing read schema inside the same read
+        // snapshot (no content/credential rows). It refuses temp shadows
+        // and explicit collations, so no widened owner equality or joins.
+        if !self
+            .inspect_core_read_schema()
+            .map_err(|_| Unavailable)?
+            .issues()
+            .is_empty()
+        {
+            return Err(Unavailable);
+        }
+        self.project_plain_list_rows(owner, &selection)
+    }
+
+    fn project_plain_list_rows(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        selection: &ListSelection,
+    ) -> Result<Value, McpListError> {
+        use McpListError::Unavailable;
         // Channel family and global limit ONLY here; legacy primary surface
         // applies caller conversation IDs and ignored chats after selection.
         let rows = self
             .conversations(
-                verified.owner,
+                owner,
                 selection.source.as_deref(),
                 false,
                 selection.limit,
@@ -251,7 +311,6 @@ impl ReadStore {
             body.insert("channel".into(), json!(public_channel(&row.source)));
             chats.push(Value::Object(body));
         }
-        snapshot.commit().map_err(|_| Unavailable)?;
         Ok(json!({"ok":true,"chats":chats}))
     }
 }

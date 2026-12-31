@@ -720,3 +720,121 @@ fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn actual_primary_channels_list_stored_owner_scope_post_page_filters_and_refusals() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+          ('fictional-other-owner','own-new','own-new','route','telegram','Own new',1,'telegram:10','peer1'),
+          ('fictional-other-owner','own-old','own-old','route','telegram','Own old',2,'telegram:10','peer2'),
+          ('fictional-configured-owner','foreign-only','foreign-only','route','telegram','Foreign only',999,'telegram:10','peer3'),
+          ('fictional-configured-owner','own-new','same-id-foreign','route','telegram','Foreign same id',999,'telegram:10','peer4');
+         INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) VALUES
+          ('fictional-other-owner','telegram','new','own-new','sender','own preview newest',30),
+          ('fictional-other-owner','telegram','old','own-old','sender','own preview older',10),
+          ('fictional-configured-owner','telegram','foreign','foreign-only','sender','foreign only preview',5000),
+          ('fictional-configured-owner','telegram','same','own-new','sender','foreign same id preview',6000);",
+    ).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.channels.list","arguments":arguments}})
+    };
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"channel":"telegram","limit":"2","user_id":"fictional-configured-owner"})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    let structured = &reply.body["result"]["structuredContent"];
+    assert_eq!(
+        structured["chats"],
+        json!([
+            {"id":"own-new","channel":"telegram","title":"Own new","last_message_snippet":"own preview newest","unread":1},
+            {"id":"own-old","channel":"telegram","title":"Own old","last_message_snippet":"own preview older","unread":1},
+        ])
+    );
+    assert_eq!(structured["warnings"], json!(["field user_id is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"]));
+    assert!(!structured.to_string().contains("foreign"));
+
+    // Legacy selection applies the global page LIMIT before post-filters.
+    for args in [
+        json!({"channel":"telegram","limit":1,"conversation_ids":["own-old"]}),
+        json!({"channel":"telegram","limit":1,"ignored_chats":["own-new"]}),
+        json!({"channel":"telegram","conversation_ids":["foreign-only"]}),
+        json!({"channel":"telegram","conversation_ids":[]}),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            reply.body["result"]["structuredContent"],
+            json!({"ok":true,"chats":[]})
+        );
+    }
+    let reply = primary_request(
+        &transport,
+        good,
+        &call(json!({"channel":"telegram","limit":1,"offset":99})),
+        true,
+    );
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply.body["result"]["structuredContent"]["chats"][0]["id"],
+        "own-new"
+    );
+
+    // Distinct live/provider/search and unproved account scope never get
+    // silently redirected to the stored list, and no catalog is advertised.
+    for args in [
+        json!({"channel":"sms"}),
+        json!({"channel":"max"}),
+        json!({"channel":"chatgpt"}),
+        json!({"search":"fictional words"}),
+        json!({"account_ref":"telegram:10"}),
+    ] {
+        let reply = primary_request(&transport, good, &call(args), true);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    let disabled = primary_request(
+        &transport,
+        "Authorization: Bearer fixture-primary-read-disabled\r\n",
+        &call(json!({"channel":"telegram"})),
+        true,
+    );
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"],
+        json!({"ok":false,"error":"read_capability_disabled"})
+    );
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call(json!({})), false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    // Re-check the actual schema in the same list read snapshot rather than
+    // trusting a startup receipt after a later malformed owner collation.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE contact_names RENAME TO old_contact_names;
+        CREATE TABLE contact_names(user_id TEXT COLLATE NOCASE NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,name TEXT NOT NULL,is_explicit INTEGER NOT NULL,PRIMARY KEY(user_id,source,sender));").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call(json!({"channel":"telegram"})), true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}

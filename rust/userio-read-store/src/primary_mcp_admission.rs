@@ -1,4 +1,4 @@
-//! Actual private source receiver for one existing primary MCP stored read.
+//! Actual private source receiver for the finite existing primary MCP stored reads.
 //! Only the explicit loopback raw transport, no default/public listener,
 //! selected external origin, or handler advertisement.
 //! The exact legacy absent-Origin branch does not look up a base URL.
@@ -9,6 +9,7 @@ use crate::{
     auth_startup_config::SelectedAuthStartup,
     configured_auth_match::ProxyRouteEligibility,
     http_credential_dispatch::ObservedHttpCredential,
+    mcp_channels_list::McpListError,
     owner_read_router::{project_capability_status, validate_preference_schema},
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_stored_token::{Scope, StoredGateObservation, VerifiedStoredToken},
@@ -26,11 +27,44 @@ use userio_core::{
     mcp_compaction::compact_tool_result,
     primary_mcp_arguments::normalize_tool_call,
     primary_mcp_transport::{observe_frame_without_origin, FrameHeaders},
-    RestrictionRefusalObservation, StoredRestrictionScope,
+    RestrictionRefusalObservation, StoredHttpStage, StoredRestrictionScope,
 };
 
-const TOOL: &str = "userio.workspace.triage.get";
 const MODERN: &str = "2026-07-28";
+
+#[derive(Clone, Copy)]
+enum PrimaryReadTool {
+    Triage,
+    StoredChannelsList,
+}
+
+impl PrimaryReadTool {
+    fn select(request: &Value) -> Result<Self, NativeReadReply> {
+        match request.pointer("/params/name").and_then(Value::as_str) {
+            Some("userio.workspace.triage.get") => Ok(Self::Triage),
+            Some("userio.channels.list") => Ok(Self::StoredChannelsList),
+            _ => Err(forbidden()),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Triage => "userio.workspace.triage.get",
+            Self::StoredChannelsList => "userio.channels.list",
+        }
+    }
+
+    // Exact ordered keys from the existing legacy ToolSpec. The read-only
+    // normalizer drops unknown fields with an explicit warning; no field can
+    // choose an owner or widen the selected stored adapter scope.
+    fn known_arguments(self) -> &'static str {
+        match self {
+            Self::Triage => "",
+            Self::StoredChannelsList =>
+                "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
+        }
+    }
+}
 
 fn unavailable() -> NativeReadReply {
     NativeReadReply {
@@ -104,7 +138,7 @@ fn direct_personal<'a, 's>(
     }
 }
 
-fn current_receipts(
+fn current_post_receipts(
     store: &ReadStore,
     outer: &VerifiedStoredToken<'_>,
     inner: &VerifiedStoredToken<'_>,
@@ -114,10 +148,40 @@ fn current_receipts(
         return Err(forbidden());
     }
     for receipt in [outer, inner] {
+        // The actual primary POST outer restriction gate precedes reading
+        // its body. A legacy client need not declare a tool name in headers.
+        // Recheck the retained matching PersonalFull identities and exact
+        // same connection without pretending a tool was selected yet.
+        match receipt.observe_http_refusal(
+            &store.connection,
+            now,
+            StoredHttpStage::PostOuter,
+            "/mcp",
+        ) {
+            Ok(StoredGateObservation::Observed(
+                RestrictionRefusalObservation::NoRefusalObserved,
+            )) if matches!(receipt.metadata().scope(), Scope::PersonalFull) => (),
+            _ => return Err(unavailable()),
+        }
+    }
+    Ok(())
+}
+
+fn current_receipts(
+    store: &ReadStore,
+    outer: &VerifiedStoredToken<'_>,
+    inner: &VerifiedStoredToken<'_>,
+    now: f64,
+    tool: PrimaryReadTool,
+) -> Result<(), NativeReadReply> {
+    if outer.metadata() != inner.metadata() {
+        return Err(forbidden());
+    }
+    for receipt in [outer, inner] {
         // This rechecks the exact stored token digest, current restrictions
         // and connection pointer. Negative gate completion is required in
         // addition to the prior positive verified PersonalFull match.
-        match receipt.observe_mcp_tail_refusal(&store.connection, now, TOOL) {
+        match receipt.observe_mcp_tail_refusal(&store.connection, now, tool.name()) {
             Ok(StoredGateObservation::Observed(
                 RestrictionRefusalObservation::NoRefusalObserved,
             )) if matches!(receipt.metadata().scope(), Scope::PersonalFull) => (),
@@ -138,10 +202,12 @@ fn read_gate(db: &Connection, user: &str) -> Result<bool, NativeReadReply> {
     Ok(project_capability_status(raw.as_deref()))
 }
 
-fn read_triage_body(
+fn read_primary_body(
     store: &ReadStore,
     outer: &VerifiedStoredToken<'_>,
     inner: &VerifiedStoredToken<'_>,
+    tool: PrimaryReadTool,
+    arguments: &Value,
 ) -> Result<Value, NativeReadReply> {
     // Existing retained actual readonly connection only, never a new store
     // opened using request inputs.
@@ -157,41 +223,63 @@ fn read_triage_body(
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
     let result: Result<(Value, bool), NativeReadReply> = (|| {
-        current_receipts(store, outer, inner, current_time()?)?;
+        current_receipts(store, outer, inner, current_time()?, tool)?;
         let owner =
             AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or_else(unavailable)?;
         let read = read_gate(&snapshot, owner.user_id())?;
         let body = if read {
-            let settings = store
-                .owner_workspace_triage_settings_in_snapshot(
-                    &owner,
-                    ReadCapabilityFact::Enabled,
-                    &snapshot,
-                )
-                .map_err(|_| unavailable())?;
-            json!({"ok":true,"settings":settings})
+            match tool {
+                PrimaryReadTool::Triage => {
+                    let settings = store
+                        .owner_workspace_triage_settings_in_snapshot(
+                            &owner,
+                            ReadCapabilityFact::Enabled,
+                            &snapshot,
+                        )
+                        .map_err(|_| unavailable())?;
+                    json!({"ok":true,"settings":settings})
+                }
+                PrimaryReadTool::StoredChannelsList => {
+                    // Exact legacy primary plain-list selection, not the
+                    // separate richer configured HTTP GET enrichment.
+                    match store.owner_primary_mcp_channels_list_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        arguments,
+                        &snapshot,
+                    ) {
+                        Ok(body) => body,
+                        Err(McpListError::Invalid(reason) | McpListError::Refused(reason)) => {
+                            json!({"ok":false,"error":reason})
+                        }
+                        Err(McpListError::Unsupported) => return Err(forbidden()),
+                        Err(McpListError::Unavailable) => return Err(unavailable()),
+                    }
+                }
+            }
         } else {
-            // Exact legacy required read capability failure, not a settings
-            // object. No owner triage SQL executes on this branch.
+            // Exact legacy required read capability failure; no triage or
+            // conversations SQL, selection, provider or content on this branch.
             json!({"ok":false,"error":"read_capability_disabled"})
         };
-        current_receipts(store, outer, inner, current_time()?)?;
+        current_receipts(store, outer, inner, current_time()?, tool)?;
         Ok((body, read))
     })();
     snapshot.rollback().map_err(|_| unavailable())?;
     let (body, read) = result?;
     // Refuse a stale token or changed preference observed after rollback
     // before serializing any private data.
-    current_receipts(store, outer, inner, current_time()?)?;
+    current_receipts(store, outer, inner, current_time()?, tool)?;
     if read_gate(&store.connection, inner.metadata().owner_id())? != read {
         return Err(unavailable());
     }
-    current_receipts(store, outer, inner, current_time()?)?;
+    current_receipts(store, outer, inner, current_time()?, tool)?;
     Ok(body)
 }
 
 fn response(
     request: &Value,
+    tool: PrimaryReadTool,
     mut body: Value,
     ignored: &[String],
     compact: bool,
@@ -199,11 +287,14 @@ fn response(
     if !ignored.is_empty() {
         body["warnings"] = json!(ignored
             .iter()
-            .map(|name| format!("field {name} is unknown and was ignored; known: "))
+            .map(|name| format!(
+                "field {name} is unknown and was ignored; known: {}",
+                tool.known_arguments()
+            ))
             .collect::<Vec<_>>());
     }
     if compact {
-        body = compact_tool_result(Some(TOOL), &body).ok_or_else(unavailable)?;
+        body = compact_tool_result(Some(tool.name()), &body).ok_or_else(unavailable)?;
     }
     let mut result = json!({
         "content":[{"type":"text","text":body.to_string()}],
@@ -287,7 +378,7 @@ impl NativeReadRuntimeHandle {
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
         let inner = direct_personal(&inner)?;
-        current_receipts(store, outer, inner, now)?;
+        current_post_receipts(store, outer, inner, now)?;
         // Both actual direct stored PersonalFull receipts must match before
         // waiting for the remainder of the same single-use TCP body.
         drop(headers);
@@ -309,23 +400,23 @@ impl NativeReadRuntimeHandle {
             received.body(),
         )
         .map_err(|_| invalid_frame())?;
-        if request.pointer("/params/name").and_then(Value::as_str) != Some(TOOL) {
-            return Err(forbidden());
-        }
+        let tool = PrimaryReadTool::select(&request)?;
         // Immutable exact framed request and actual verified PersonalFull
         // receipt supply the schema and fixed read scope. No owner in args.
         let (arguments, ignored) =
             normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
                 .map_err(|_| invalid_frame())?;
-        if arguments.as_object().is_none_or(|args| !args.is_empty()) {
-            return Err(forbidden());
+        match (tool, arguments.as_object()) {
+            (PrimaryReadTool::Triage, Some(args)) if args.is_empty() => (),
+            (PrimaryReadTool::StoredChannelsList, Some(_)) => (),
+            _ => return Err(forbidden()),
         }
         if !inbound.proves_no_inbound_match_for(policy) {
             return Err(unavailable());
         }
-        let body = read_triage_body(store, outer, inner)?;
+        let body = read_primary_body(store, outer, inner, tool, &arguments)?;
         let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
-        response(&request, body, &ignored, compact)
+        response(&request, tool, body, &ignored, compact)
     }
 }
 
