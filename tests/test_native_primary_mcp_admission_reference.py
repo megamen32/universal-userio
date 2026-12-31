@@ -72,6 +72,7 @@ def test_native_exact_binary_owner_sql_does_not_inherit_column_collation():
 def test_primary_source_uses_pending_socket_in_explicit_feature_listener_only():
     source = (ROOT / "rust/userio-read-store/src/primary_mcp_admission.rs").read_text()
     bridge = (ROOT / "rust/userio-read-store/src/native_raw_configured_transport.rs").read_text()
+    dispatch = (ROOT / "rust/userio-read-store/src/native_raw_configured_dispatch.rs").read_text()
     listener = (ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
     # Existing real receive, two ordered principal resolutions, body then
     # verified same-store snapshot/normalized fixed tool read; no base or proxy.
@@ -81,7 +82,7 @@ def test_primary_source_uses_pending_socket_in_explicit_feature_listener_only():
     assert "ProxyRouteEligibility::Allowed" not in source
     assert "observe_frame_without_origin" in source
     assert "owner_workspace_triage_settings_in_snapshot" in source
-    assert "serve_private_primary_mcp_pending(policy, pending)" in bridge
+    assert "serve_private_primary_mcp_pending(policy, pending)" in dispatch
     assert "receive_dispatch_raw(stream)" in bridge
     assert listener.count("runtime.receive_dispatch_request(&mut stream)") == 1
     assert "serve_dispatch_received(request)" in listener
