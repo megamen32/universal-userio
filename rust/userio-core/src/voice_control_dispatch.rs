@@ -56,6 +56,34 @@ pub fn decode_control_request(line:&[u8])->Result<(ControlRoute,Value),ControlEr
     Ok((route,value))
 }
 
+/// Existing private worker pipe frames: caller keeps the original bytes and
+/// actual process/writer, and the admitted worker owns all account authority.
+pub fn validate_voice_transport_frame(mode: &str, line: &[u8]) -> Result<(), &'static str> {
+    let capacity = match mode {
+        "matrix_control" => "Matrix control exceeds limit",
+        "matrix_event" => "Matrix transport event exceeds limit",
+        "telegram_control" => "Telegram input exceeds limit",
+        "telegram_event" => "Telegram event exceeds limit",
+        _ => return Err("unknown voice transport frame"),
+    };
+    if line.is_empty() || line.len() > MAX_LINE {
+        return Err(capacity);
+    }
+    let value: Value = serde_json::from_slice(line).map_err(|_| "invalid voice transport JSON")?;
+    let kind = value.get("type").and_then(Value::as_str);
+    match mode {
+        "matrix_control" if kind != Some("matrix_crypto_result") => {
+            Err("unsupported Matrix control frame")
+        }
+        "telegram_control"
+            if !matches!(kind, Some("rpc_result" | "telegram_update" | "hangup")) =>
+        {
+            Err("unsupported Telegram control frame")
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[path = "voice_control_dispatch_tests.rs"]
 mod tests;

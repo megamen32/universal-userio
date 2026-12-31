@@ -26,3 +26,24 @@ fn malformed_nonobject_unhashable_action_and_framing_refuse() {
     }
     assert!(decode_control_request(&vec![b' ';MAX_LINE+1]).is_err());
 }
+
+#[test]
+fn existing_worker_pipe_frames_validate_only_accepted_types_and_keep_limit() {
+    for kind in ["rpc_result", "telegram_update", "hangup"] {
+        let raw = format!(r#"{{"type":"{kind}"}}"#);
+        assert!(validate_voice_transport_frame("telegram_control", raw.as_bytes()).is_ok());
+        assert!(validate_voice_transport_frame("matrix_control", raw.as_bytes()).is_err());
+    }
+    assert!(validate_voice_transport_frame(
+        "matrix_control",
+        b"{\"type\":\"matrix_crypto_result\"}\r\n"
+    )
+    .is_ok());
+    assert!(validate_voice_transport_frame("telegram_event", b"[]\n").is_ok());
+    assert!(validate_voice_transport_frame("matrix_event", b"invalid").is_err());
+    let mut raw = vec![b' '; 65535];
+    raw.push(b'0');
+    assert!(validate_voice_transport_frame("matrix_event", &raw).is_ok());
+    raw.push(b'\n');
+    assert!(validate_voice_transport_frame("matrix_event", &raw).is_err());
+}

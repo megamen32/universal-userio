@@ -1092,6 +1092,12 @@ fn voice_session_policy(mode:Option<&str>,prepared:bool,qa:bool,host:bool,matrix
     userio_core::voice_session_policy(mode,prepared,qa,host,matrix,provider,dot)
 }
 
+#[pyfunction]
+fn voice_transport_frame(mode:&str,raw:&Bound<'_,PyBytes>)->PyResult<bool>{
+    userio_core::validate_voice_transport_frame(mode,raw.as_bytes()).map_err(PyValueError::new_err)?;
+    Ok(true)
+}
+
 /// Actual admitted private control line, no socket or caller authority.
 #[pyfunction]
 fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
@@ -1116,6 +1122,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
     module.add_function(wrap_pyfunction!(voice_recognized_segments, module)?)?;
     module.add_class::<NativeVoiceTranscriptionCursor>()?;

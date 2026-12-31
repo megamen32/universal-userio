@@ -3073,6 +3073,8 @@ class CallController:
             duration = call.get('max_seconds')
             if type(duration) is not int or not 30 <= duration <= 600:
                 raise ValueError('invalid Matrix transport duration')
+            from universal_userio.voice.agentcall_transport_frames import transport_frame_gate
+            validate_frame=transport_frame_gate()
             env = dict(os.environ, PYTHONPATH='/opt/universal-userio/src',
                        USERIO_MATRIX_RTC_AUTH_URL=str(request['rtc_auth_url']))
             process = await asyncio.create_subprocess_exec(
@@ -3084,17 +3086,14 @@ class CallController:
                 while True:
                     line = await reader.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Matrix control exceeds limit')
-                    if json.loads(line).get('type') != 'matrix_crypto_result':
-                        raise ValueError('unsupported Matrix control frame')
+                    validate_frame('matrix_control',line)
                     process.stdin.write(line); await process.stdin.drain()
                 process.stdin.close()
             async def relay():
                 while True:
                     line = await process.stdout.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Matrix transport event exceeds limit')
-                    json.loads(line)  # Only the fixed worker's JSONL event contract.
+                    validate_frame('matrix_event',line)
                     writer.write(line); await writer.drain()
                 await process.wait()
             forward = asyncio.create_task(relay())
@@ -3172,6 +3171,8 @@ class CallController:
             raise
         process = upstream = downstream = None
         try:
+            from universal_userio.voice.agentcall_transport_frames import transport_frame_gate
+            validate_frame=transport_frame_gate()
             process = await asyncio.create_subprocess_exec(
                 '/opt/universal-userio/telegram-call-runtime/bin/python', '-m',
                 'universal_userio.telegram_call_worker', stdin=asyncio.subprocess.PIPE,
@@ -3183,18 +3184,14 @@ class CallController:
                 while True:
                     line = await reader.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Telegram input exceeds limit')
-                    frame = json.loads(line)
-                    if frame.get('type') not in {'rpc_result','telegram_update','hangup'}:
-                        raise ValueError('unsupported Telegram control frame')
+                    validate_frame('telegram_control',line)
                     process.stdin.write(line); await process.stdin.drain()
                 process.stdin.close()
             async def receive():
                 while True:
                     line = await process.stdout.readline()
                     if not line: break
-                    if len(line)>65536: raise ValueError('Telegram event exceeds limit')
-                    json.loads(line)
+                    validate_frame('telegram_event',line)
                     writer.write(line); await writer.drain()
                 await process.wait()
             upstream, downstream = asyncio.create_task(send()), asyncio.create_task(receive())
