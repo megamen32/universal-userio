@@ -18,6 +18,12 @@ from test_voice_engine_fast_agent import isolate_voice_engine
 PCM=struct.pack("<160h",*range(160))
 
 
+def fixture_digital_silence(pcm):
+    # Transport tests simulate the selected native module. Preserve the independently
+    # tested legacy audioop oracle for this required pure companion.
+    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
+
+
 @pytest.fixture
 def config(monkeypatch):
     monkeypatch.delenv("SSL_CERT_FILE",raising=False)
@@ -29,6 +35,7 @@ def config(monkeypatch):
 
 def select(monkeypatch,transport=None):
     module=types.SimpleNamespace(evaluate=lambda _:None,
+        voice_digital_silence=fixture_digital_silence,
         speech_pcm_resample=lambda data,source,target,state:audioop.ratecv(data,2,1,source,target,state))
     if transport is not None:module.speech_stt_http=transport
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","rust")

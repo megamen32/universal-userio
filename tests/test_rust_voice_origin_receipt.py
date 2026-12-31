@@ -44,8 +44,13 @@ def backend(request,monkeypatch):
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION",request.param)
     monkeypatch.setenv("AGENTCALL_STT_WARM_SECONDS","0")
     if request.param=="rust":
+        def terminal_plan(reason, host_answered, explicit):
+            # Real AudioSocket fixture exits before attaching any call authority.
+            assert (reason, host_answered, explicit) == ("audio_socket_closed", None, False)
+            return None, "none"
         monkeypatch.setitem(sys.modules,"_userio_core",types.SimpleNamespace(evaluate=lambda _:None,
-            voice_gateway_lifecycle=TrackingLifecycle,voice_prepared_registry=lambda:state))
+            voice_gateway_lifecycle=TrackingLifecycle,voice_prepared_registry=lambda:state,
+            voice_terminal_plan=terminal_plan))
     return request.param,state
 
 

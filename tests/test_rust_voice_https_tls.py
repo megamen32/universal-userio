@@ -11,7 +11,7 @@ import pytest
 import test_voice_engine_fast_agent as fixtures
 from test_voice_engine_fast_agent import isolate_voice_engine
 from test_rust_voice_qwen_warm_http import fixture_wav,PCM as TTS_PCM
-from test_rust_voice_stt_http import PCM as STT_PCM
+from test_rust_voice_stt_http import PCM as STT_PCM,fixture_digital_silence
 from test_rust_voice_stt_sse import Stream
 
 
@@ -42,6 +42,7 @@ def install(monkeypatch):
     def site(*args):
         seen.append(("site",args));return 200,wav
     module=types.SimpleNamespace(evaluate=lambda _:None,
+        voice_digital_silence=fixture_digital_silence,
         speech_pcm_resample=lambda data,source,target,state:audioop.ratecv(data,2,1,source,target,state),
         speech_wav_decode=lambda raw:(TTS_PCM,24000),
         speech_stt_http=stt,speech_stt_http_stream=sse,speech_warm_tts_http=warm,speech_qwen_site_http=site)

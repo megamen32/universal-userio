@@ -12,7 +12,7 @@ import wave
 import pytest
 import test_voice_engine_fast_agent as fixtures
 from test_voice_engine_fast_agent import isolate_voice_engine
-from test_rust_voice_stt_http import config,PCM
+from test_rust_voice_stt_http import config,PCM,fixture_digital_silence
 
 
 class Stream:
@@ -31,6 +31,7 @@ class Stream:
 
 def select(monkeypatch,transport=None):
     module=types.SimpleNamespace(evaluate=lambda _:None,
+        voice_digital_silence=fixture_digital_silence,
         speech_pcm_resample=lambda data,source,target,state:audioop.ratecv(data,2,1,source,target,state))
     if transport is not None:module.speech_stt_http_stream=transport
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","rust")
