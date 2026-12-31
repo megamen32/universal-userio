@@ -40,8 +40,12 @@ class McpHttpEndpoint:
             "params": {"endpoint": "/mcp", "username": principal.username},
         }
         yield sse_message(ready)
+        if principal.hidden_chats:
+            return
         event = self._subscriptions.wait(principal.user_id, timeout=timeout)
-        if event is not None:
+        current = (self._surface._store.authenticate_token_id(principal.token_id)
+                   if principal.token_id else principal)
+        if event is not None and current is not None and not current.hidden_chats:
             yield sse_message(event)
 
     @staticmethod

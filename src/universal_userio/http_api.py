@@ -506,6 +506,12 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             presented = self.headers.get('Authorization', '')
+            bearer = (service._store.authenticate_token(presented.removeprefix("Bearer ").strip())
+                      if path != "/mcp" and presented.startswith("Bearer ") else None)
+            if bearer is not None and bearer.hidden_chats:
+                self.close_connection = True
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if path.startswith('/v1/account-links/'):
                 from .account_links import handle
                 handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
@@ -565,7 +571,11 @@ def handler(
             if path == "/mcp" and not self._mcp_origin_allowed():
                 self._reply(403, {"error": "origin_not_allowed"})
                 return
-            restricted = self._principal()
+            restricted = bearer if bearer is not None else self._principal()
+            if restricted is not None and restricted.hidden_chats and path != "/mcp":
+                self.close_connection = True
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if path == "/v1/questions/operation":
                 # The existing service token plus saved dot account binding
                 # identifies the dot holder. No send API or new credentials.
@@ -1113,6 +1123,16 @@ def handler(
                     except (ValueError, OSError, RuntimeError):
                         self._reply(502, {"error": "Проверочный webhook не доставлен. Проверьте адрес и повторите."}); return
                     self._reply(200, {"ok": True, "message": "Проверочное событие доставлено."}, {"Cache-Control": "no-store"})
+                    return
+                if path.startswith("/v1/personal-tokens/") and path.endswith("/hidden-chats"):
+                    if principal.service_account or principal.read_only or principal.messenger_accounts is not None:
+                        raise PermissionError("personal login required")
+                    token_id = unquote(path.removeprefix("/v1/personal-tokens/").removesuffix("/hidden-chats"))
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"hidden_chats"}:
+                        raise ValueError("hidden_chats list required")
+                    self._reply(200, personal_tokens.update_hidden_chats(user_id, token_id, payload["hidden_chats"]),
+                                headers={"Cache-Control": "no-store"})
                     return
                 if path.startswith('/v1/personal-tokens/') and path.endswith('/permissions'):
                     if principal.service_account:
@@ -2074,6 +2094,9 @@ def handler(
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -2116,12 +2139,63 @@ def handler(
             except (RuntimeError, OSError):
                 self._reply(502, {"error": "Не удалось подтвердить изменение. Обновите диалог перед повтором."})
 
+        def _connection_http_read(self, principal, path, query) -> None:
+            from .connection_visibility import CLOSED, SCOPE_DENIED
+            if path == "/v1/accounts":
+                name, args = "userio.accounts.list", {}
+            elif path in {"/v1/conversations", "/v1/search"}:
+                searching = path == "/v1/search"
+                name = "userio.channels.search" if searching else "userio.channels.list"
+                args = {target: query[key][0] for key, target in (
+                    ("source", "channel"), ("account_ref", "account_ref"), ("q", "query"),
+                    ("match_type", "match_type"), ("scope", "scope"), ("mode", "mode"),
+                ) if key in query}
+                if "conversation_ids" in query:
+                    args["conversation_ids"] = query["conversation_ids"][0].split(",")
+                try:
+                    for key in ("limit", "offset"):
+                        if key in query:
+                            args[key] = int(query[key][0])
+                except ValueError:
+                    self._reply(400, {"error": "invalid limit or offset"})
+                    return
+            elif path == "/v1/inbox":
+                name, args = "userio.inbox.list_new", {"channel": query.get("channel", [None])[0]}
+            elif path == "/v1/workspace/events":
+                name, args = "userio.workspace.poll", {}
+                try:
+                    args = {key: int(values[0]) for key, values in query.items()
+                            if key in {"after", "limit"} and len(values) == 1}
+                    if len(args) != len(query):
+                        raise ValueError
+                except ValueError:
+                    self._reply(400, {"error": "invalid workspace event query"})
+                    return
+            elif path.startswith("/v1/conversations/"):
+                chat, _, tail = path.removeprefix("/v1/conversations/").partition("/")
+                cid = service._store.resolve_conversation_id(unquote(chat), user_id=principal.user_id)
+                if cid in principal.hidden_chats or tail:
+                    self._reply(403, {"error": CLOSED if cid in principal.hidden_chats else SCOPE_DENIED})
+                    return
+                name, args = "userio.conversation.get", {"conversation_id": cid}
+            else:
+                self._reply(403, {"error": SCOPE_DENIED})
+                return
+            result = surface.dispatch(name, args, principal=principal)
+            if path == "/v1/conversations" and result.get("ok"):
+                result = {"conversations": result["chats"]}
+            success = "error" not in result
+            self._reply(200 if success else 403, result, {"Cache-Control": "no-store"})
+
         def do_GET(self) -> None:  # noqa: N802
             if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             query = parse_qs(urlparse(self.path).query)
             requested_path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._connection_http_read(restricted, requested_path, query)
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -2226,7 +2300,9 @@ def handler(
                 ready = {"jsonrpc": "2.0", "method": "userio/ready", "params": {"endpoint": "/mcp", "username": principal.username}}
                 self.wfile.write(sse_message(ready)); self.wfile.flush()
                 event = subscriptions.wait(principal.user_id, timeout=30.0)
-                if event is not None:
+                current = (service._store.authenticate_token_id(principal.token_id)
+                           if principal.token_id else principal)
+                if event is not None and current is not None and not current.hidden_chats:
                     self.wfile.write(sse_message(event)); self.wfile.flush()
                 return
             if requested_path == "/login":
@@ -3139,6 +3215,9 @@ def handler(
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
