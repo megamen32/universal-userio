@@ -301,7 +301,9 @@ class QuestionCalls:
     async def listen(self, inbox: asyncio.Queue, hung: asyncio.Event) -> dict:
         """One DTMF digit, one recognised utterance, silence or hangup; bounded."""
         loop = asyncio.get_running_loop()
-        deadline, said = loop.time() + self.settings.listen_seconds, Utterance()
+        from universal_userio.voice.agentcall_question_listen import create_question_utterance
+        deadline = loop.time() + self.settings.listen_seconds
+        said = create_question_utterance(Utterance, endpoint, self.settings)
         while not (hung.is_set() and inbox.empty()):
             try:
                 kind, data = await asyncio.wait_for(inbox.get(), deadline - loop.time())
@@ -310,16 +312,21 @@ class QuestionCalls:
             if kind == 'hangup':
                 inbox.put_nowait((kind, data))  # stays hung up for the next step
                 return {'event': 'hangup'}
-            if kind == 'dtmf' and data:
-                return {'event': 'input', 'method': 'dtmf', 'value': data}
-            said, ended = endpoint(said, data, self.settings)
-            if ended:
-                text, said = await self.recognise(said.pcm), Utterance()
+            if kind == 'dtmf':
+                if data:
+                    return {'event': 'input', 'method': 'dtmf', 'value': data}
+                # An empty/non-ASCII digit from the existing wire decoder
+                # is no input, not a PCM frame.
+                continue
+            pcm = said.push(data)
+            if pcm is not None:
+                text = await self.recognise(pcm)
                 if text:
                     return {'event': 'input', 'method': 'speech', 'value': text}
         if hung.is_set() and inbox.empty():
             return {'event': 'hangup'}
-        text = await self.recognise(said.pcm) if said.pcm else ''
+        remaining = said.pending_pcm()
+        text = await self.recognise(remaining) if remaining else ''
         return {'event': 'input', 'method': 'speech', 'value': text} if text else {'event': 'silence'}
 
     async def recognise(self, pcm: bytes) -> str:

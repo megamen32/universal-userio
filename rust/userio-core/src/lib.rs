@@ -108,6 +108,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_question_utterance;
+pub use voice_question_utterance::VoiceQuestionUtterance;
 mod voice_question_admission;
 pub use voice_question_admission::voice_question_admission;
 mod voice_question_readback;
