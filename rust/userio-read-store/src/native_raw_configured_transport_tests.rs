@@ -3341,6 +3341,11 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
         ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;").unwrap();
     db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read';
       CREATE TABLE user_search_settings(user_id TEXT PRIMARY KEY, qdrant_url TEXT NOT NULL DEFAULT '',qdrant_collection TEXT NOT NULL DEFAULT '',embedding_url TEXT NOT NULL DEFAULT '',embedding_model TEXT NOT NULL DEFAULT '',dimensions INTEGER NOT NULL DEFAULT 2048);
+      ALTER TABLE user_search_settings ADD COLUMN enabled TEXT DEFAULT '0';
+      ALTER TABLE user_search_settings ADD COLUMN qdrant_token TEXT DEFAULT '';
+      ALTER TABLE user_search_settings ADD COLUMN embedding_token TEXT DEFAULT '';
+      ALTER TABLE user_search_settings ADD COLUMN priority_conversations TEXT DEFAULT '';
+      ALTER TABLE user_search_settings ADD COLUMN limits_json TEXT DEFAULT '{}';
       CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,kind TEXT,message_rowid INTEGER UNIQUE,text TEXT);
       CREATE VIRTUAL TABLE search_fts USING fts5(text,tokenize='trigram');
       CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT,content_type TEXT,filename TEXT,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));
@@ -3373,6 +3378,10 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
     assert_eq!(payload["scope"],"message");
     assert_eq!(payload["semantic"]["available"], false);
     let rest=|target:&str|transport.serve_received(request(&transport,"GET",target,&headers).unwrap()).unwrap();
+    let settings=rest("/v1/search/settings");
+    assert_eq!(settings.status,200);assert_eq!(settings.body,json!({"enabled":false,"qdrant_url":"","qdrant_collection":"","embedding_url":"","embedding_model":"","dimensions":0,"priority_conversations":[],"has_qdrant_key":false,"has_embedding_key":false,"limits":{}}));
+    let index=rest("/v1/search/index");
+    assert_eq!(index.status,200);assert_eq!(index.body["text"],json!({"messages":2,"conversations":1,"exact":true}));assert_eq!(index.body["semantic"],json!({"available":false,"reason":"not_configured","enabled":false,"collection":"","model":""}));assert_eq!(index.body["scope"],json!({"conversation_ids":[]}));assert_eq!(index.body["text_only"],true);
     let exact=rest("/v1/search?q=alpha+beta&scope=message&mode=text&match_type=exact");
     assert_eq!(exact.status,200);assert_eq!(exact.body["scope"],"message");
     assert_eq!(exact.body["results"][0]["message_id"],"owned-hit");
