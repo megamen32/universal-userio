@@ -105,6 +105,11 @@ def native_whatsapp_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_vk_history_reader_for(evaluate):
+    selected = _native_companion_for(evaluate, "vk_history")
+    return selected[1] if selected is not None else None
+
+
 def native_sms_original_status_reader_for(evaluate):
     """Fixed private SMS journal GET companion of the selected runtime."""
     selected = _native_companion_for(evaluate, "sms_original_status")

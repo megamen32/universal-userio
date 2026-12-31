@@ -573,6 +573,35 @@ fn whatsapp_text_send(
     .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_whatsapp_send_unknown"))
 }
 
+/// Fixed history request using the already-authorized personal VK client token.
+#[pyfunction]
+fn vk_history<'py>(
+    py: Python<'py>,
+    token: &str,
+    peer_id: i64,
+    count: u32,
+    offset: u64,
+) -> PyResult<Bound<'py, PyAny>> {
+    use userio_provider_http::vk_history::{read_history, HistoryHttpError};
+    let result = py
+        .detach(|| read_history(token, peer_id, count, offset))
+        .map_err(|error| match error {
+            HistoryHttpError::Configuration => {
+                pyo3::exceptions::PyValueError::new_err("VK history request is invalid")
+            }
+            HistoryHttpError::TooLarge => {
+                pyo3::exceptions::PyValueError::new_err("слишком большой ответ VK")
+            }
+            HistoryHttpError::Transport => {
+                pyo3::exceptions::PyRuntimeError::new_err("VK API временно недоступен")
+            }
+            HistoryHttpError::InvalidResponse => {
+                pyo3::exceptions::PyRuntimeError::new_err("VK API вернул некорректный ответ")
+            }
+        })?;
+    to_python(py, result)
+}
+
 /// Existing SMS gateway original-status GET: hashes only, never raw SMS body.
 #[pyfunction]
 fn sms_original_status<'py>(
@@ -792,6 +821,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
+    module.add_function(wrap_pyfunction!(vk_history, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;

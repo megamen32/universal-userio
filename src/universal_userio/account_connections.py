@@ -847,7 +847,11 @@ def _vk_personal_client(service, conversation, user_id, *, for_send=True):
     secret=ConnectorSecrets().load(account['credential_ref'],user_id=user_id,provider='vk')
     if (secret.get('kind'),secret.get('account_id'),secret.get('user_id'),secret.get('vk_user_id'))!=('personal',account_ref,user_id,account_ref[3:]):
         raise ValueError('VK credential account binding mismatch')
-    return VKPersonalClient(secret['access_token']),int(account_ref[3:])
+    from .rust_core_binding import native_vk_history_reader_for, store_read_evaluator
+    reader = native_vk_history_reader_for(store_read_evaluator(service._store))
+    client = (VKPersonalClient(secret['access_token'], native_history_reader=reader)
+              if reader is not None else VKPersonalClient(secret['access_token']))
+    return client,int(account_ref[3:])
 
 
 def prepare_vk_reply(service, conversation, draft, *, user_id):
