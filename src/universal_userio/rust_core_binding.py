@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_turn_stream_state_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_turn_stream_state")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_speech_chunk_budget_for(evaluate):
     selected = _native_companion_for(evaluate, "voice_speech_chunk_budget")
     return selected[1] if selected is not None else None

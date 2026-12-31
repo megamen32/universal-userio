@@ -3886,16 +3886,14 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     loop = asyncio.get_running_loop()
     reply_stream = getattr(brain, 'reply_stream', None)
     speed = getattr(getattr(speech, 'config', None), 'speech_speed', None)
-    speech_open = True
     timing = {}
     turn_started=time.monotonic()
     from universal_userio.voice.agentcall_speech_chunk_budget import create_speech_chunk_budget
     chunk_budget=create_speech_chunk_budget()
-    queued_audio_seconds = 0.0
-    current_audio_seconds = 0.0
-    playback_end_at = 0.0
+    from universal_userio.voice.agentcall_turn_stream_state import create_turn_stream_state
+    turn_state=create_turn_stream_state(turn_started)
     def phrase_ready(phrase):
-        if not speech_open:
+        if not turn_state.open:
             return
         spoken = text_for_speech(phrase)
         if spoken:
@@ -3951,7 +3949,6 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
             _log(f'call={call_id} detached voice turn failed: {call_error_detail(error)}')
 
     async def tts():
-        nonlocal queued_audio_seconds
         pending_phrase = None
         try:
             while True:
@@ -3959,12 +3956,12 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 pending_phrase = None
                 if phrase is None:
                     return
-                if not speech_open or hung_up.is_set() or stop_playback.is_set():
+                if not turn_state.open or hung_up.is_set() or stop_playback.is_set():
                     continue
                 finished = False
                 is_progress = isinstance(phrase, SpokenProgress)
                 if chunk_budget.may_coalesce(is_progress):
-                    coverage = max(0.0, playback_end_at-time.monotonic()) + current_audio_seconds + queued_audio_seconds
+                    coverage=turn_state.coverage(time.monotonic())
                     target = chunk_budget.target_chars(coverage)
                     while len(phrase) < target and not phrases.empty():
                         following = phrases.get_nowait()
@@ -3989,7 +3986,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 pcm = await asyncio.to_thread(live_tempo, pcm, playback_speed, output_rate)
                 duration = pcm_playback_seconds(pcm,playback_speed)
                 chunk_budget.observe(len(phrase), duration, time.monotonic()-render_started)
-                queued_audio_seconds += duration
+                turn_state.add_audio(duration)
                 await bounded_put(audio, (phrase, pcm, duration), 'assistant audio')
                 content_ready.set()
                 if finished:
@@ -4002,9 +3999,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         told = 0
         while not hung_up.is_set() and not stop_playback.is_set():
             await asyncio.sleep(0.5)
-            quiet = time.monotonic() - max(turn_started, playback_end_at)
-            if (quiet >= SILENCE_SECONDS and phrases.empty() and audio.empty()
-                    and not current_audio_seconds and not queued_audio_seconds):
+            if turn_state.quiet_due(time.monotonic(),SILENCE_SECONDS,phrases.empty(),audio.empty()):
                 phrases.put_nowait(SpokenProgress(WAITING_WORDS[told % len(WAITING_WORDS)]))
                 told += 1
                 await asyncio.sleep(SILENCE_SECONDS)
@@ -4028,16 +4023,13 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
             if item is None:
                 break
             phrase, pcm, duration = item
-            queued_audio_seconds = max(0.0, queued_audio_seconds-duration)
-            current_audio_seconds = duration
+            turn_state.take_audio(duration)
             await wait_for_reply_start()
             if not hung_up.is_set() and not stop_playback.is_set():
                 await broker.emit(safe_event('transcript_final', call_id, speaker='agent', text=phrase,
                     **({'phase':'progress'} if isinstance(phrase,SpokenProgress) else {}), **peer_fields))
                 def playback_started():
-                    nonlocal playback_end_at, current_audio_seconds
-                    current_audio_seconds = 0.0
-                    playback_end_at = time.monotonic()+duration
+                    turn_state.playback_started(time.monotonic(),duration)
                     if isinstance(phrase,SpokenProgress):
                         if 'progress_pcm' not in timing:
                             timing['progress_pcm'] = time.monotonic()
@@ -4048,13 +4040,13 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                         first_pcm_sent()
                 await send_pcm_stream(writer, iter((pcm,)), hung_up, stop_playback,
                                       speed=speed, on_first_pcm=playback_started)
-                playback_end_at = time.monotonic()
-            current_audio_seconds = 0.0
+                turn_state.playback_finished(time.monotonic())
+            turn_state.discard_current()
         await tts_task
         # Explicit interruption stops speech, not an admitted native MCP turn.
         return await model_task
     finally:
-        speech_open = False
+        turn_state.close()
         if company_task is not None:
             company_task.cancel()
         # Release a callback already blocked on the finite assistant queue.
