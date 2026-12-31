@@ -68,3 +68,60 @@ fn denied_without_schema_and_inconsistent_winner_refused() {
         Err(SecretaryEventMetadataError::IncoherentStoredFacts)
     ));
 }
+
+#[test]
+fn status_only_latest_order_and_no_event_without_schema() {
+    let store = fixture();
+    let a = AdmittedOwner::from_admission("a").unwrap();
+    // Existing fixture has no child status tables: the no-event call must not
+    // touch either table, while a present event fails rather than guessing.
+    let empty = store
+        .secretary_latest_status_metadata(&a, ReadCapabilityFact::Enabled, "chain")
+        .unwrap();
+    assert!(empty.conversation.event.is_none() && empty.triage.is_none() && empty.deep.is_none());
+    assert!(store
+        .secretary_latest_status_metadata(&a, ReadCapabilityFact::Enabled, "chat")
+        .is_err());
+    store.connection.execute_batch("PRAGMA query_only=OFF;
+      CREATE TABLE workspace_triage(user_id TEXT,event_seq INTEGER,status TEXT,attempts INTEGER,PRIMARY KEY(user_id,event_seq));
+      CREATE TABLE conversation_secretary_jobs(user_id TEXT,conversation_id TEXT,event_seq INTEGER,status TEXT,attempt INTEGER,created_at REAL,updated_at REAL,PRIMARY KEY(user_id,conversation_id,event_seq,attempt));
+      INSERT INTO workspace_triage VALUES('a',1,'completed',2),('a',2,'pending',1),('b',1,'foreign',1);
+      INSERT INTO conversation_secretary_jobs VALUES
+       ('a','chat',3,'older',1,20,20),('a','chat',1,'tie-lower-seq',1,30,30),
+       ('a','chat',2,'tie-lower-attempt',1,30,30),('a','chat',2,'accepted',2,30,40),
+       ('a','old',9,'wrong-chat',1,99,99),('b','chat',1,'foreign',1,99,99);
+      PRAGMA query_only=ON;").unwrap();
+    let status = store
+        .secretary_latest_status_metadata(&a, ReadCapabilityFact::Enabled, "old")
+        .unwrap();
+    let triage = status.triage.unwrap();
+    assert_eq!(
+        (
+            triage.event_seq,
+            triage.status.as_str(),
+            triage.attempts,
+            triage.retryable
+        ),
+        (2, "pending", 1, true)
+    );
+    let job = status.deep.unwrap();
+    assert_eq!(
+        (
+            job.event_seq,
+            job.status.as_str(),
+            job.attempt,
+            job.created_at,
+            job.updated_at
+        ),
+        (2, "accepted", 2, 30.0, 40.0)
+    );
+    let b = AdmittedOwner::from_admission("b").unwrap();
+    let other = store
+        .secretary_latest_status_metadata(&b, ReadCapabilityFact::Enabled, "chat")
+        .unwrap();
+    assert_eq!(other.deep.unwrap().status, "foreign");
+    assert!(matches!(
+        store.secretary_latest_status_metadata(&a, ReadCapabilityFact::Disabled, "chat"),
+        Err(SecretaryEventMetadataError::ReadCapabilityDisabled)
+    ));
+}
