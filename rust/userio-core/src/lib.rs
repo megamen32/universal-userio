@@ -107,6 +107,8 @@ mod named_dot_route;
 mod voice_incoming_frame;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;
+mod voice_playback_packetizer;
+pub use voice_playback_packetizer::PlaybackPacketizer;
 mod voice_wait_manifest;
 pub use voice_wait_manifest::parse_wait_manifest;
 mod voice_fixed_assets;

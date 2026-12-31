@@ -525,3 +525,22 @@ def test_native_wait_manifest_preserves_order_and_refuses_malformed_rows():
     rows[-1]["file"] = None
     with pytest.raises(ValueError):
         _userio_core.speech_wait_manifest(json.dumps(rows))
+
+
+def test_native_playback_packets_are_exact_across_chunks():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import _userio_core
+    p = _userio_core.voice_playback_packetizer(8000)
+    p.push(b"a"*160)
+    assert p.next_packet() is None
+    p.push(b"b"*320)
+    assert p.next_packet() == b"\x10\x01\x40"+b"a"*160+b"b"*160
+    assert p.next_packet() is None
+    assert p.finish_packet() == b"\x10\x01\x40"+b"b"*160+bytes(160)
+    assert p.finish_packet() is None
+    with pytest.raises(ValueError):
+        p.push(b"c")
+    with pytest.raises(ValueError):
+        _userio_core.voice_playback_packetizer(22050)

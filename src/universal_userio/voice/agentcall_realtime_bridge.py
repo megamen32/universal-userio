@@ -3212,11 +3212,12 @@ async def send_pcm_stream(
     transport_paces_audio=getattr(writer,'paces_audio',False) is True
     audio_kind=next(k for k,v in AUDIO_RATES.items() if v==sample_rate)
     frame_bytes = sample_rate*2//50
-    pending = bytearray()
+    from universal_userio.voice.agentcall_playback_transport import create_playback_packetizer
+    packetizer = create_playback_packetizer(sample_rate, audio_kind, frame_bytes, pack_audiosocket_frame)
     iterator = iter(chunks)
     speed = float(os.getenv('AGENTCALL_SPEECH_SPEED', str(DEFAULT_SPEECH_SPEED))) if speed is None else speed
     next_frame_at=None
-    async def send_frame(frame):
+    async def send_frame(packet):
         nonlocal next_frame_at,on_first_pcm
         wait = getattr(stop_playback, 'wait_for_resolution', None)
         if wait is not None:
@@ -3229,7 +3230,7 @@ async def send_pcm_stream(
             # it must not release seconds of overdue audio in one burst.
             if next_frame_at is None or now-next_frame_at>.02:
                 next_frame_at=now
-        writer.write(pack_audiosocket_frame(audio_kind,frame))
+        writer.write(packet)
         if on_first_pcm is not None:
             on_first_pcm()
             on_first_pcm=None
@@ -3246,18 +3247,16 @@ async def send_pcm_stream(
                 break
             if getattr(chunk,'applied_speed',None) is None or getattr(chunk,'sample_rate',8000)!=sample_rate:
                 chunk = await asyncio.to_thread(live_tempo, chunk, speed, sample_rate)
-            pending.extend(chunk)
-            while (
-                len(pending) >= frame_bytes
-                and not hung_up.is_set()
-                and not (stop_playback and stop_playback.is_set())
-            ):
-                frame = bytes(pending[:frame_bytes])
-                del pending[:frame_bytes]
-                await send_frame(frame)
-        if pending and not hung_up.is_set() and not (stop_playback and stop_playback.is_set()):
-            frame = bytes(pending) + b"\x00" * (frame_bytes - len(pending))
-            await send_frame(frame)
+            packetizer.push(chunk)
+            while not hung_up.is_set() and not (stop_playback and stop_playback.is_set()):
+                packet = packetizer.next_packet()
+                if packet is None:
+                    break
+                await send_frame(packet)
+        if not hung_up.is_set() and not (stop_playback and stop_playback.is_set()):
+            packet = packetizer.finish_packet()
+            if packet is not None:
+                await send_frame(packet)
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:

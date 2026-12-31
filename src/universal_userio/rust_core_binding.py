@@ -185,6 +185,12 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_playback_packetizer_for(evaluate):
+    """Fixed process-local frame producer for the existing playback writer."""
+    selected = _native_companion_for(evaluate, "voice_playback_packetizer")
+    return selected[1] if selected is not None else None
+
+
 def native_speech_wait_manifest_for(evaluate):
     """Fixed decoder for the existing operator-owned wait-bank manifest."""
     selected = _native_companion_for(evaluate, "speech_wait_manifest")
