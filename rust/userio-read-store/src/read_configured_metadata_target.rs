@@ -36,6 +36,7 @@ pub(super) enum ConfiguredMetadataTarget {
     SecretaryJob,
     SecretaryJobs,
     Runtime,
+    PersonalTokens,
 }
 
 impl ConfiguredMetadataTarget {
@@ -59,6 +60,7 @@ impl ConfiguredMetadataTarget {
             "/v1/diagnostic/chat" => Some(Self::DiagnosticChat),
             "/v1/accounts" => Some(Self::Accounts),
             "/v1/runtime" => Some(Self::Runtime),
+            "/v1/personal-tokens" => Some(Self::PersonalTokens),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/search?") => Some(Self::ConversationSearch),
@@ -74,6 +76,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
+            _ if raw_target.starts_with("/v1/personal-tokens?") => Some(Self::PersonalTokens),
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
                 Some(Self::SecretaryJobs)
             }
@@ -123,6 +126,7 @@ impl ConfiguredMetadataTarget {
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
+            Self::PersonalTokens => "/v1/personal-tokens",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
             Self::SecretaryJobs => "/v1/workspace/secretary/deep-jobs",
             // Dynamic paths are checked by the existing classifier first.
@@ -167,6 +171,7 @@ impl ConfiguredMetadataTarget {
                 | Self::Accounts
                 | Self::SecretaryJobs
                 | Self::Runtime
+                | Self::PersonalTokens
         ) || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
     }
 
@@ -205,7 +210,8 @@ impl ConfiguredMetadataTarget {
             | Self::SourceUploadStatus
             | Self::SourceCursor
             | Self::SecretaryJob
-            | Self::SecretaryJobs => None,
+            | Self::SecretaryJobs
+            | Self::PersonalTokens => None,
         }
     }
 }
@@ -242,7 +248,8 @@ pub(super) fn supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
             | ConfiguredMetadataTarget::SecretaryJobs
-            | ConfiguredMetadataTarget::Runtime,
+            | ConfiguredMetadataTarget::Runtime
+            | ConfiguredMetadataTarget::PersonalTokens,
         ) => true,
         None => false,
     }

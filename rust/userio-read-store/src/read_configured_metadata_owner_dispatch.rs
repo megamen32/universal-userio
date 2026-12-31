@@ -193,6 +193,20 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(NativeReadReply { status: 200, body }.into());
         }
+        if selected_target == ConfiguredMetadataTarget::PersonalTokens {
+            // Existing personal settings read is independent of content-read preference.
+            // No account/grant selection may come from the query.
+            let store = self.service.store();
+            if !store.connection.is_readonly("main").map_err(|_| unavailable())? {
+                return Err(unavailable());
+            }
+            let snapshot = store.connection.unchecked_transaction().map_err(|_| unavailable())?;
+            let body = crate::owner_personal_token_list::personal_token_list_in_snapshot(
+                &snapshot, owner,
+            ).map_err(|_| unavailable())?;
+            snapshot.commit().map_err(|_| unavailable())?;
+            return Ok(NativeReadReply { status: 200, body }.into());
+        }
         if selected_target == ConfiguredMetadataTarget::AutoReplyRules {
             // Direct stored/web principal already admitted by the actual
             // staged REST verifier. Legacy does not add a resource read gate

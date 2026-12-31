@@ -91,6 +91,7 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
             | ConfiguredMetadataTarget::SourceUploadStatus
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::Runtime
+            | ConfiguredMetadataTarget::PersonalTokens
     )
 }
 impl NativeReadRuntimeHandle {
@@ -207,7 +208,7 @@ impl NativeReadRuntimeHandle {
                     Scope::PersonalReadOnly => true,
                     _ => return Err(unavailable()),
                 };
-                if matches!(target, ConfiguredMetadataTarget::ProfileShares | ConfiguredMetadataTarget::DiagnosticChat | ConfiguredMetadataTarget::SourceUploadStatus | ConfiguredMetadataTarget::IncomingWebhookStatus) && read_only {
+                if matches!(target, ConfiguredMetadataTarget::ProfileShares | ConfiguredMetadataTarget::DiagnosticChat | ConfiguredMetadataTarget::SourceUploadStatus | ConfiguredMetadataTarget::IncomingWebhookStatus | ConfiguredMetadataTarget::PersonalTokens) && read_only {
                     return Err(NativeReadReply {
                         status: 403,
                         body: json!({"error":"read_only_token"}),

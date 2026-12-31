@@ -54,6 +54,14 @@ impl NativeReadRuntimeHandle {
             }
             .into());
         }
+        if bound.target == ConfiguredMetadataTarget::PersonalTokens {
+            // Existing GET requires a personal login, never a service account.
+            return Ok(NativeReadReply {
+                status: 403,
+                body: json!({"error":"personal login required"}),
+            }
+            .into());
+        }
         if bound.target == ConfiguredMetadataTarget::AutoReplyRules {
             // Existing personal-login-only settings surface; a configured
             // service identity receives the legacy refusal even if read is on.
