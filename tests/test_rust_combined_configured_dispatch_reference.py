@@ -16,9 +16,10 @@ def test_dispatch_borrows_only_retained_pair_and_preserves_existing_verified_pat
     assert "pub fn " not in rust
     assert ".open_read_runtime(" not in rust
     original = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    completion = (ROOT / "rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
     assert "ConfiguredMetadataTarget::from_raw(raw_target)" in original
     assert "current_identity(store)" in original
-    assert "current_capabilities(store, inner)" in original
+    assert "current_capabilities(store, inner)" in completion
 
 
 def test_native_listener_stays_probe_only_and_no_new_export():

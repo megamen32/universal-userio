@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_exact_private_configured_metadata_path_requires_positive_legacy_facts():
     path = ROOT / "rust/userio-read-store/src/read_configured_metadata.rs"
     source = path.read_text()
+    completion = path.with_name("read_configured_metadata_completion.rs").read_text()
+    both = source + completion
     expected = {
         "/v1/preferences/reading": ("Reading", "ReadingPreference"),
         "/v1/preferences/ai": ("Ai", "AiPreference"),
@@ -15,7 +17,7 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         "/v1/preferences/send": ("Send", "SendPreference"),
         "/v1/preferences/context": ("Context", "ContextPreference"),
     }
-    assert set(re.findall(r'"(/v1/preferences/[^"]+)"', source)) == set(expected)
+    assert set(re.findall(r'"(/v1/preferences/[^"]+)"', both)) == set(expected)
     for route, (variant, verified) in expected.items():
         assert f'"{route}" => Some(Self::{variant})' in source
         assert f'Self::{variant} => "{route}"' in source
@@ -26,23 +28,23 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
     assert 'ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?' in source
     assert '!target.matches_raw(raw_target, &parsed)' in source
     assert 'raw_target == self.raw_target() && parsed.decoded_query.is_empty()' in source
-    assert '!bound.target.matches_raw(bound.raw_target, &bound.parsed)' in source
+    assert '!bound.target.matches_raw(bound.raw_target, &bound.parsed)' in completion
     assert ': ConfiguredMetadataTarget,' in source
-    assert 'bound.target.verified_owner_target(&query)' in re.sub(r'\s+', ' ', source).replace(' .', '.')
+    assert 'bound.target.verified_owner_target(&query)' in re.sub(r'\s+', ' ', completion).replace(' .', '.')
     assert "empty_inbound_registration_witness()" in source
     assert "proves_no_inbound_match_for" in source
-    assert source.count(".observe_http_credentials(") == 2
+    assert both.count(".observe_http_credentials(") == 2
     assert "PrincipalOrigin::ConfiguredService" in source
     assert "observe_configured_capabilities(verified)" in source
-    assert "capabilities != bound.capabilities" in source
-    assert "std::ptr::eq(self, bound.runtime)" in source
-    assert "AdmittedOwner::from_admission(inner_facts.user_id())" in source
-    assert source.count("AdmittedOwner::from_admission(") == 1
-    assert source.count("VerifiedCapabilityMask {") == 1
-    assert 'inner_facts.role() != "owner"' in source
-    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in source
-    assert "pub fn " not in source
-    assert "pub(crate) fn verify_private_configured_metadata" not in source
+    assert "capabilities != bound.capabilities" in completion
+    assert "std::ptr::eq(self, bound.runtime)" in completion
+    assert "AdmittedOwner::from_admission(inner_facts.user_id())" in completion
+    assert both.count("AdmittedOwner::from_admission(") == 1
+    assert both.count("VerifiedCapabilityMask {") == 1
+    assert 'inner_facts.role() != "owner"' in completion
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in completion
+    assert "pub fn " not in both
+    assert "pub(crate) fn verify_private_configured_metadata" not in both
     assert "pub(super) fn verify_private_configured_metadata" in source
     assert "pub(super) struct BoundConfiguredMetadata" in source
     native = (ROOT / "rust/userio-native-server/src/main.rs").read_text()
@@ -55,12 +57,13 @@ def test_legacy_configured_service_self_has_actual_closed_native_dispatch():
     # The request still passes the actual configured proof, not a transfer
     # of a personal stored-token or arbitrary resource authority.
     source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    completion = (ROOT / "rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
     assert '"/v1/connection-principal" => Some(Self::ConnectionPrincipal)' in source
     assert 'Self::ConnectionPrincipal => "/v1/connection-principal"' in source
     assert 'ConfiguredMetadataTarget::ConnectionPrincipal,' in source or '| ConfiguredMetadataTarget::ConnectionPrincipal' in source
-    assert '"can_manage": false' in source
-    assert '"username": inner_facts.username()' in source
-    assert '"user_id": inner_facts.user_id()' in source
+    assert '"can_manage": false' in completion
+    assert '"username": inner_facts.username()' in completion
+    assert '"user_id": inner_facts.user_id()' in completion
 
 
 def test_exact_context_route_reaches_actual_opt_in_raw_dispatch():
@@ -72,5 +75,16 @@ def test_exact_context_route_reaches_actual_opt_in_raw_dispatch():
     assert "ConfiguredMetadataTarget::Context" in accepted
     assert "Some(ConfiguredMetadataTarget::Context) | None => false" not in raw_gate
     raw = (ROOT / "rust/userio-read-store/src/native_raw_configured_transport.rs").read_text()
-    assert "configured_metadata_target_supported(request.head.raw_target())" in raw
-    assert "self.runtime.serve_private_configured_request(" in raw
+    read_mode = " ".join(raw.split("fn read(&self)", 1)[1].split("///", 1)[0].split())
+    assert "Self::Read(runtime) => Some(runtime)" in read_mode
+    assert "Self::Staged { .. } => None" in read_mode
+    ordinary = " ".join(raw.split("pub fn serve_received(", 1)[1].split())
+    gate = "if !configured_metadata_target_supported(request.head.raw_target()) { return None; }"
+    acquisition = "let Some(runtime) = self.runtime.read() else { return None; };"
+    dispatch = "Some(runtime.serve_private_configured_request( request.head.method(), request.head.raw_target(), &headers, ))"
+    assert ordinary.index(gate) < ordinary.index(acquisition) < ordinary.index(dispatch)
+    context = " ".join(raw.split("pub fn serve_context_wire_received(", 1)[1].split("pub fn serve_dispatch_received(", 1)[0].split())
+    context_gate = 'if head.method() != "GET" || head.raw_target() != "/v1/preferences/context" { return Err(forbidden()); }'
+    context_acquisition = "let Some(runtime) = self.runtime.read() else { return Err(forbidden()); };"
+    context_dispatch = "runtime.serve_private_configured_context_wire(head.method(), head.raw_target(), &headers)"
+    assert context.index(context_gate) < context.index(context_acquisition) < context.index(context_dispatch)

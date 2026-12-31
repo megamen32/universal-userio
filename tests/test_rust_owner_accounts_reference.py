@@ -64,12 +64,13 @@ if __name__ == "__main__":
 
 def test_configured_raw_accounts_use_existing_mask_and_concrete_public_effect():
     source=(ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    completion=(ROOT / "rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
     assert '"/v1/accounts" => Some(Self::Accounts)' in source
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
     assert "ConfiguredMetadataTarget::Accounts" in gate
     assert "VerifiedOwnerTarget::Accounts { query }" in source
-    assert "bound.parsed.query_pairs()" in source
-    assert "read: capabilities.read" in source and "send: capabilities.send" in source
+    assert "bound.parsed.query_pairs()" in completion
+    assert "read: capabilities.read" in completion and "send: capabilities.send" in completion
     concrete=(ROOT / "rust/userio-read-store/src/concrete_owner_read_service.rs").read_text()
     assert '"/v1/accounts"' in concrete and "PublicAccountReadEffects" in concrete
 
