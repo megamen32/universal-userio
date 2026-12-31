@@ -11,6 +11,8 @@ COPY rust/userio-core/src /build/rust/userio-core/src
 COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0
 COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock /build/rust/userio-core-python/
 COPY rust/userio-core-python/src /build/rust/userio-core-python/src
+COPY rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock /build/rust/userio-provider-http/
+COPY rust/userio-provider-http/src /build/rust/userio-provider-http/src
 RUN python3 -m venv /tmp/userio-wheel-venv \
     && PYO3_BUILD_EXTENSION_MODULE=1 /tmp/userio-wheel-venv/bin/python -m pip wheel --no-deps --wheel-dir /out/userio-wheel .
 
