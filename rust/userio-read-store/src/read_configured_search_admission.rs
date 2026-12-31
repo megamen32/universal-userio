@@ -257,6 +257,9 @@ impl PrivateCombinedReadRuntime {
     }
 }
 
+#[path = "search_coverage_configuration.rs"]
+mod coverage_configuration;
+
 #[cfg(test)]
 #[path = "read_configured_search_admission_tests.rs"]
 mod tests;

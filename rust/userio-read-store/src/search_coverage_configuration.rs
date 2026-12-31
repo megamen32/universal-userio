@@ -1,0 +1,219 @@
+//! Dormant exact non-secret semantic configuration identity for the legacy
+//! search coverage cache key. This is not semantic readiness, index proof,
+//! limits/credential resolution, a provider connection or query execution.
+use super::{
+    configured_only, unavailable, BoundConfiguredSearch, NativeReadReply,
+    PrivateCombinedReadRuntime,
+};
+use crate::{
+    configured_owner_principal::VerifiedConfiguredOwner,
+    read_contract::decimal,
+    search_coverage_projection::CoverageConfiguration,
+    search_request_params::{integer, python_strip},
+    ReadStore,
+};
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+
+// Only the existing identity-relevant deployment fields. No token, key,
+// CA path, actual provider access or general environment enumeration.
+const DEPLOYMENT_NAMES: [&str; 8] = [
+    "USERIO_SEARCH_QDRANT_URL",
+    "USERIO_SEARCH_QDRANT_COLLECTION",
+    "USERIO_SEARCH_EMBEDDING_URL",
+    "USERIO_SEARCH_EMBEDDING_MODEL",
+    "USERIO_SEARCH_EMBEDDING_DIMENSIONS",
+    "USERIO_SEARCH_RESPONSE_IDENTITY_VERSION",
+    "USERIO_SEARCH_EXPECTED_HTTP_MODEL",
+    "USERIO_SEARCH_EXPECTED_MESH_MODEL",
+];
+const DEFAULT_DIMENSIONS: &str = "2048";
+
+// Actual process-selected values are private and deliberately not Debug or
+// serializable. Only the derived fingerprint (or absence) ever leaves here.
+struct SelectedCoverageDefaults {
+    values: [String; 8],
+}
+
+fn select_defaults(
+    mut select: impl FnMut(&str) -> Option<OsString>,
+) -> Result<SelectedCoverageDefaults, NativeReadReply> {
+    let mut values: [String; 8] = Default::default();
+    for (slot, name) in values.iter_mut().zip(DEPLOYMENT_NAMES) {
+        if let Some(value) = select(name) {
+            *slot = value.into_string().map_err(|_| unavailable())?;
+        }
+    }
+    Ok(SelectedCoverageDefaults { values })
+}
+
+fn select_current_process_defaults() -> Result<SelectedCoverageDefaults, NativeReadReply> {
+    // Match the legacy per-request environment selection, without reading
+    // unrelated or secret values. Invalid encoding is not known absence.
+    select_defaults(|name| std::env::var_os(name))
+}
+
+#[derive(Default)]
+struct SavedCoverageFields {
+    endpoints: [String; 4],
+    dimensions: String,
+}
+
+// Select only the fields used in the existing identity computation. No
+// credentials, raw configuration result, user-supplied key or separate open.
+fn read_saved_fields<'store>(
+    store: &'store ReadStore,
+    owner: &VerifiedConfiguredOwner<'store>,
+) -> Result<SavedCoverageFields, NativeReadReply> {
+    let configured_owner = owner.current_identity(store).map_err(|_| unavailable())?;
+    let mut statement = store
+        .connection
+        .prepare(
+            "SELECT qdrant_url,qdrant_collection,embedding_url,embedding_model,
+                CAST(dimensions AS TEXT)
+         FROM main.user_search_settings WHERE user_id=?1 COLLATE BINARY LIMIT 2",
+        )
+        .map_err(|_| unavailable())?;
+    let mut rows = statement
+        .query([configured_owner.user_id()])
+        .map_err(|_| unavailable())?;
+    let Some(row) = rows.next().map_err(|_| unavailable())? else {
+        return Ok(SavedCoverageFields::default());
+    };
+    let mut fields = SavedCoverageFields::default();
+    for (index, slot) in fields.endpoints.iter_mut().enumerate() {
+        *slot = row
+            .get::<_, Option<String>>(index)
+            .map_err(|_| unavailable())?
+            .unwrap_or_default();
+    }
+    fields.dimensions = row
+        .get::<_, Option<String>>(4)
+        .map_err(|_| unavailable())?
+        .unwrap_or_default();
+    if rows.next().map_err(|_| unavailable())?.is_some() {
+        return Err(unavailable());
+    }
+    Ok(fields)
+}
+
+// Legacy int(saved or env or 2048), invalid/nonpositive -> 2048.
+// The existing Python-integer syntax check retains the 4300 digit bound.
+// Reconstruct positive canonical decimal without truncating large magnitudes:
+// the fingerprint needs str(int), not arithmetic or a bounded dimension.
+fn canonical_dimensions(saved: &str, environment: &str) -> String {
+    let raw = if !saved.is_empty() {
+        saved
+    } else if !environment.is_empty() {
+        environment
+    } else {
+        DEFAULT_DIMENSIONS
+    };
+    match integer(raw) {
+        Some((false, magnitude)) if magnitude > 0 => {
+            let digits: String = raw
+                .trim()
+                .chars()
+                .filter_map(decimal)
+                .map(|digit| char::from(b'0' + digit as u8))
+                .collect();
+            digits.trim_start_matches('0').to_owned()
+        }
+        _ => DEFAULT_DIMENSIONS.to_owned(),
+    }
+}
+
+fn effective_fingerprint(
+    saved: &SavedCoverageFields,
+    deployment: &SelectedCoverageDefaults,
+) -> Result<Option<String>, NativeReadReply> {
+    // Configured service principal is exactly legacy store.owner(): its
+    // saved empty values inherit the selected deployment defaults.
+    let fields: [&str; 4] = std::array::from_fn(|i| {
+        let own = python_strip(&saved.endpoints[i]);
+        if own.is_empty() {
+            python_strip(&deployment.values[i])
+        } else {
+            own
+        }
+    });
+    if fields.iter().any(|field| field.is_empty()) {
+        return Ok(None);
+    }
+    let dimensions = canonical_dimensions(&saved.dimensions, &deployment.values[4]);
+    // The existing Python uses a literal backslash+zero, NOT a NUL byte.
+    let mut material = [fields[0], fields[1], fields[2], fields[3], &dimensions].join(r"\0");
+    let version = python_strip(&deployment.values[5]);
+    if !version.is_empty() {
+        let identity = [
+            version,
+            python_strip(&deployment.values[6]),
+            python_strip(&deployment.values[7]),
+        ];
+        material.push_str(r"\0response-identity:");
+        material.push_str(&serde_json::to_string(&identity).map_err(|_| unavailable())?);
+    }
+    let digest = format!("{:x}", Sha256::digest(material.as_bytes()));
+    Ok(Some(digest[..32].to_owned()))
+}
+
+/// Single-request configuration identity bound to actual retained proof.
+/// No raw field, owner, token, endpoint or generic capability getter.
+pub(super) struct ObservedSearchCoverageConfiguration<'borrow, 'store, 'request> {
+    runtime: &'borrow PrivateCombinedReadRuntime,
+    bound: &'borrow BoundConfiguredSearch<'store, 'request>,
+    fingerprint: Option<String>,
+}
+
+impl ObservedSearchCoverageConfiguration<'_, '_, '_> {
+    /// Existing projection identity for this exact request only. This is not
+    /// proof of full semantic settings, indexing, cached count or readiness.
+    pub(super) fn rechecked_configuration(
+        &self,
+    ) -> Result<CoverageConfiguration<'_>, NativeReadReply> {
+        self.runtime.recheck_private_retained_search(self.bound)?;
+        Ok(match self.fingerprint.as_deref() {
+            Some(fingerprint) => CoverageConfiguration::Configured { fingerprint },
+            None => CoverageConfiguration::NotConfigured,
+        })
+    }
+}
+
+impl PrivateCombinedReadRuntime {
+    /// Dormant actual producer. Recheck exact retained search admission before
+    /// selecting identity-relevant deployment defaults or reading the exact
+    /// owner's row on the retained store. No arbitrary inputs to selection.
+    pub(super) fn observe_private_search_coverage_configuration<'borrow, 'store, 'request>(
+        &'borrow self,
+        bound: &'borrow BoundConfiguredSearch<'store, 'request>,
+    ) -> Result<ObservedSearchCoverageConfiguration<'borrow, 'store, 'request>, NativeReadReply>
+    {
+        self.recheck_private_retained_search(bound)?;
+        let deployment = select_current_process_defaults()?;
+        self.observe_with_selected_coverage_defaults(bound, &deployment)
+    }
+
+    fn observe_with_selected_coverage_defaults<'borrow, 'store, 'request>(
+        &'borrow self,
+        bound: &'borrow BoundConfiguredSearch<'store, 'request>,
+        deployment: &SelectedCoverageDefaults,
+    ) -> Result<ObservedSearchCoverageConfiguration<'borrow, 'store, 'request>, NativeReadReply>
+    {
+        self.recheck_private_retained_search(bound)?;
+        let (runtime, _policy) = self.retained_pair();
+        let store = runtime.service().store();
+        let verified = configured_only(&bound.inner)?;
+        let saved = read_saved_fields(store, verified)?;
+        let fingerprint = effective_fingerprint(&saved, deployment)?;
+        self.recheck_private_retained_search(bound)?;
+        Ok(ObservedSearchCoverageConfiguration {
+            runtime: self,
+            bound,
+            fingerprint,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "search_coverage_configuration_tests.rs"]
+mod tests;
