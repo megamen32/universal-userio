@@ -19,6 +19,17 @@ fn actual_ordinary_telegram_incoming_event_and_direct_plain_frame() {
     let mut bad = event.clone();
     bad["event"]["message"]["outgoing"] = json!(true);
     assert!(project_passive_incoming(&bad, 1730000000.0).is_err());
+    bad["event"]["origin"] = json!("foreign");
+    assert!(project_passive_incoming(&bad, 1730000000.0).is_err());
+    bad["event"]["origin"] = json!("connector");
+    bad["event"]["message"]["sender_id"] = json!(123);
+    let observed = project_passive_incoming(&bad, 1730000000.0).unwrap();
+    assert_eq!(
+        observed.outgoing_origin,
+        Some(PassiveOutgoingOrigin::Connector)
+    );
+    assert_eq!(observed.sender, "88");
+
     let direct = json!({"route_id":"telegram","account_id":"telegram:fixture","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:fixture|88:17","sender":"88","peer_id":"88","body":"  original  ","received_at":row.received_at}});
     let direct = project_passive_incoming(&direct, 1730000000.0).unwrap();
     assert_eq!(direct.body, row.body);

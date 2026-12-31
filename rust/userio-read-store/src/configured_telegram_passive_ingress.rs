@@ -11,7 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use userio_core::telegram_passive_projection::{
-    newer_edit_observed, project_passive_control, project_passive_incoming, PassiveTelegramIncoming,
+    newer_edit_observed, project_passive_control, project_passive_incoming, PassiveOutgoingOrigin,
+    PassiveTelegramIncoming,
 };
 
 type Error = InboundWriteError;
@@ -251,6 +252,69 @@ fn other_state(
         chat_rule,
     })
 }
+#[derive(PartialEq)]
+struct OutgoingProvenance {
+    origin: String,
+    received: f64,
+}
+fn outgoing_provenance(
+    db: &Connection,
+    user: &str,
+    account: &str,
+    canonical: &str,
+) -> Result<Option<OutgoingProvenance>, Error> {
+    let mut statement=db.prepare("SELECT origin,received_at FROM main.telegram_passive_events WHERE user_id=?1 COLLATE BINARY AND account_ref=?2 COLLATE BINARY AND kind='new_message' AND event_key=?3 COLLATE BINARY LIMIT 2")?;
+    let mut rows = statement.query(params![user, account, canonical])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let value = OutgoingProvenance {
+        origin: row.get(0)?,
+        received: row.get(1)?,
+    };
+    if rows.next()?.is_some()
+        || !matches!(value.origin.as_str(), "connector" | "unattributed")
+        || !value.received.is_finite()
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(Some(value))
+}
+/// Exact legacy outgoing observation, not an outbound delivery receipt.
+fn stage_outgoing_provenance(
+    db: &Connection,
+    user: &str,
+    account: &str,
+    input: &PassiveTelegramIncoming,
+    now: f64,
+) -> Result<Option<OutgoingProvenance>, Error> {
+    let Some(origin) = input.outgoing_origin else {
+        return Ok(None);
+    };
+    let canonical = &input.message_id;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS main.telegram_passive_events(user_id TEXT,account_ref TEXT,kind TEXT,event_key TEXT,origin TEXT,received_at REAL,PRIMARY KEY(user_id,account_ref,kind,event_key))")?;
+    let before = outgoing_provenance(db, user, account, canonical)?;
+    let expected = match before {
+        None => {
+            if db.execute("INSERT INTO main.telegram_passive_events(user_id,account_ref,kind,event_key,origin,received_at) VALUES(?1,?2,'new_message',?3,?4,?5)",params![user,account,canonical,origin.as_str(),now])?!=1{return Err(Error::Conflict);}
+            OutgoingProvenance {
+                origin: origin.as_str().into(),
+                received: now,
+            }
+        }
+        Some(mut prior) => {
+            if origin == PassiveOutgoingOrigin::Connector && prior.origin == "unattributed" {
+                if db.execute("UPDATE main.telegram_passive_events SET origin='connector' WHERE user_id=?1 COLLATE BINARY AND account_ref=?2 COLLATE BINARY AND kind='new_message' AND event_key=?3 COLLATE BINARY AND origin='unattributed' AND received_at=?4",params![user,account,canonical,prior.received])?!=1{return Err(Error::Conflict);}
+                prior.origin = "connector".into();
+            }
+            prior
+        }
+    };
+    if outgoing_provenance(db, user, account, canonical)?.as_ref() != Some(&expected) {
+        return Err(Error::Readback);
+    }
+    Ok(Some(expected))
+}
 struct StagedPassive {
     user: String,
     account: String,
@@ -261,6 +325,7 @@ struct StagedPassive {
     message: MessageState,
     other: PassiveOtherState,
     accepted: bool,
+    provenance: Option<OutgoingProvenance>,
 }
 impl StagedPassive {
     fn verify(&self, db: &Connection) -> Result<(), Error> {
@@ -275,6 +340,13 @@ impl StagedPassive {
             )? != self.other
         {
             return Err(Error::Readback);
+        }
+        if let Some(expected) = &self.provenance {
+            if outgoing_provenance(db, &self.user, &self.account, &self.canonical)?.as_ref()
+                != Some(expected)
+            {
+                return Err(Error::Readback);
+            }
         }
         if self.stored_id != self.canonical
             && message(db, &self.user, "telegram", &self.canonical)?.is_some()
@@ -307,6 +379,8 @@ fn stage_passive(
         return Err(Error::Scope);
     }
     let phase = tx.savepoint()?;
+    let outgoing = input.outgoing_origin.is_some();
+    let direction = if outgoing { "outgoing" } else { "incoming" };
     let key = format!("telegram:{account}:{}", input.peer);
     let existing_room = room(&phase, user, &key, false)?;
     let room_existed = existing_room.is_some();
@@ -348,7 +422,7 @@ fn stage_passive(
     };
     if prior
         .as_ref()
-        .is_some_and(|p| p.direction != "incoming" || p.deleted_at.is_some())
+        .is_some_and(|p| p.direction != direction || p.deleted_at.is_some())
     {
         return Err(Error::Scope);
     }
@@ -370,6 +444,7 @@ fn stage_passive(
                 message: prior.clone(),
                 other,
                 accepted: false,
+                provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
             };
             guard(&phase)?;
             staged.verify(&phase)?;
@@ -402,7 +477,7 @@ fn stage_passive(
         }
         room.kind = input.kind.to_owned();
     }
-    let watermark:Option<i64>=phase.query_row("SELECT inbox_max FROM main.telegram_read_state WHERE user_id=?1 AND account_ref=?2 AND peer_id=?3",params![user,account,input.peer],|r|r.get(0)).optional()?;
+    let watermark:Option<i64>=phase.query_row("SELECT CASE WHEN ?4 THEN outbox_max ELSE inbox_max END FROM main.telegram_read_state WHERE user_id=?1 AND account_ref=?2 AND peer_id=?3",params![user,account,input.peer,outgoing],|r|r.get(0)).optional()?;
     let native = input
         .legacy_suffix
         .rsplit_once(':')
@@ -418,14 +493,14 @@ fn stage_passive(
         peer_id: &input.peer,
         sender: &sender,
         body: &input.body,
-        direction: "incoming",
+        direction,
         received_at: input.received_at,
         sender_is_bot: false,
         edited_at: input.edited_at,
         provider_read,
         provider_reply_to: &input.reply_to,
         provider_thread_id: &input.thread_id,
-        reconciliation: false,
+        reconciliation: outgoing,
         attachments_present: false,
     };
     let mut receipt = StagedMessageRows {
@@ -445,7 +520,7 @@ fn stage_passive(
     )?;
     if effect.state.body != input.body
         || effect.state.sender != sender
-        || effect.state.direction != "incoming"
+        || effect.state.direction != direction
     {
         return Err(Error::Readback);
     }
@@ -470,6 +545,7 @@ fn stage_passive(
         message: effect.state,
         other,
         accepted,
+        provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
     };
     guard(&phase)?;
     staged.verify(&phase)?;
@@ -519,7 +595,9 @@ pub(crate) fn commit_passive_telegram(
     authorization: &[&str],
     body: &Value,
 ) -> Result<PassiveIngressOutcome, Error> {
-    commit_passive_telegram_with_body(primary,startup,method,path,authorization,||Ok(body.clone()))
+    commit_passive_telegram_with_body(primary, startup, method, path, authorization, || {
+        Ok(body.clone())
+    })
 }
 /// The raw pending reader is invoked only after selected connector auth and
 /// actual same-primary scope proof. There is no generic fallback.
@@ -542,7 +620,8 @@ pub(crate) fn commit_passive_telegram_with_body(
             else {
                 return Ok(PassiveIngressOutcome::NoConfiguredMatch);
             };
-            auth.checked_writer_scope(store, writer).map_err(|_| Error::Scope)?;
+            auth.checked_writer_scope(store, writer)
+                .map_err(|_| Error::Scope)?;
             let body = read_body()?;
             let at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -208,3 +208,87 @@ fn actual_passive_control_outbox_watermark_and_gap_same_transaction() {
         .unwrap();
     assert_eq!(event, ("incomplete".into(), 1730000002.0));
 }
+
+#[test]
+fn actual_passive_outgoing_origin_upgrade_and_rollback() {
+    fn outgoing(origin: &str, cursor: &str) -> PassiveTelegramIncoming {
+        project_passive_incoming(&json!({"route_id":"telegram","account_id":"telegram:fixture","event":{"event_type":"new_message","cursor":cursor,"origin":origin,"message":{"id":21,"peer_id":88,"message":"synthetic outgoing","date":"2024-01-02T03:04:05+00:00","outgoing":true,"sender_id":123,"reply_to_msg_id":5}}}),1730000000.0).unwrap()
+    }
+    let mut db = fixture();
+    db.execute(
+        "UPDATE telegram_read_state SET outbox_max=21,inbox_max=0",
+        [],
+    )
+    .unwrap();
+    let input = outgoing("connector", "000");
+    let mut rejected = db.transaction().unwrap();
+    assert!(stage_passive(
+        &mut rejected,
+        "fixture-owner",
+        "telegram:fixture",
+        &input,
+        1730000000.0,
+        |_| Err(Error::Scope)
+    )
+    .is_err());
+    assert_eq!(
+        rejected
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    rejected.rollback().unwrap();
+    for (origin, cursor, at, accepted) in [
+        ("unattributed", "001", 1730000000.0, true),
+        ("connector", "002", 1730000001.0, false),
+        ("unattributed", "003", 1730000002.0, false),
+    ] {
+        let input = outgoing(origin, cursor);
+        let mut tx = db.transaction().unwrap();
+        let staged = stage_passive(
+            &mut tx,
+            "fixture-owner",
+            "telegram:fixture",
+            &input,
+            at,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(staged.response()["accepted"], accepted);
+        tx.commit().unwrap();
+        staged.verify(&db).unwrap();
+    }
+    let row:(String,String,String,f64)=db.query_row("SELECT m.direction,m.sender,e.origin,e.received_at FROM messages m JOIN telegram_passive_events e ON e.event_key=m.message_id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(
+        row,
+        (
+            "outgoing".into(),
+            "88".into(),
+            "connector".into(),
+            1730000000.0
+        )
+    );
+    assert_eq!(
+        db.query_row("SELECT provider_read FROM messages", [], |r| r
+            .get::<_, bool>(0))
+            .unwrap(),
+        true
+    );
+    let input = outgoing("connector", "004");
+    let mut tx = db.transaction().unwrap();
+    assert!(stage_passive(
+        &mut tx,
+        "fixture-owner",
+        "telegram:foreign",
+        &input,
+        1730000003.0,
+        |_| Ok(())
+    )
+    .is_err());
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}

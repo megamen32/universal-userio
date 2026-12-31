@@ -1,6 +1,6 @@
-//! Pure ordinary incoming Telegram passive projection. All fields are
+//! Pure ordinary Telegram passive projection. All fields are
 //! untrusted until the exact configured credential/account/room is rechecked
-//! by the retained writer. No outgoing provenance, read marks or ACK.
+//! by the retained writer. Outgoing origin is a claim, never a send receipt.
 use crate::{
     inbox_envelope::{self, DecodedInbox},
     inbox_envelope_metadata::{ConversationKind, Direction, TimestampOrigin},
@@ -13,6 +13,19 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PassiveOutgoingOrigin {
+    Connector,
+    Unattributed,
+}
+impl PassiveOutgoingOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connector => "connector",
+            Self::Unattributed => "unattributed",
+        }
+    }
+}
 pub struct PassiveTelegramIncoming {
     pub account: String,
     pub message_id: String,
@@ -28,6 +41,7 @@ pub struct PassiveTelegramIncoming {
     pub thread_id: String,
     pub kind: &'static str,
     pub cursor: Option<String>,
+    pub outgoing_origin: Option<PassiveOutgoingOrigin>,
 }
 fn scalar(v: &Value) -> Result<String, ()> {
     match v {
@@ -57,6 +71,7 @@ fn finish(
     message: &DecodedInbox<'_>,
     original_at: Option<f64>,
     cursor: Option<String>,
+    outgoing_origin: Option<PassiveOutgoingOrigin>,
 ) -> Result<PassiveTelegramIncoming, ()> {
     let m = &message.metadata;
     let peer = m
@@ -65,11 +80,15 @@ fn finish(
         .ok()
         .filter(|v| *v != 0 && v.to_string() == m.peer_id)
         .ok_or(())?;
-    let suffix =
-        telegram_direct_frame::lexical_suffix_start(m, account, Direction::Incoming).ok_or(())?;
+    let direction = if outgoing_origin.is_some() {
+        Direction::Outgoing
+    } else {
+        Direction::Incoming
+    };
+    let suffix = telegram_direct_frame::lexical_suffix_start(m, account, direction).ok_or(())?;
     let id = m.message_id[suffix..].rsplit_once(':').ok_or(())?.1;
     if !positive_id(id)
-        || m.reconciliation
+        || m.reconciliation != outgoing_origin.is_some()
         || m.sender_is_bot
         || !message.attachments.is_empty()
         || message.peer_profile.is_some()
@@ -116,6 +135,7 @@ fn finish(
         thread_id: message.provider_thread_id.clone(),
         kind,
         cursor,
+        outgoing_origin,
     })
 }
 pub fn project_passive_incoming(
@@ -133,12 +153,13 @@ pub fn project_passive_incoming(
             } else {
                 None
             };
-            finish(frame.claimed_account, frame.message(), original, None)
+            finish(frame.claimed_account, frame.message(), original, None, None)
         }
         Frame::EventRequiresSeparateHandler => {
             let event = telegram_native_event::decode(payload).map_err(|_| ())?;
             let EventShape::NewMessage {
-                outgoing: false,
+                outgoing,
+                outgoing_origin_claim,
                 peer_id,
                 id,
                 body,
@@ -152,23 +173,37 @@ pub fn project_passive_incoming(
             };
             let peer = scalar(peer_id)?;
             let id = scalar(id)?;
-            let sender = match sender_id {
-                None | Some(Value::Null) => peer.clone(),
-                Some(Value::String(s)) if s.is_empty() => peer.clone(),
-                Some(Value::Number(n)) if n.as_i64() == Some(0) => peer.clone(),
-                Some(v) => scalar(v)?,
+            let sender = if outgoing {
+                peer.clone()
+            } else {
+                match sender_id {
+                    None | Some(Value::Null) => peer.clone(),
+                    Some(Value::String(s)) if s.is_empty() => peer.clone(),
+                    Some(Value::Number(n)) if n.as_i64() == Some(0) => peer.clone(),
+                    Some(v) => scalar(v)?,
+                }
+            };
+            let outgoing_origin = if outgoing {
+                Some(match outgoing_origin_claim.and_then(Value::as_str) {
+                    Some("connector") => PassiveOutgoingOrigin::Connector,
+                    Some("unattributed") => PassiveOutgoingOrigin::Unattributed,
+                    _ => return Err(()),
+                })
+            } else {
+                None
             };
             let received = telegram_event_date::timestamp(raw_date).map_err(|_| ())?;
             let envelope = json!({"schema":"universal.inbox.message.v1","source":"telegram",
                 "message_id":format!("{}|{peer}:{id}",event.claimed_account),
-                "sender":sender,"peer_id":peer,"body":body.as_str().ok_or(())?,"direction":"incoming",
-                "received_at":received,"provider_reply_to":reply_to_msg_id,"reconciliation":false});
+                "sender":sender,"peer_id":peer,"body":body.as_str().ok_or(())?,"direction":if outgoing {"outgoing"} else {"incoming"},
+                "received_at":received,"provider_reply_to":reply_to_msg_id,"reconciliation":outgoing});
             let decoded = inbox_envelope::decode(&envelope, arrival).map_err(|_| ())?;
             finish(
                 event.claimed_account,
                 &decoded,
                 Some(received),
                 Some(event.cursor.to_owned()),
+                outgoing_origin,
             )
         }
     }
