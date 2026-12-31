@@ -88,6 +88,9 @@ mod draft_context_base_schema;
 // Private fixed summary schema only; no contents, maintenance or activation.
 #[allow(dead_code)]
 mod conversation_summary_base_schema;
+// Private pure summary anchor ordering; no row/content access or activation.
+#[allow(dead_code)]
+mod summary_anchor_order;
 // Private empty search document/FTS structure; no markers or activation.
 #[allow(dead_code)]
 mod search_document_base_schema;
