@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 import uuid
 
+from .rust_core_binding import configured_read_evaluator, evaluate_result
+
 DISCARD_RECEIPT = 'telegram-relay-discard-fenced-v1'
 
 
@@ -41,7 +43,7 @@ def validated_discard(record, provider_id, rpc_id, result):
     return None
 
 
-def terminal_missed_proof(record):
+def _legacy_terminal_missed_proof(record):
     """Read only an exact, admission-bound durable proof; never infer from status."""
     receipt = record.get('relay_terminal_missed')
     if (not isinstance(receipt,dict) or type(receipt.get('discarded')) is not bool
@@ -64,4 +66,31 @@ def terminal_missed_proof(record):
                         store_generation=record['store_generation'])
         return receipt == expected
     except (KeyError, TypeError, ValueError):
+        return False
+
+
+_TERMINAL_FIELDS = (
+    'call_id', 'admission_id', 'owner_user_id', 'request_id', 'account_ref', 'target',
+    'store_generation', 'status', 'answered', 'relay_status', 'relay_reconciliation',
+    'provider_call_id', 'relay_discard_request_id', 'relay_terminal_missed',
+)
+
+
+def terminal_missed_proof(record):
+    """Selected native validation of the durable receipt; no authority or IO."""
+    if not isinstance(record.get('relay_terminal_missed'), dict):
+        return False
+    try:
+        evaluator = configured_read_evaluator()
+        if evaluator is None:  # explicit Python rollback, REMOVE_AFTER 2027-03-07
+            return _legacy_terminal_missed_proof(record)
+        owner, request_id = record['owner_user_id'], record['request_id']
+        identity = str(uuid.uuid5(uuid.NAMESPACE_URL, 'userio:telegram:'+owner+':'+request_id))
+        result = evaluate_result(evaluator, 'telegram.validate_terminal_missed', {
+            'identity': identity,
+            'record': {key: record.get(key) for key in _TERMINAL_FIELDS},
+        })
+        return type(result) is dict and set(result) == {'valid'} and result['valid'] is True
+    except (KeyError, TypeError, ValueError, RuntimeError):
+        # A failed selected core cannot authorize fallback via the old path.
         return False

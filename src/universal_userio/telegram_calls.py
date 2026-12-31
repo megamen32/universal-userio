@@ -128,6 +128,10 @@ class TelegramCalls:
                 self.validate_generation(generation, proof)
             except OSError:
                 record.pop('relay_terminal_missed',None)
+        else:
+            # Never pass an unverified receipt to a later policy read. It
+            # did not cross this generation-bound durability check.
+            record.pop('relay_terminal_missed',None)
         if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
             record['status'] = 'unknown'
         return record

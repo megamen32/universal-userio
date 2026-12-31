@@ -62,6 +62,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telegram.validate_terminal_missed") => match crate::telegram_terminal_missed::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("telegram.project_dialog") => match crate::telegram_whatsapp_projection_commands::telegram_project_dialog(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),
