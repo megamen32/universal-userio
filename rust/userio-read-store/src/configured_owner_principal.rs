@@ -242,3 +242,10 @@ mod configured_explicit_ca_source;
 pub(crate) mod configured_gmail_connected_source;
 #[path="configured_inbound_write.rs"]
 mod configured_inbound_write;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64",
+    any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite", feature = "raw-http-transport",
+    feature = "max-native-provider-config", feature = "gmail-native-imap"))]
+#[path = "configured_connected_worker.rs"]
+pub(crate) mod configured_connected_worker;
