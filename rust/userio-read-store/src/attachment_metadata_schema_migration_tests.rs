@@ -149,3 +149,24 @@ fn temp_shadow_or_incompatible_owner_shape_refuses_before_alter() {
     ));
     assert!(column(&wrong, "transcript").unwrap().is_none());
 }
+
+#[test]
+fn exact_metadata_uses_existing_caller_transaction_and_rolls_back() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE message_attachments(
+       user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+       idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,filename TEXT NOT NULL,
+       size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+       PRIMARY KEY(user_id,source,message_id,idx))",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(stage_attachment_metadata_schema(&mut tx).unwrap(), 4);
+    assert_eq!(stage_attachment_metadata_schema(&mut tx).unwrap(), 0);
+    tx.rollback().unwrap();
+    let count:i64=db.query_row("SELECT count(*) FROM pragma_table_info('message_attachments')
+       WHERE name IN ('transcript','transcription_status','transcription_model','provider_media_id')",
+       [],|r|r.get(0)).unwrap();
+    assert_eq!(count, 0);
+}

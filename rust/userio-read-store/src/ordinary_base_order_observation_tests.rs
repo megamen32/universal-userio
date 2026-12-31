@@ -323,3 +323,84 @@ fn actual_stage_late_summary_conflict_rolls_back_all_prior_base_objects() {
         7
     );
 }
+
+#[test]
+fn actual_ordinary_additives_hold_same_pending_transaction_and_rollback() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA main.user_version=7").unwrap();
+    let before = catalogue(&db);
+    let tx = db.transaction().unwrap();
+    let pending = stage_ordinary_base(tx).unwrap().stage_additives().unwrap();
+    assert_eq!(
+        pending.observed(),
+        &[
+            OrdinaryAdditiveStage::SearchLimits,
+            OrdinaryAdditiveStage::ConversationAccountRef,
+            OrdinaryAdditiveStage::ConversationKindPeer,
+            OrdinaryAdditiveStage::WorkspaceReconciled,
+            OrdinaryAdditiveStage::AttachmentMetadata,
+            OrdinaryAdditiveStage::MessageHistoryMetadata,
+            OrdinaryAdditiveStage::DraftMetadata,
+            OrdinaryAdditiveStage::SecretaryMetadata,
+        ]
+    );
+    assert_eq!(pending.missing(), MISSING_ADDITIVES);
+    for (table, column) in [
+        ("conversations", "account_ref"),
+        ("conversations", "conversation_kind"),
+        ("conversations", "peer_id"),
+        ("drafts", "schedule_date"),
+        ("drafts", "media_ids"),
+        ("messages", "provider_reply_to"),
+        ("messages", "provider_thread_id"),
+    ] {
+        let exists: bool = pending
+            .base
+            .transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(exists);
+    }
+    let outcome = pending.rollback().unwrap();
+    assert_eq!(outcome.base.unchanged_marker, 7);
+    assert_eq!(outcome.missing, MISSING_ADDITIVES);
+    assert_eq!(catalogue(&db), before);
+}
+
+#[test]
+fn late_additive_metadata_failure_rolls_back_even_earlier_base_and_additions() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA main.user_version=7").unwrap();
+    let tx = db.transaction().unwrap();
+    let pending = stage_ordinary_base(tx).unwrap();
+    pending
+        .transaction
+        .execute_batch("ALTER TABLE drafts ADD COLUMN schedule_date TEXT")
+        .unwrap();
+    assert!(matches!(
+        pending.stage_additives(),
+        Err(OrdinaryBaseObservationError::AdditiveStageFailed(
+            OrdinaryAdditiveStage::DraftMetadata
+        ))
+    ));
+    assert!(catalogue(&db).is_empty());
+    assert_eq!(
+        db.query_row("PRAGMA main.user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+}
+
+#[test]
+fn staged_additives_drop_never_commit_incomplete_constructor() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    let pending = stage_ordinary_base(tx).unwrap().stage_additives().unwrap();
+    assert!(exists(&pending.base.transaction, "conversations"));
+    drop(pending);
+    assert!(catalogue(&db).is_empty());
+}

@@ -1,0 +1,88 @@
+from pathlib import Path
+import runpy
+import re
+import sqlite3
+
+ROOT=Path(__file__).resolve().parents[1]
+MODULE=ROOT/"rust/userio-read-store/src/ordinary_base_order_observation.rs"
+RUST=ROOT/"rust/userio-read-store/src"
+STORE=ROOT/"src/universal_userio/store.py"
+
+STAGES=[
+    ("SearchLimits","stage_search_limits_additive",979),
+    ("ConversationAccountRef","migrate_conversation_account_ref_schema",1030),
+    ("ConversationKindPeer","migrate_conversation_schema",1067),
+    ("WorkspaceReconciled","stage_workspace_reconciled_flag",1071),
+    ("AttachmentMetadata","stage_attachment_metadata_schema",1079),
+    ("MessageHistoryMetadata","migrate_message_history_metadata",1085),
+    ("DraftMetadata","migrate_draft_schema",1093),
+    ("SecretaryMetadata","stage_secretary_additive_metadata",1120),
+]
+
+
+def test_actual_same_transaction_additives_order_and_explicit_gaps():
+    text=MODULE.read_text()
+    assert "pub(crate) fn stage_additives(" in text
+    assert "struct PendingOrdinaryAdditives" in text
+    stage=text.split("fn stage_additive_subset(",1)[1].split("#[cfg(test)]",1)[0]
+    calls=re.findall(r"additive!\s*\(\s*(\w+)\s*,\s*(\w+)\s*\(",stage)
+    assert calls==[(name,fn) for name,fn,_ in STAGES]
+    assert "stage_workspace_event_flags(" not in stage
+    assert "transaction.commit()" not in stage and "into_transaction" not in text
+    for missing in ("TaskEndpointMetadata","TaskImmutableTriggers","ConversationAccountRefBackfill",
+                    "LaterPolicyAndDerivedPhases"):
+        assert missing in text
+    legacy=STORE.read_text().splitlines()
+    assert "limits_json" in legacy[978] or "limits_json" in legacy[979]
+    assert "account_ref" in legacy[1029]
+    assert "reconciled" in legacy[1070]
+    assert "conversation_secretary_jobs" in legacy[1126] or "column" in legacy[1125]
+
+
+def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
+    base=runpy.run_path(str(ROOT/"tests/test_rust_ordinary_base_order_observation_reference.py"))
+    with sqlite3.connect(":memory:") as db:
+        db.execute("PRAGMA user_version=7")
+        db.execute("BEGIN")
+        for _,sql in base["legacy_statements"]():
+            db.execute(sql)
+        # Exact fixed additions extracted from the corresponding source stages.
+        files=("ai_search_settings_base_schema.rs","conversation_schema_migration.rs",
+               "workspace_events_additive_migration.rs","attachment_metadata_schema_migration.rs",
+               "message_history_metadata_migration.rs","draft_schema_migration.rs",
+               "secretary_metadata_additive.rs")
+        additions=[]
+        for file in files:
+            text=(RUST/file).read_text()
+            statements=re.findall(r'"(ALTER TABLE main\.[^"]+)"',text)
+            if file=="workspace_events_additive_migration.rs":
+                statements=[sql for sql in statements if "ADD COLUMN reconciled " in sql]
+            additions.extend(statements)
+        expected = [
+            ("user_search_settings","limits_json"),
+            ("conversations","account_ref"),("conversations","conversation_kind"),("conversations","peer_id"),
+            ("workspace_events","reconciled"),
+            *[("message_attachments",name) for name in ("transcript","transcription_status","transcription_model","provider_media_id")],
+            *[("messages",name) for name in ("edited_at","provider_reply_to","provider_thread_id")],
+            *[("drafts",name) for name in ("browser_notified_at","sending_at","delivery_state","delivery_attempt_generation",
+                "schedule_date","media_ids","delivery_attempts","delivery_next_check_at","delivery_last_checked_at",
+                "delivery_reason","delivery_evidence_json")],
+            *[("conversation_secretary_jobs",name) for name in ("source","account_ref","peer_id","message_id")],
+        ]
+        assert [re.search(r"ALTER TABLE main\.(\w+) ADD COLUMN (\w+)",sql).groups() for sql in additions]==expected
+        workspace=(RUST/"workspace_events_additive_migration.rs").read_text()
+        reconciled=workspace.split("pub(crate) fn stage_workspace_reconciled_flag(",1)[1].split("/// Stage only",1)[0]
+        assert "ADD_RECONCILED" in reconciled and "ADD_ELIGIBLE" not in reconciled
+        for sql in additions:
+            match=re.search(r"ALTER TABLE main\.(\w+) ADD COLUMN (\w+)",sql)
+            if not match:
+                continue
+            table,column=match.groups()
+            present=db.execute("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",(table,column)).fetchone()[0]
+            if not present:
+                db.execute(sql)
+        assert db.execute("SELECT count(*) FROM pragma_table_info('conversations') WHERE name IN ('account_ref','peer_id','conversation_kind')").fetchone()==(3,)
+        assert db.execute("SELECT count(*) FROM pragma_table_info('drafts') WHERE name IN ('schedule_date','media_ids')").fetchone()==(2,)
+        assert db.execute("PRAGMA user_version").fetchone()==(7,)
+        db.rollback()
+        assert db.execute("SELECT count(*) FROM sqlite_schema").fetchone()==(0,)

@@ -3,14 +3,20 @@
 //! writable custody, authority, or a marker receipt.
 use crate::{
     account_preference_base_schema::{stage_provider_accounts_base, stage_user_preferences_base},
-    ai_search_settings_base_schema::stage_ai_search_settings_base,
+    ai_search_settings_base_schema::{stage_ai_search_settings_base, stage_search_limits_additive},
+    attachment_metadata_schema_migration::stage_attachment_metadata_schema,
     contact_address_alias_base_schema::stage_contact_address_alias_base,
     contact_draft_base_schema::{create_contact_draft_base, stage_drafts_conversation_index},
+    conversation_schema_migration::{
+        migrate_conversation_account_ref_schema, migrate_conversation_schema,
+    },
     conversation_summary_base_schema::stage_conversation_summary_base,
     draft_context_base_schema::stage_draft_context_base_schema,
+    draft_schema_migration::migrate_draft_schema,
     identity_rule_route_base_schema::{
         stage_enrollment_channel_routes_bases, stage_identity_reply_rules_bases,
     },
+    message_read_schema_migration::history_metadata::migrate_message_history_metadata,
     ordinary_message_base_schema::{
         stage_conversations_base, stage_message_attachments_base, stage_message_base_indexes,
         stage_messages_base,
@@ -19,6 +25,7 @@ use crate::{
     poll_observation_base_schema::stage_poll_observation_base_schema,
     reconciliation_events_base_schema::create_reconciliation_events_base,
     reconciliation_lease_base_schema::stage_reconciliation_lease_base,
+    secretary_schema_migration::secretary_metadata_additive::stage_secretary_additive_metadata,
     secretary_schema_migration::workspace_secretary_base_schema::{
         stage_secretary_jobs_base_schema, stage_workspace_events_base_schema,
     },
@@ -28,6 +35,7 @@ use crate::{
     },
     webhook_settings_base_schema::stage_webhook_settings_base,
     workspace_claims_base_schema::stage_workspace_claims_base,
+    workspace_events_additive_migration::stage_workspace_reconciled_flag,
     workspace_policy_base_schema::stage_workspace_policy_base,
     workspace_triage_base_schema::stage_workspace_triage_base,
 };
@@ -94,6 +102,7 @@ pub(crate) enum OrdinaryBaseObservationError {
     NotIsolated,
     Storage(rusqlite::Error),
     StageFailed(OrdinaryBaseStage),
+    AdditiveStageFailed(OrdinaryAdditiveStage),
     MarkerChanged,
     RollbackFailed(rusqlite::Error),
 }
@@ -251,6 +260,127 @@ pub(crate) fn observe_ordinary_base(
     transaction: Transaction<'_>,
 ) -> Result<IncompleteOrdinaryBase, OrdinaryBaseObservationError> {
     stage_ordinary_base(transaction)?.rollback()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OrdinaryAdditiveStage {
+    SearchLimits,
+    ConversationAccountRef,
+    ConversationKindPeer,
+    WorkspaceReconciled,
+    AttachmentMetadata,
+    MessageHistoryMetadata,
+    DraftMetadata,
+    SecretaryMetadata,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MissingOrdinaryAdditivePhase {
+    TaskEndpointMetadata,
+    TaskImmutableTriggers,
+    ConversationAccountRefBackfill,
+    LaterPolicyAndDerivedPhases,
+}
+
+const MISSING_ADDITIVES: &[MissingOrdinaryAdditivePhase] = &[
+    MissingOrdinaryAdditivePhase::TaskEndpointMetadata,
+    MissingOrdinaryAdditivePhase::TaskImmutableTriggers,
+    MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill,
+    MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases,
+];
+
+fn stage_additive_subset(
+    tx: &mut Transaction<'_>,
+    unchanged_marker: i64,
+) -> Result<Vec<OrdinaryAdditiveStage>, OrdinaryBaseObservationError> {
+    use OrdinaryAdditiveStage::*;
+    require_isolated(tx)?;
+    let before: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
+    if before != unchanged_marker {
+        return Err(OrdinaryBaseObservationError::MarkerChanged);
+    }
+    let mut completed = Vec::new();
+    macro_rules! additive {
+        ($name:ident,$call:expr) => {{
+            $call.map_err(|_| OrdinaryBaseObservationError::AdditiveStageFailed($name))?;
+            completed.push($name);
+        }};
+    }
+    // Exact relative order of already ported fixed ordinary _data_schema
+    // additions. The earlier task endpoint metadata and immutable triggers
+    // are not completed here. No account-ref row recovery is performed.
+    additive!(SearchLimits, stage_search_limits_additive(tx)); // 979
+    additive!(
+        ConversationAccountRef,
+        migrate_conversation_account_ref_schema(tx)
+    ); // 1030
+       // Legacy owner-bound account_ref recovery belongs between these stages.
+    additive!(ConversationKindPeer, migrate_conversation_schema(tx)); // 1067
+    additive!(WorkspaceReconciled, stage_workspace_reconciled_flag(tx)); // 1071
+    additive!(AttachmentMetadata, stage_attachment_metadata_schema(tx)); // 1079
+    additive!(MessageHistoryMetadata, migrate_message_history_metadata(tx)); // 1085
+    additive!(DraftMetadata, migrate_draft_schema(tx)); // 1093
+    additive!(SecretaryMetadata, stage_secretary_additive_metadata(tx)); // 1120
+    let after: i64 = tx.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
+    if after != unchanged_marker {
+        return Err(OrdinaryBaseObservationError::MarkerChanged);
+    }
+    Ok(completed)
+}
+
+/// Same noncommittable owned base transaction with the exact ported additive
+/// metadata staged. No arbitrary connection accessor or authority receipt.
+pub(crate) struct PendingOrdinaryAdditives<'a> {
+    base: PendingOrdinaryBase<'a>,
+    observed: Vec<OrdinaryAdditiveStage>,
+}
+
+#[derive(Debug)]
+pub(crate) struct IncompleteOrdinaryAdditives {
+    pub(crate) base: IncompleteOrdinaryBase,
+    pub(crate) observed: Vec<OrdinaryAdditiveStage>,
+    pub(crate) missing: &'static [MissingOrdinaryAdditivePhase],
+}
+
+impl<'a> PendingOrdinaryBase<'a> {
+    /// Actual continuation of our still-incomplete base transaction. Any
+    /// failure rolls back the entire base and additive transaction, never
+    /// leaves an early successful schema or an authority-ready connection.
+    pub(crate) fn stage_additives(
+        mut self,
+    ) -> Result<PendingOrdinaryAdditives<'a>, OrdinaryBaseObservationError> {
+        match stage_additive_subset(&mut self.transaction, self.unchanged_marker) {
+            Ok(observed) => Ok(PendingOrdinaryAdditives {
+                base: self,
+                observed,
+            }),
+            Err(error) => {
+                self.transaction
+                    .rollback()
+                    .map_err(OrdinaryBaseObservationError::RollbackFailed)?;
+                Err(error)
+            }
+        }
+    }
+}
+
+impl PendingOrdinaryAdditives<'_> {
+    pub(crate) fn observed(&self) -> &[OrdinaryAdditiveStage] {
+        &self.observed
+    }
+    pub(crate) fn missing(&self) -> &'static [MissingOrdinaryAdditivePhase] {
+        MISSING_ADDITIVES
+    }
+    pub(crate) fn rollback(
+        self,
+    ) -> Result<IncompleteOrdinaryAdditives, OrdinaryBaseObservationError> {
+        let base = self.base.rollback()?;
+        Ok(IncompleteOrdinaryAdditives {
+            base,
+            observed: self.observed,
+            missing: MISSING_ADDITIVES,
+        })
+    }
 }
 
 #[cfg(test)]

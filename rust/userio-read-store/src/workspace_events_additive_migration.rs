@@ -183,6 +183,25 @@ fn flag_present(columns: &[Column], name: &str) -> Result<bool, AdditiveFlagsErr
     Ok(true)
 }
 
+/// Exact earlier _data_schema phase: only reconciled is added. Eligible
+/// belongs to the later workspace policy phase and is never added here.
+/// Existing flag shapes are validated without reading values.
+pub(crate) fn stage_workspace_reconciled_flag(
+    transaction: &Transaction<'_>,
+) -> Result<bool, AdditiveFlagsError> {
+    require_isolated_transaction(transaction)?;
+    let columns = inspect_core(transaction)?;
+    let added = !flag_present(&columns, "reconciled")?;
+    // Refuse malformed existing eligible metadata, but never create it.
+    flag_present(&columns, "eligible")?;
+    if added {
+        transaction
+            .execute_batch(ADD_RECONCILED)
+            .map_err(|_| AdditiveFlagsError::StorageUnavailable)?;
+    }
+    Ok(added)
+}
+
 /// Stage only the exact additive DDL. Existing flag values are never read or
 /// changed. Old rows acquire the legacy default 0. No classification/backfill,
 /// policy receipt, event activation or global schema phase is established.
@@ -450,5 +469,25 @@ mod tests {
         assert!(!has_column(&tx, "reconciled"));
         assert!(!has_column(&tx, "eligible"));
         tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn earlier_reconciled_stage_never_adds_later_eligible_flag() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE workspace_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,source TEXT NOT NULL,
+                message_id TEXT NOT NULL,conversation_id TEXT NOT NULL,
+                UNIQUE(user_id,source,message_id));
+            CREATE INDEX workspace_events_user_seq_idx ON workspace_events(user_id,seq);",
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(stage_workspace_reconciled_flag(&tx).unwrap());
+        assert!(has_column(&tx, "reconciled"));
+        assert!(!has_column(&tx, "eligible"));
+        assert!(!stage_workspace_reconciled_flag(&tx).unwrap());
+        tx.rollback().unwrap();
+        assert!(!has_column(&db, "reconciled"));
     }
 }

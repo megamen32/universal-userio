@@ -1,10 +1,11 @@
 //! Private, caller-owned post-base schema migration. The existing additive
 //! attachment metadata columns are nullable and never populated here. No
 //! attachment bytes/text, download, transcription, provider or access effect.
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Debug)]
 pub(crate) enum AttachmentMetadataSchemaError {
+    NotIsolatedTransaction,
     IncompatibleTable,
     IncompatibleColumn(&'static str),
     Storage(rusqlite::Error),
@@ -132,14 +133,42 @@ pub(crate) fn migrate_existing_attachment_metadata_schema(
     connection: &mut Connection,
 ) -> Result<usize, AttachmentMetadataSchemaError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    base_shape(&transaction)?;
+    let added = apply_attachment_metadata(&transaction)?;
+    transaction.commit()?;
+    Ok(added)
+}
+
+fn apply_attachment_metadata(db: &Connection) -> Result<usize, AttachmentMetadataSchemaError> {
+    base_shape(db)?;
     let mut added = 0;
     for &(name, ddl) in ADDITIVE_COLUMNS {
-        if ensure_nullable_column(&transaction, name, ddl)? {
+        if ensure_nullable_column(db, name, ddl)? {
             added += 1;
         }
     }
-    transaction.commit()?;
+    Ok(added)
+}
+
+/// Same four exact metadata additions on an existing isolated caller tx.
+/// The private savepoint preserves caller ownership; no outer commit.
+pub(crate) fn stage_attachment_metadata_schema(
+    transaction: &mut Transaction<'_>,
+) -> Result<usize, AttachmentMetadataSchemaError> {
+    let owned: i64 = transaction.query_row(
+        "SELECT count(*) FROM pragma_database_list WHERE name='main' AND file=''",
+        [],
+        |r| r.get(0),
+    )?;
+    let total: i64 =
+        transaction.query_row("SELECT count(*) FROM pragma_database_list", [], |r| {
+            r.get(0)
+        })?;
+    if transaction.is_autocommit() || owned != 1 || total != 1 {
+        return Err(AttachmentMetadataSchemaError::NotIsolatedTransaction);
+    }
+    let phase = transaction.savepoint()?;
+    let added = apply_attachment_metadata(&phase)?;
+    phase.commit()?;
     Ok(added)
 }
 
