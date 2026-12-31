@@ -275,7 +275,7 @@ def test_verified_nonmax_fixture_uses_exact_legacy_schema_and_owner_scope_sql():
     for table in json.loads((base/"core_read_schema.json").read_text()):
         db.execute(table["ddl"])
     db.executescript(ddl)
-    raw=(SOURCE.parent/"native_raw_configured_transport_tests.rs").read_text().split("fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema",1)[1]
+    raw=(SOURCE.parent/"native_raw_configured_transport_tests/inbox.rs").read_text().split("fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema",1)[1]
     sql=re.search(r'db\.execute_batch\("(INSERT INTO conversations.*?)"\)',raw,re.S).group(1)
     db.executescript(sql)
     resolver=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
