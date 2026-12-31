@@ -28,6 +28,11 @@ from universal_userio.mcp_company_search import _encode
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
 
+# Pristine socket entry points: a nested synthetic_http must not chain through an
+# outer context's guard, or its own server address looks like a foreign host.
+REAL_CONNECT = socket.socket.connect
+REAL_GETADDRINFO = socket.getaddrinfo
+
 CHAT = "fixture-chat"
 ACCOUNT = "telegram:fixture"
 WHATSAPP_CHAT = "fixture-whatsapp-chat"
@@ -87,7 +92,7 @@ def synthetic_http():
 
             with ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler) as server:
                 address = server.server_address
-                connect, getaddrinfo = socket.socket.connect, socket.getaddrinfo
+                connect, getaddrinfo = REAL_CONNECT, REAL_GETADDRINFO
 
                 def local_connect(sock, target):
                     if target != address:
