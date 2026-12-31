@@ -28,6 +28,15 @@ fn entities(s: &str) -> Result<String, UnsupportedHtml> {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
+        // CPython's charref grammar cannot start an entity at these
+        // delimiters (or end of input). Literal '&' in visible mail text
+        // remains text, not an unsupported named/numeric entity.
+        if rest.as_bytes().first().is_none_or(|b| {
+            matches!(*b, b' ' | b'\t' | b'\n' | 0x0c | b'<' | b'&' | b';')
+        }) {
+            out.push('&');
+            continue;
+        }
         let end = rest.find(';').filter(|i| *i <= 24).ok_or(UnsupportedHtml)?;
         let name = &rest[..end];
         let c = match name {
@@ -118,11 +127,19 @@ impl<'a> Lexer<'a> {
         }
         Ok(self.s[start..self.i].to_ascii_lowercase())
     }
-    fn value(&mut self) -> Result<String, UnsupportedHtml> {
+    fn value(&mut self, visibility_relevant: bool) -> Result<String, UnsupportedHtml> {
         if let Some(q @ (b'\'' | b'"')) = self.byte() {
             self.i += 1;
             let end = self.rest().find(q as char).ok_or(UnsupportedHtml)?;
-            let value = entities(&self.rest()[..end])?;
+            // Only style, aria-hidden and alt values reach the existing
+            // visible-text reducer. Lexically consume other quoted values
+            // exactly, but never decode/retain tracking URLs or other
+            // irrelevant attribute data. Unterminated quotes still refuse.
+            let value = if visibility_relevant {
+                entities(&self.rest()[..end])?
+            } else {
+                String::new()
+            };
             self.i += end + 1;
             return Ok(value);
         }
@@ -137,7 +154,11 @@ impl<'a> Lexer<'a> {
         if self.i == start {
             return Err(UnsupportedHtml);
         }
-        Ok(self.s[start..self.i].to_owned())
+        Ok(if visibility_relevant {
+            self.s[start..self.i].to_owned()
+        } else {
+            String::new()
+        })
     }
     fn start(&mut self) -> Result<Event, UnsupportedHtml> {
         let tag = self.name()?;
@@ -158,7 +179,9 @@ impl<'a> Lexer<'a> {
             self.spaces();
             let value = if self.eat("=") {
                 self.spaces();
-                Some(self.value()?)
+                // 'hidden' is a presence-only flag; no other value influences
+                // the renderer. Keep exact entity checks for these three.
+                Some(self.value(matches!(name.as_str(), "style" | "aria-hidden" | "alt"))?)
             } else {
                 self.i = saved;
                 None
