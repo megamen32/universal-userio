@@ -1,4 +1,4 @@
-//! Actual private source receiver for the finite existing primary MCP stored reads.
+//! Actual private source receiver for the finite existing primary MCP owner reads.
 //! Only the explicit loopback raw transport, no default/public listener,
 //! selected external origin, or handler advertisement.
 //! The exact legacy absent-Origin branch does not look up a base URL.
@@ -8,13 +8,10 @@ use super::{NativeReadReply, NativeReadRuntimeHandle};
 use crate::{
     auth_startup_config::SelectedAuthStartup,
     configured_auth_match::ProxyRouteEligibility,
-    http_credential_dispatch::ObservedHttpCredential,
     mcp_channels_list::McpListError,
     mcp_channels_read_plain::PlainReadError,
     mcp_inbox_list::InboxError,
     owner_read_router::{project_capability_status, validate_preference_schema},
-    principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
-    private_stored_token::{Scope, StoredGateObservation, VerifiedStoredToken},
     read_process_startup::raw_configured_transport::{
         raw_http_head::{PendingPrimaryMcp, RawRequestHead},
         receive_refusal,
@@ -32,10 +29,14 @@ use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 use userio_core::{
     mcp_compaction::compact_tool_result,
-    primary_mcp_arguments::normalize_tool_call,
+    primary_mcp_arguments::{normalize_read_tool_call_arguments, normalize_tool_call},
     primary_mcp_transport::{observe_frame_without_origin, FrameHeaders},
-    RestrictionRefusalObservation, StoredHttpStage, StoredRestrictionScope,
+    StoredRestrictionScope,
 };
+
+#[path = "primary_mcp_principal.rs"]
+mod principal;
+use principal::PrimaryPrincipalPair;
 
 const MODERN: &str = "2026-07-28";
 
@@ -185,81 +186,6 @@ fn possible_link_bearer(presented: &str) -> bool {
     lower_hex(id, 32) && lower_hex(digest, 64)
 }
 
-fn direct_personal<'a, 's>(
-    resolved: &'a ResolvedPrincipal<ObservedHttpCredential<'s>>,
-) -> Result<&'a VerifiedStoredToken<'s>, NativeReadReply> {
-    if resolved.origin() != PrincipalOrigin::StoredBearer {
-        return Err(unavailable());
-    }
-    match resolved.principal() {
-        ObservedHttpCredential::Stored(receipt)
-            if matches!(receipt.metadata().scope(), Scope::PersonalFull) =>
-        {
-            Ok(receipt)
-        }
-        _ => Err(unavailable()),
-    }
-}
-
-fn current_post_receipts(
-    store: &ReadStore,
-    outer: &VerifiedStoredToken<'_>,
-    inner: &VerifiedStoredToken<'_>,
-    now: f64,
-) -> Result<(), NativeReadReply> {
-    if outer.metadata() != inner.metadata() {
-        return Err(forbidden());
-    }
-    for receipt in [outer, inner] {
-        // The actual primary POST outer restriction gate precedes reading
-        // its body. A legacy client need not declare a tool name in headers.
-        // Recheck the retained matching PersonalFull identities and exact
-        // same connection without pretending a tool was selected yet.
-        match receipt.observe_http_refusal(
-            &store.connection,
-            now,
-            StoredHttpStage::PostOuter,
-            "/mcp",
-        ) {
-            Ok(StoredGateObservation::Observed(
-                RestrictionRefusalObservation::NoRefusalObserved,
-            )) if matches!(receipt.metadata().scope(), Scope::PersonalFull) => (),
-            _ => return Err(unavailable()),
-        }
-    }
-    Ok(())
-}
-
-fn current_receipts(
-    store: &ReadStore,
-    outer: &VerifiedStoredToken<'_>,
-    inner: &VerifiedStoredToken<'_>,
-    now: f64,
-    tool: PrimaryReadTool,
-) -> Result<(), NativeReadReply> {
-    // Resource operations do not run the legacy tool-tail restriction at
-    // all, but still must retain the exact primary direct-personal POST
-    // identities. The actual resource read gate follows in the snapshot.
-    if tool.resource_uri().is_some() {
-        return current_post_receipts(store, outer, inner, now);
-    }
-    if outer.metadata() != inner.metadata() {
-        return Err(forbidden());
-    }
-    for receipt in [outer, inner] {
-        // This rechecks the exact stored token digest, current restrictions
-        // and connection pointer. Negative gate completion is required in
-        // addition to the prior positive verified PersonalFull match.
-        match receipt.observe_mcp_tail_refusal(&store.connection, now, tool.name()) {
-            Ok(StoredGateObservation::Observed(
-                RestrictionRefusalObservation::NoRefusalObserved,
-            )) if matches!(receipt.metadata().scope(), Scope::PersonalFull) => (),
-            _ => return Err(unavailable()),
-        }
-    }
-    Ok(())
-}
-
 fn read_gate(db: &Connection, user: &str) -> Result<bool, NativeReadReply> {
     // The legacy absent preference means enabled only with the actual fixed
     // valid table. A malformed schema is not an absent preference.
@@ -273,8 +199,7 @@ fn read_gate(db: &Connection, user: &str) -> Result<bool, NativeReadReply> {
 
 fn read_primary_body(
     store: &ReadStore,
-    outer: &VerifiedStoredToken<'_>,
-    inner: &VerifiedStoredToken<'_>,
+    pair: &PrimaryPrincipalPair<'_, '_>,
     tool: PrimaryReadTool,
     arguments: &Value,
 ) -> Result<Value, NativeReadReply> {
@@ -291,10 +216,9 @@ fn read_primary_body(
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
-    let result: Result<(Value, bool), NativeReadReply> = (|| {
-        current_receipts(store, outer, inner, current_time()?, tool)?;
-        let owner =
-            AdmittedOwner::from_admission(inner.metadata().owner_id()).ok_or_else(unavailable)?;
+    let result: Result<(Value, bool, String), NativeReadReply> = (|| {
+        let owner_id = pair.current_owner(store, current_time()?, Some(tool))?;
+        let owner = AdmittedOwner::from_admission(&owner_id).ok_or_else(unavailable)?;
         let read = read_gate(&snapshot, owner.user_id())?;
         // The existing profile-sharing dispatch checks the full profile
         // before the general read-capability branch and exposes only its
@@ -571,18 +495,21 @@ fn read_primary_body(
             // conversations SQL, selection, provider or content on this branch.
             json!({"ok":false,"error":"read_capability_disabled"})
         };
-        current_receipts(store, outer, inner, current_time()?, tool)?;
-        Ok((body, read))
+        if pair.current_owner(store, current_time()?, Some(tool))? != owner_id {
+            return Err(unavailable());
+        }
+        Ok((body, read, owner_id))
     })();
     snapshot.rollback().map_err(|_| unavailable())?;
-    let (body, read) = result?;
-    // Refuse a stale token or changed preference observed after rollback
+    let (body, read, owner_id) = result?;
+    // Refuse a stale principal or changed preference observed after rollback
     // before serializing any private data.
-    current_receipts(store, outer, inner, current_time()?, tool)?;
-    if read_gate(&store.connection, inner.metadata().owner_id())? != read {
+    if pair.current_owner(store, current_time()?, Some(tool))? != owner_id
+        || read_gate(&store.connection, &owner_id)? != read
+        || pair.current_owner(store, current_time()?, Some(tool))? != owner_id
+    {
         return Err(unavailable());
     }
-    current_receipts(store, outer, inner, current_time()?, tool)?;
     Ok(body)
 }
 
@@ -704,15 +631,14 @@ impl NativeReadRuntimeHandle {
             .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
-        let outer = direct_personal(&outer)?;
         let inner = store
             .observe_http_credentials(policy, &headers, now, Some(ProxyRouteEligibility::Denied))
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
-        let inner = direct_personal(&inner)?;
-        current_post_receipts(store, outer, inner, now)?;
-        // Both actual direct stored PersonalFull receipts must match before
-        // waiting for the remainder of the same single-use TCP body.
+        let pair = PrimaryPrincipalPair::from_observations(&outer, &inner)?;
+        pair.current_owner(store, now, None)?;
+        // Both actual matched observations must describe one permitted
+        // principal before waiting for this same single-use TCP body.
         drop(headers);
         let received = pending.read_body().map_err(receive_refusal)?;
         let head = received.head();
@@ -733,19 +659,26 @@ impl NativeReadRuntimeHandle {
         )
         .map_err(|_| invalid_frame())?;
         let tool = PrimaryReadTool::select(&request)?;
+        if !pair.accepts_tool(tool) {
+            return Err(forbidden());
+        }
         if let Some(uri) = tool.resource_uri() {
             if !inbound.proves_no_inbound_match_for(policy) {
                 return Err(unavailable());
             }
-            let body = read_primary_body(store, outer, inner, tool, &json!({}))?;
+            let body = read_primary_body(store, &pair, tool, &json!({}))?;
             return Ok(resource_response(&request, uri, body));
         }
 
-        // Immutable exact framed request and actual verified PersonalFull
-        // receipt supply the schema and fixed read scope. No owner in args.
-        let (arguments, ignored) =
+        // A service identity is not a PersonalFull token. The exact service
+        // allowlist above binds pure argument validation separately from the
+        // stored-token restricted-tail branch. No owner in request arguments.
+        let (arguments, ignored) = if pair.is_configured() {
+            normalize_read_tool_call_arguments(&request)
+        } else {
             normalize_tool_call(&request, StoredRestrictionScope::PersonalFull)
-                .map_err(|_| invalid_frame())?;
+        }
+        .map_err(|_| invalid_frame())?;
         match (tool, arguments.as_object()) {
             (
                 PrimaryReadTool::Triage
@@ -777,7 +710,7 @@ impl NativeReadRuntimeHandle {
         if !inbound.proves_no_inbound_match_for(policy) {
             return Err(unavailable());
         }
-        let body = read_primary_body(store, outer, inner, tool, &arguments)?;
+        let body = read_primary_body(store, &pair, tool, &arguments)?;
         let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
         response(&request, tool, body, &ignored, compact)
     }

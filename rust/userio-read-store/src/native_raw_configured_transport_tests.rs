@@ -394,7 +394,6 @@ fn actual_primary_mcp_socket_stored_owner_read_and_scope_refusals() {
         format!("Authorization: Bearer {linked}\r\n"),
         format!("{good}Authorization: Bearer fixture-primary-read-disabled\r\n"),
         "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
-        "Authorization: Bearer fictional-native-raw\r\n".to_owned(),
         "Authorization: Bearer wrong\r\n".to_owned(),
         "X-UserIO-Authenticated: 1\r\nX-UserIO-Proxy-Token: fictional\r\n".to_owned(),
     ] {
@@ -408,6 +407,69 @@ fn actual_primary_mcp_socket_stored_owner_read_and_scope_refusals() {
     assert!(reply.body.get("result").is_none());
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn actual_primary_mcp_configured_service_dispatch_retains_exact_owner_scope() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
+    let auth = format!("Authorization: {AUTH}\r\nSec-Fetch-Site: same-origin\r\n");
+    let call = |tool: &str, arguments: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+            "params":{"name":tool,"arguments":arguments}})
+    };
+    let triage = call(
+        "userio.workspace.triage.get",
+        json!({"user_id":"fictional-other-owner"}),
+    );
+    let before = fs::read(&path).unwrap();
+    let disabled = primary_request(&transport, &auth, &triage, true);
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        disabled.body["result"]["structuredContent"]["error"],
+        "read_capability_disabled"
+    );
+    assert!(disabled.body["result"]["structuredContent"]
+        .get("settings")
+        .is_none());
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner'
+        AND key='capability:read'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let enabled = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, &auth, &triage, true);
+    assert_eq!(reply.status, 200);
+    let result = &reply.body["result"]["structuredContent"];
+    assert_eq!(result["settings"]["revision"], 99);
+    assert_eq!(result["settings"]["threshold"], 1.0);
+    assert_eq!(
+        result["warnings"],
+        json!(["field user_id is unknown and was ignored; known: "])
+    );
+    assert_ne!(result["settings"]["revision"], 7);
+
+    for tool in [
+        "userio.profile_share.list",
+        "userio.workspace.triage.set",
+        "userio.channels.read",
+    ] {
+        let reply = primary_request(&transport, &auth, &call(tool, json!({})), true);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    let origin = format!("{auth}Origin: https://unverified.invalid\r\n");
+    let refused = primary_request(&transport, &origin, &triage, false);
+    assert!(matches!(refused.status, 403 | 503));
+    assert!(refused.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), enabled);
 }
 
 #[test]

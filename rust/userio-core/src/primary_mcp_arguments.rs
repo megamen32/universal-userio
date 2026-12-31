@@ -129,6 +129,24 @@ pub fn normalize_tool_call(
     request: &Value,
     scope: StoredRestrictionScope,
 ) -> Result<(Value, Vec<String>), ArgumentError> {
+    let normalized = normalize_read_tool_call_arguments(request)?;
+    let name = request
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .ok_or(ArgumentError::Envelope)?;
+    if let RestrictionRefusalObservation::Refused(error) = observe_stored_mcp_refusal(scope, name) {
+        return Err(ArgumentError::Restricted(error));
+    }
+    Ok(normalized)
+}
+
+/// Exact read-only schema normalization independent of principal kind.
+/// Does not perform authorization or a stored-principal restriction check;
+/// actual configured-service callers must first verify their own principal
+/// and select an allowed service tool. No grant follows from success.
+pub fn normalize_read_tool_call_arguments(
+    request: &Value,
+) -> Result<(Value, Vec<String>), ArgumentError> {
     use ArgumentError::*;
     if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || request.get("id").map_or(true, Value::is_null)
@@ -208,9 +226,6 @@ pub fn normalize_tool_call(
             return Err(Enum(field.clone()));
         }
         result.insert(field.clone(), converted);
-    }
-    if let RestrictionRefusalObservation::Refused(error) = observe_stored_mcp_refusal(scope, name) {
-        return Err(Restricted(error));
     }
     unknown.sort();
     Ok((Value::Object(result), unknown))
