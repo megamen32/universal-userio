@@ -83,6 +83,24 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         Ok((inner_facts, &self.parameters))
     }
 
+    /// Same already-verified configured owner receipt within the exact
+    /// retained snapshot, for fixed configuration/namespace observations.
+    /// No new principal or capability constructor.
+    pub(super) fn rechecked_snapshot_verified_owner<'proof>(
+        &'proof self,
+        runtime: &PrivateCombinedReadRuntime,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<
+        (
+            &'proof VerifiedConfiguredOwner<'store>,
+            &'proof SemanticMessageParameters,
+        ),
+        NativeReadReply,
+    > {
+        let (_, params) = self.rechecked_snapshot_metadata_inputs(runtime, snapshot)?;
+        Ok((configured_only(&self.observed.inner)?, params))
+    }
+
     /// Backend-only opaque body shape from the actual same retained semantic
     /// proof. The internal caller derives model from the selected embedding
     /// identity; no request model, general owner or raw query can escape.

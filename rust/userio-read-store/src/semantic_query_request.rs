@@ -263,6 +263,8 @@ impl BoundQdrantQueryMetadata<'_, '_, '_> {
     }
 }
 
+#[path = "semantic_coverage_observation.rs"]
+mod semantic_coverage_observation;
 #[path = "semantic_embedding_selection.rs"]
 mod embedding_selection;
 
