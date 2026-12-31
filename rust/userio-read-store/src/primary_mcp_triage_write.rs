@@ -200,7 +200,7 @@ pub(super) fn serve_write(
             let args = request
                 .pointer("/params/arguments")
                 .ok_or_else(invalid_frame)?;
-            crate::draft_prepare_store::parse_known_text_prepare(args).map_err(
+            crate::draft_prepare_store::parse_text_prepare(args).map_err(
                 |error| match error {
                     crate::draft_prepare_store::PrepareTextError::Unsupported => unavailable(),
                     _ => invalid_frame(),
@@ -208,7 +208,7 @@ pub(super) fn serve_write(
             )?;
             (
                 args.clone(),
-                "conversation_id, account_ref, text, request_id",
+                "conversation_id, account_ref, identifier, text, request_id",
             )
         }
         PrimaryWriteOperation::DraftReconcile => {
