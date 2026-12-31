@@ -267,7 +267,7 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
         raise ValueError("USERIO_SMS_GATEWAY_URL and USERIO_SMS_GATEWAY_TOKEN must be set together")
     from .rust_core_binding import (
         native_sms_original_status_reader_for, native_whatsapp_original_status_reader_for,
-        native_sms_text_sender_for, store_read_evaluator,
+        native_sms_text_sender_for, native_whatsapp_text_sender_for, store_read_evaluator,
     )
     gateway = (AndroidSmsGatewayClient(sms_url, sms_token,
         original_status_reader=native_sms_original_status_reader_for(store_read_evaluator(store)),
@@ -293,7 +293,8 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     telegram_outbox = telegram_outbox_from_env(environment, store=store)
     whatsapp_bridge_url = environment.get("USERIO_WHATSAPP_BRIDGE_URL", "").strip()
     whatsapp_outbox = (WhatsAppBridgeClient(whatsapp_bridge_url,
-        original_status_reader=native_whatsapp_original_status_reader_for(store_read_evaluator(store)))
+        original_status_reader=native_whatsapp_original_status_reader_for(store_read_evaluator(store)),
+        original_text_sender=native_whatsapp_text_sender_for(store_read_evaluator(store)))
         if whatsapp_bridge_url else None)
     notify_chat = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT", "").strip()
     notify_chat_id = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT_ID", "").strip()

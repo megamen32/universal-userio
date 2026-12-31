@@ -7,6 +7,7 @@ pub mod sms_inbound;
 pub mod sms_original_status;
 pub mod whatsapp_queue;
 pub mod whatsapp_original_status;
+pub mod whatsapp_text_send;
 
 // Pure semantic HTTP endpoint and untrusted bounded response contract.
 pub mod semantic_endpoint_contract;

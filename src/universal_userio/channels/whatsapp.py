@@ -67,12 +67,13 @@ class WhatsAppBridgeClient:
     def __init__(
         self, base_url: str = DEFAULT_BRIDGE_URL, *, timeout: float = 30.0,
         runner: Any = urllib.request.urlopen,
-        token: str | None = None, original_status_reader=None,
+        token: str | None = None, original_status_reader=None, original_text_sender=None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._runner = runner
         self._original_status_reader = original_status_reader
+        self._original_text_sender = original_text_sender
         # userio-whatsapp-qr guards its operator API with the shared UserIO
         # bearer token; the hermes bridge ignores the extra header.
         self._token = os.environ.get("USERIO_API_TOKEN", "") if token is None else token
@@ -111,6 +112,20 @@ class WhatsAppBridgeClient:
             if not user_id or not account_ref:
                 raise ValueError("original WhatsApp attempt requires user and account")
             payload["attempt_id"] = attempt_id
+            if self._original_text_sender is not None:
+                # The registered/personal original caller sends only plain text.
+                # Never silently fall back for an uncertain native effect.
+                if reply_to:
+                    raise ValueError("original WhatsApp reply anchor unsupported by native sender")
+                try:
+                    receipt = self._original_text_sender(
+                        self.base_url, self._token, self.timeout,
+                        chat_id, user_id, account_ref, attempt_id, text)
+                except Exception:
+                    raise RuntimeError("native WhatsApp original send unknown") from None
+                if not isinstance(receipt, str) or not receipt.strip():
+                    raise RuntimeError("native WhatsApp original send unknown")
+                return receipt
         if reply_to:
             payload["replyTo"] = reply_to
         result = self._request("POST", "/send", payload)

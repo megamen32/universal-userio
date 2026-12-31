@@ -546,6 +546,33 @@ fn whatsapp_original_status<'py>(
     to_python(py, result.unwrap_or(Value::Null))
 }
 
+/// Fixed original QR text send for the existing already-admitted caller.
+#[pyfunction]
+fn whatsapp_text_send(
+    py: Python<'_>,
+    base: &str,
+    token: &str,
+    timeout: f64,
+    chat_id: &str,
+    user_id: &str,
+    account_ref: &str,
+    attempt_id: &str,
+    body: &str,
+) -> PyResult<String> {
+    let timeout = std::time::Duration::try_from_secs_f64(timeout)
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_whatsapp_send_unknown"))?;
+    py.detach(|| {
+        userio_provider_http::whatsapp_text_send::send_original_text(
+            base,
+            token,
+            timeout,
+            [chat_id, user_id, account_ref, attempt_id],
+            body,
+        )
+    })
+    .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_whatsapp_send_unknown"))
+}
+
 /// Existing SMS gateway original-status GET: hashes only, never raw SMS body.
 #[pyfunction]
 fn sms_original_status<'py>(
@@ -764,6 +791,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
+    module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;
