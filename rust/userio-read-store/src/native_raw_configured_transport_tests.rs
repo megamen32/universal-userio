@@ -143,3 +143,6 @@ mod profile_shares;
 
 #[path = "native_raw_configured_transport_tests/diagnostic.rs"]
 mod diagnostic;
+
+#[path = "native_raw_configured_transport_tests/source_upload_status.rs"]
+mod source_upload_status;

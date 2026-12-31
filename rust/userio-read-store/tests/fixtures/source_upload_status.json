@@ -1,0 +1,368 @@
+[
+  {
+    "name": "staged",
+    "request_id": "fixture-upload-request-00",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_ca0231ebb7aa1b11efb0a231733b7d42cde551234759e770b28d8b6b4b313854",
+      "request_id": "fixture-upload-request-00",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_ca0231ebb7aa1b11efb0a231733b7d42cde551234759e770b28d8b6b4b313854\"}",
+      "hash": "5cbafc767bfd435e1a8644a994f3b5dabd6439742bdf35369512eb8efefc759b",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "filename": "тест.txt",
+        "mime_type": "text/plain",
+        "sha256": "ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f",
+        "size": 21,
+        "upload_id": "upload_ca0231ebb7aa1b11efb0a231733b7d42cde551234759e770b28d8b6b4b313854",
+        "state": "staged",
+        "expires_at": 1000.0,
+        "action_id": null
+      }
+    }
+  },
+  {
+    "name": "bound",
+    "request_id": "fixture-upload-request-01",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_f298b4c3c12c4f3562e8058c32364b90c26df37acef2e63fdb681d80a06ec192",
+      "request_id": "fixture-upload-request-01",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_f298b4c3c12c4f3562e8058c32364b90c26df37acef2e63fdb681d80a06ec192\"}",
+      "hash": "5f9d6ed33ab1764bb82e2aeee67a0f028b28229bdce73c58c5dc7c60d5900d92",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": "fixture-action"
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "filename": "тест.txt",
+        "mime_type": "text/plain",
+        "sha256": "ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f",
+        "size": 21,
+        "upload_id": "upload_f298b4c3c12c4f3562e8058c32364b90c26df37acef2e63fdb681d80a06ec192",
+        "state": "bound",
+        "expires_at": 1000.0,
+        "action_id": "fixture-action"
+      }
+    }
+  },
+  {
+    "name": "expired",
+    "request_id": "fixture-upload-request-02",
+    "now": 1100.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_26c5684b2495ca3aaec03c30e5b7c669d150a1d80d33f7332b5c9aad480e79cf",
+      "request_id": "fixture-upload-request-02",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_26c5684b2495ca3aaec03c30e5b7c669d150a1d80d33f7332b5c9aad480e79cf\"}",
+      "hash": "643206f5a8f82d72f728469b85cd1a9ec9dc6b09c8cf1c1afae5ab08425945f8",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "filename": "тест.txt",
+        "mime_type": "text/plain",
+        "sha256": "ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f",
+        "size": 21,
+        "upload_id": "upload_26c5684b2495ca3aaec03c30e5b7c669d150a1d80d33f7332b5c9aad480e79cf",
+        "state": "expired",
+        "expires_at": 1000.0,
+        "action_id": null
+      }
+    }
+  },
+  {
+    "name": "consumed",
+    "request_id": "fixture-upload-request-03",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_8c0389ee93b9f6cbd6481671d361c1627a5b6862a94c40163a654c5448a66747",
+      "request_id": "fixture-upload-request-03",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_8c0389ee93b9f6cbd6481671d361c1627a5b6862a94c40163a654c5448a66747\"}",
+      "hash": "85fe0aaa038d3e346ee28a57728c1a2f63dc1bc03c1e3c27e641a480c0b5fc46",
+      "data": null,
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "filename": "тест.txt",
+        "mime_type": "text/plain",
+        "sha256": "ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f",
+        "size": 21,
+        "upload_id": "upload_8c0389ee93b9f6cbd6481671d361c1627a5b6862a94c40163a654c5448a66747",
+        "state": "consumed",
+        "expires_at": 1000.0,
+        "action_id": null
+      }
+    }
+  },
+  {
+    "name": "expired_or_consumed",
+    "request_id": "fixture-upload-request-04",
+    "now": 1100.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_9d5691f39a2a8efc3d84f249cff5cc05f6e7d91fbd8e6e668b14d8e7d6c7afe3",
+      "request_id": "fixture-upload-request-04",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_9d5691f39a2a8efc3d84f249cff5cc05f6e7d91fbd8e6e668b14d8e7d6c7afe3\"}",
+      "hash": "3001a705c46600d00139861d582853af0987934c9ba7b07aa494a43ed81e565c",
+      "data": null,
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "filename": "тест.txt",
+        "mime_type": "text/plain",
+        "sha256": "ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f",
+        "size": 21,
+        "upload_id": "upload_9d5691f39a2a8efc3d84f249cff5cc05f6e7d91fbd8e6e668b14d8e7d6c7afe3",
+        "state": "expired_or_consumed",
+        "expires_at": 1000.0,
+        "action_id": null
+      }
+    }
+  },
+  {
+    "name": "absent",
+    "request_id": "fixture-upload-request-05",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": null,
+    "expected": {
+      "status": 200,
+      "body": {
+        "state": "absent"
+      }
+    }
+  },
+  {
+    "name": "foreign",
+    "request_id": "fixture-upload-request-06",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-other-owner",
+      "id": "upload_f670939ec73824976f481fc88a33ddb4724994011e639e9abd4069bbab8455ee",
+      "request_id": "fixture-upload-request-06",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_f670939ec73824976f481fc88a33ddb4724994011e639e9abd4069bbab8455ee\"}",
+      "hash": "c99f60c8b19b3d3136bb0af1fbd3e797f40f9d5b15366892e5cf47da11733f90",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 200,
+      "body": {
+        "state": "absent"
+      }
+    }
+  },
+  {
+    "name": "scope_conflict",
+    "request_id": "fixture-upload-request-07",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_765c14800c444198cf11223ea4bf3ee409e1442b5154decb8d617b5927839846",
+      "request_id": "fixture-upload-request-07",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"different-source\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_765c14800c444198cf11223ea4bf3ee409e1442b5154decb8d617b5927839846\"}",
+      "hash": "2e5b1d39c12932f9793b1d51935266c12917519ee59123457e26933028b9e6e9",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "upload_source_conflict"
+      }
+    }
+  },
+  {
+    "name": "metadata_conflict",
+    "request_id": "fixture-upload-request-08",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_fc016d9587f946e634e8164325de1819ee2e2917160689dd4809adecebd1bdc3",
+      "request_id": "fixture-upload-request-08",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_fc016d9587f946e634e8164325de1819ee2e2917160689dd4809adecebd1bdc3\"}",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "upload_metadata_conflict"
+      }
+    }
+  },
+  {
+    "name": "wrong_length",
+    "request_id": "fixture-upload-request-09",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_5b0e91f10a6fefc51d91c280acd31249b573aa067cc00ae4e115524815546b51",
+      "request_id": "fixture-upload-request-09",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_5b0e91f10a6fefc51d91c280acd31249b573aa067cc00ae4e115524815546b51\"}",
+      "hash": "737b6b2790e797168debe7124954d29278bb77deace1a7c1b70893c1b812f541",
+      "data": "short",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "upload_bytes_conflict"
+      }
+    }
+  },
+  {
+    "name": "wrong_digest",
+    "request_id": "fixture-upload-request-10",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_6d9e9949f068c9f8b558cf63380a5a9213b2ab8e7c10d8f1ef409370dce41bee",
+      "request_id": "fixture-upload-request-10",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":21,\"upload_id\":\"upload_6d9e9949f068c9f8b558cf63380a5a9213b2ab8e7c10d8f1ef409370dce41bee\"}",
+      "hash": "dde827d21832642b8ff91eb04a72a31206256dccdb072f17a5336a370e832fbb",
+      "data": "xxxxxxxxxxxxxxxxxxxxx",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "upload_bytes_conflict"
+      }
+    }
+  },
+  {
+    "name": "oversized",
+    "request_id": "fixture-upload-request-11",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": {
+      "user_id": "fictional-owner",
+      "id": "upload_08c129153515d9b84a7a53b0658d9c53fa42cf18e44f8075d5671a6c4f752ed8",
+      "request_id": "fixture-upload-request-11",
+      "binding": "{\"account_ref\":\"telegram:fixture\",\"conversation_id\":\"fixture-chat\",\"source_binding\":{\"edited_at\":0,\"peer_id\":\"fixture-peer\"},\"source_hash\":\"fixture-source-hash\",\"source_message_id\":\"fixture-source-message\",\"thread_id\":\"\"}",
+      "metadata": "{\"filename\":\"тест.txt\",\"mime_type\":\"text/plain\",\"sha256\":\"ee945e281511d1f1107b6f7fc601698d369243bd18d60077ca2fc4b3ca9fe63f\",\"size\":1000000001,\"upload_id\":\"upload_08c129153515d9b84a7a53b0658d9c53fa42cf18e44f8075d5671a6c4f752ed8\"}",
+      "hash": "ee867cd1a3ab2134cd5f95c4353491feb3730527fa5824632a46490f49a001aa",
+      "data": "fixture file contents",
+      "expires_at": 1000.0,
+      "action_id": ""
+    },
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "upload_bytes_conflict"
+      }
+    }
+  },
+  {
+    "name": "invalid_request_id",
+    "request_id": "bad",
+    "now": 200.0,
+    "scope": {
+      "account_ref": "telegram:fixture",
+      "conversation_id": "fixture-chat",
+      "source_message_id": "fixture-source-message"
+    },
+    "row": null,
+    "expected": {
+      "status": 409,
+      "body": {
+        "error": "request_id_required"
+      }
+    }
+  }
+]
