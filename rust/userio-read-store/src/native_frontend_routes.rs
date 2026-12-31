@@ -6,8 +6,16 @@ fn app_path(path: &str) -> bool {
     path == "/app" || path.starts_with("/app/")
 }
 
+/// Exact aliases of the legacy authenticated static account onboarding shell.
+pub(super) fn account_path(path: &str) -> bool {
+    matches!(path,
+        "/accounts" | "/accounts/connect/new" | "/vk/connect/new"
+        | "/matrix/connect/new" | "/mail/connect/new" | "/vk/community/connect/new"
+        | "/vk/personal/connect/new" | "/gmail/connect/new")
+}
+
 pub(super) fn requires_principal(path: &str) -> bool {
-    path == "/" || app_path(path)
+    path == "/" || app_path(path) || account_path(path)
 }
 
 /// Render only after the actual frontend credential verifier admitted a principal.
@@ -16,6 +24,8 @@ pub(super) fn verified_page(path: &str) -> Option<Vec<u8>> {
         Some(INDEX.to_vec())
     } else if app_path(path) {
         Some(std::str::from_utf8(INDEX).ok()?.replace("/assets/", "/app-assets/").into_bytes())
+    } else if account_path(path) {
+        Some(include_bytes!("../../../src/universal_userio/static/connect-accounts.html").to_vec())
     } else {
         None
     }
@@ -65,5 +75,9 @@ fn encoded_query(value: &str) -> String {
     result
 }
 pub(super) fn unverified_redirect(path: &str, target: &str) -> Option<String> {
-    app_path(path).then(|| format!("/login?next={}", encoded_query(target)))
+    if account_path(path) {
+        Some("/login".into())
+    } else {
+        app_path(path).then(|| format!("/login?next={}", encoded_query(target)))
+    }
 }

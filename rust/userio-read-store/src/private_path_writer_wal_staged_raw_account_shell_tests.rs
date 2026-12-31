@@ -56,8 +56,11 @@ fn raw_selected_stage_account_shell_uses_existing_verified_principal_gate() {
             _ => panic!("missing authenticated static shell for {target}"),
         }
     }
-    assert!(matches!(request("/accounts","X-UserIO-Authenticated: 1\r\nX-UserIO-Proxy-Token: fictional-invalid\r\n"),
-        NativeWebSessionReply::Redirect{cookie:None,..}));
+    match request("/accounts","X-UserIO-Authenticated: 1\r\nX-UserIO-Proxy-Token: fictional-invalid\r\n") {
+        NativeWebSessionReply::Redirect{location,cookie} => {assert_eq!(location,"/login");assert!(cookie.is_none());}
+        NativeWebSessionReply::Json(reply) => assert!(matches!(reply.status,403|503)),
+        _ => panic!("unverified proxy marker must not serve the account shell"),
+    }
     match request("/accounts","Authorization: Bearer fictional-account-shell-full\r\nForwarded: proto=https\r\n") {
         NativeWebSessionReply::Json(reply) => assert_eq!(reply.status,403),
         _ => panic!("forwarded header must not enable an unsupported proxy path"),

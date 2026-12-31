@@ -219,7 +219,8 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
                 raw_context_wire_response(runtime.serve_context_wire_received(request))
             } else {
                 let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz")
-                    || NativeConfiguredMetadataTransport::is_public_help_target(request.raw_target());
+                    || NativeConfiguredMetadataTransport::is_public_help_target(request.raw_target())
+                    || NativeConfiguredMetadataTransport::is_account_shell_target(request.raw_target());
                 let fallback = userio_native_server::route(request.method(), request.raw_target());
                 let is_runtime_get = request.method() == "GET"
                     && request.raw_target().split('?').next() == Some("/v1/runtime");

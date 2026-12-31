@@ -362,6 +362,10 @@ impl NativeConfiguredMetadataTransport {
         let path=target.split_once('?').map_or(target,|(path,_)|path);
         frontend_routes::public_help_page(path).is_some()
     }
+    pub fn is_account_shell_target(target:&str)->bool {
+        let path=target.split_once('?').map_or(target,|(path,_)|path);
+        frontend_routes::account_path(path)
+    }
     pub fn is_phone_audio_target(raw:&str)->bool{
         #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
         {crate::primary_write_transaction::direct_phone_audio_target(raw).is_some()}
