@@ -479,12 +479,14 @@ impl ReadStore {
 pub(crate) enum SelectedSearchKind {
     Exact,
     Semantic,
+    Fuzzy,
 }
 impl SelectedSearchKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Exact => "exact",
             Self::Semantic => "semantic",
+            Self::Fuzzy => "fuzzy",
         }
     }
 }

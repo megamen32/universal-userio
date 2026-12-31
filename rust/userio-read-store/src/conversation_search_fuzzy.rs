@@ -12,7 +12,7 @@ use std::{
 };
 use userio_core::{search_distance::fuzzy_score, search_normalized_terms::PreparedSearchTerms};
 
-struct Deadline<'a> {
+pub(crate) struct Deadline<'a> {
     db: &'a Connection,
     old_busy: u64,
     stop: Option<Sender<()>>,
@@ -21,7 +21,7 @@ struct Deadline<'a> {
     restored: bool,
 }
 impl<'a> Deadline<'a> {
-    fn start(db: &'a Connection, budget: Duration) -> Result<Self, Error> {
+    pub(crate) fn start(db: &'a Connection, budget: Duration) -> Result<Self, Error> {
         // This is the single-thread-selected read connection (rusqlite
         // Connection is !Sync). A one-shot interrupt handle is independent
         // of connection callbacks and the timer is joined before returning.
@@ -71,7 +71,7 @@ impl<'a> Deadline<'a> {
         }
         Ok(guard)
     }
-    fn check(&self) -> Result<(), Error> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
         if Instant::now() >= self.deadline {
             Err(Error::Unavailable)
         } else {
@@ -102,7 +102,7 @@ impl<'a> Deadline<'a> {
         }
         Ok(())
     }
-    fn finish<T>(mut self, result: Result<T, Error>) -> Result<T, Error> {
+    pub(crate) fn finish<T>(mut self, result: Result<T, Error>) -> Result<T, Error> {
         let within = self.check();
         self.restore()?;
         within?;

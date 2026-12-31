@@ -363,7 +363,7 @@ pub(in crate::read_process_startup::trusted_composition) fn direct_exact_http_me
     let normalized=normalize_search_text(prepared.text);
     let terms=prepare_normalized_query(&normalized).map_err(|_|unavailable())?;
     let mut results=if let Some(terms)=terms.as_ref(){
-        if terms.requires_unindexed()||prepared.match_type==SearchMatchType::Fuzzy{return Err(unavailable());}
+        if terms.requires_unindexed(){return Err(unavailable());}
         if capabilities.download {
             crate::search_attachment_exact::combined_final::mcp_request::direct_exact_page(store,&prepared,capabilities).map_err(|_|unavailable())?
         }else{
@@ -371,9 +371,15 @@ pub(in crate::read_process_startup::trusted_composition) fn direct_exact_http_me
                 conversation_ids:prepared.conversation_ids.as_deref()},prepared.text,i64::from(prepared.limit),prepared.offset,"https://msg.bezrabotnyi.com").map_err(|_|unavailable())?
         }
     }else{Vec::new()};
-    if terms.is_some()&&prepared.match_type==SearchMatchType::All&&results.len()!=usize::from(prepared.limit){return Err(unavailable());}
     let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
     recheck(&snapshot)?;
+    if let Some(terms)=terms.as_ref(){
+        if prepared.match_type!=SearchMatchType::Exact && results.len()<usize::from(prepared.limit){
+            let mut fuzzy=message_fuzzy::complete_page(store,&prepared,terms,&results).map_err(|_|unavailable())?;
+            results.append(&mut fuzzy);
+            results.truncate(usize::from(prepared.limit));
+        }
+    }
     for item in &mut results{
         let id=item.get("conversation_id").and_then(serde_json::Value::as_str).ok_or_else(unavailable)?;
         let policy=ReadStore::workspace_policy_for_conversation_id_in_snapshot(owner,id,ReadCapabilityFact::Enabled,&snapshot).map_err(|_|unavailable())?;
@@ -406,3 +412,6 @@ mod semantic_unconfigured_response;
 #[cfg(test)]
 #[path = "search_coverage_configuration_tests.rs"]
 mod tests;
+
+#[path = "search_direct_message_fuzzy.rs"]
+mod message_fuzzy;

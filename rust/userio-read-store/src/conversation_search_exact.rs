@@ -8,7 +8,7 @@ use crate::{
 use rusqlite::{params, Transaction};
 use serde_json::{json, Value};
 #[path = "conversation_search_fuzzy.rs"]
-mod fuzzy;
+pub(crate) mod fuzzy;
 use std::collections::{BTreeMap, BTreeSet};
 use userio_core::{
     search_normalized_terms::prepare_normalized_query, search_raw_normalize::normalize_search_text,
