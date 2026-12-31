@@ -244,3 +244,6 @@ pub(crate) mod deep_mutation;
 
 #[path="secretary_worker_progress.rs"]
 pub(crate) mod worker_progress;
+
+#[path="secretary_cached_triage.rs"]
+pub(crate) mod cached_triage;

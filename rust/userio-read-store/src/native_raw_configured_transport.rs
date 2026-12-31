@@ -45,6 +45,8 @@ mod conversation_account_pin;
 mod analysis_policy_write;
 #[path="native_raw_secretary_deep.rs"]
 mod secretary_deep;
+#[path="native_raw_secretary_triage.rs"]
+mod secretary_triage;
 #[path="native_raw_secretary_progress.rs"]
 mod secretary_progress;
 use raw_http_head::{
@@ -124,14 +126,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AiSettingsPublic(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::LocalConversationCreate(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AiSettingsPublic(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryTriage(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::LocalConversationCreate(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AiSettingsPublic(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::LocalConversationCreate(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::ContextPreferenceWrite(pending) | RawDispatch::AiSettingsPublic(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::AnalysisPolicyWrite(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryTriage(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::LocalConversationCreate(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -470,6 +472,15 @@ impl NativeConfiguredMetadataTransport {
                 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
                 TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
                     Ok(mut stage)=>stage.with_primary(|store,writer|secretary_progress::serve_secretary_progress(pending,store,writer,policy))
+                        .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})}),
+                    Err(_)=>NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})},
+                },
+            }),
+            RawDispatch::SecretaryTriage(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|secretary_triage::serve_secretary_triage(pending,store,writer,policy))
                         .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})}),
                     Err(_)=>NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})},
                 },

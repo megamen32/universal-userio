@@ -45,6 +45,7 @@ enum BodyPolicy {
     ConversationAccountPin,
     AnalysisPolicyWrite,
     SecretaryDeep,
+    SecretaryTriage,
     SecretaryProgress,
     DraftPatch,
     MessagesPrepare,
@@ -179,6 +180,7 @@ fn parse_head_for(
             BodyPolicy::AiSettingsPublic if method!="POST" || !matches!(target,"/v1/ai-settings"|"/v1/ai-settings/reset") => return Err(UnsupportedRoute),
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send"|"/v1/preferences/reading"|"/v1/preferences/ai") => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryProgress if method!="POST" || !secretary_progress_target(target) => return Err(UnsupportedRoute),
+            BodyPolicy::SecretaryTriage if method!="POST" || !secretary_triage_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::SecretaryDeep if method!="POST" || !secretary_deep_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::AnalysisPolicyWrite if method!="POST" || !analysis_policy_write_target(target) => return Err(UnsupportedRoute),
             BodyPolicy::ConversationAccountPin if method!="POST" || target!="/v1/conversations/set-account" => return Err(UnsupportedRoute),
@@ -233,7 +235,7 @@ fn parse_head_for(
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
                     BodyPolicy::PersonalSend if normalized=="0" && draft_approve_target(target) => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryTriage | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
@@ -273,7 +275,7 @@ fn parse_head_for(
             (BodyPolicy::Empty, None) => 0,
             (BodyPolicy::PersonalSend,None) if draft_approve_target(target)=>0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::ContextPreferenceWrite | BodyPolicy::AiSettingsPublic | BodyPolicy::AutoReplyRules | BodyPolicy::ConversationAccountPin | BodyPolicy::AnalysisPolicyWrite | BodyPolicy::SecretaryDeep | BodyPolicy::SecretaryTriage | BodyPolicy::SecretaryProgress | BodyPolicy::DraftPatch | BodyPolicy::MessagesPrepare | BodyPolicy::LocalConversationCreate | BodyPolicy::PersonalSend | BodyPolicy::LocalRead, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -537,6 +539,7 @@ pub(super) enum RawDispatch<'s> {
     ConversationAccountPin(PendingPrimaryMcp<'s>),
     AnalysisPolicyWrite(PendingPrimaryMcp<'s>),
     SecretaryDeep(PendingPrimaryMcp<'s>),
+    SecretaryTriage(PendingPrimaryMcp<'s>),
     SecretaryProgress(PendingPrimaryMcp<'s>),
     DraftPatch(PendingPrimaryMcp<'s>),
     MessagesPrepare(PendingPrimaryMcp<'s>),
@@ -589,6 +592,16 @@ fn analysis_policy_write_request_line(head:&[u8])->bool{
     let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
     let mut fields=line.split(' ');
     fields.next()==Some("POST")&&fields.next().is_some_and(analysis_policy_write_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
+}
+fn secretary_triage_target(target:&str)->bool{
+    target.strip_prefix("/v1/conversations/").and_then(|path|path.strip_suffix("/secretary/triage"))
+        .map(|id|id.trim_matches('/')).is_some_and(|id|!id.is_empty()&&id.len()<=512&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
+}
+fn secretary_triage_request_line(head:&[u8])->bool{
+    let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
+    let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
+    let mut fields=line.split(' ');
+    fields.next()==Some("POST")&&fields.next().is_some_and(secretary_triage_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
 }
 fn secretary_deep_request_line(head:&[u8])->bool{
     let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
@@ -670,6 +683,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AnalysisPolicyWrite)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::AnalysisPolicyWrite(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if secretary_triage_request_line(&head) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::SecretaryTriage)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::SecretaryTriage(PendingPrimaryMcp{stream,deadline,pending}))
     } else if secretary_deep_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::SecretaryDeep)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

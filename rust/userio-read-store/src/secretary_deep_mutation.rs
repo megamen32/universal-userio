@@ -90,15 +90,13 @@ pub(crate) fn stage_secretary_deep(tx:&Transaction<'_>,reader:&Connection,owner:
         str_field(parent,"account_ref")?.to_owned(),str_field(parent,"peer_id")?.to_owned(),str_field(parent,"message_id")?.to_owned(),
         int_field(parent,"attempt")?.checked_add(1).ok_or(DeepError::Unavailable)?)
     }else{
-        let selected=&before["conversation"];let triage=&before["triage"];
-        let seq=selected["event_seq"].as_i64().ok_or(DeepError::Invalid("conversation has no incoming message to analyse"))?;
-        let status=triage["status"].as_str().unwrap_or("");
-        if triage["event_seq"].as_i64()!=Some(seq) || !matches!(status,"completed"|"review") ||
-            (status=="review"&&triage.get("last_error").is_some()) ||
-            (status=="completed"&&before["summary"].as_str().unwrap_or("").is_empty()){
-            return Err(DeepError::ModelUnavailable);
-        }
-        (seq,str_field(triage,"request_id")?.to_owned(),str_field(selected,"source")?.to_owned(),
+        let selected=&before["conversation"];
+        let(seq,request)=super::cached_triage::cached_triage_request(&before).map_err(|error|match error{
+            super::cached_triage::CachedTriageError::NoIncoming=>DeepError::Invalid("conversation has no incoming message to analyse"),
+            super::cached_triage::CachedTriageError::ModelUnavailable=>DeepError::ModelUnavailable,
+            _=>DeepError::Unavailable,
+        })?;
+        (seq,request.to_owned(),str_field(selected,"source")?.to_owned(),
             str_field(selected,"account_ref")?.to_owned(),str_field(selected,"peer_id")?.to_owned(),
             str_field(selected,"message_id")?.to_owned(),1)
     };

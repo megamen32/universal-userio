@@ -527,3 +527,20 @@ fn actual_ai_settings_public_and_reset_post_excludes_save(){
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::AiSettingsPublic).is_err());
     }
 }
+
+
+#[test]
+fn actual_cached_secretary_triage_post_is_distinct_from_deep(){
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/conversations/%73ame/secretary/triage HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n").unwrap();
+    let(mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryTriage(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("actual cached triage")};
+    client.write_all(b"{}").unwrap();assert_eq!(pending.read_body().unwrap().body(),b"{}");
+    for path in ["/v1/conversations/same/secretary/triage/","/v1/conversations/same/secretary/deep","/v1/conversations/same/secretary/triage?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryTriage).is_err());
+    }
+}
