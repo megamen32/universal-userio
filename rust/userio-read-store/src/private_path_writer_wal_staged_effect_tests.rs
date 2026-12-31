@@ -374,3 +374,67 @@ fn retained_constructor_owns_scalar_before_existing_trigger_and_cleans_on_rollba
         "fixture-other"
     );
 }
+
+#[test]
+fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
+    if !isolated_child("existing_owner_selected_stage_commits_exact_native_constructor_only") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let activated = staged.activate_selected().unwrap();
+    assert_eq!(activated.marker(), 1);
+    drop(activated);
+    let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        read.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        read.query_row(
+            "SELECT value FROM settings WHERE key='service_owner_user_id'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "fictional-owner"
+    );
+    assert_eq!(read.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name IN ('conversations','search_documents')", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+}
+
+#[test]
+fn selected_stage_cannot_activate_without_actual_existing_owner() {
+    if !isolated_child("selected_stage_cannot_activate_without_actual_existing_owner") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    assert!(staged.activate_selected().is_err());
+    let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        read.query_row(
+            "SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
