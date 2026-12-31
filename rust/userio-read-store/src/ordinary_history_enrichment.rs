@@ -354,7 +354,7 @@ fn enriched_history_in_snapshot(
 }
 
 #[path = "ordinary_history_completion.rs"]
-mod completion;
+pub(crate) mod completion;
 
 #[cfg(test)]
 #[path = "ordinary_history_enrichment_tests.rs"]

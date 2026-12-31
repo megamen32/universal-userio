@@ -98,7 +98,7 @@ fn ordinary_stored_history_in_snapshot(
 }
 
 #[path = "ordinary_history_enrichment.rs"]
-mod enrichment;
+pub(crate) mod enrichment;
 
 #[cfg(test)]
 mod tests {

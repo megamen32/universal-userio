@@ -13,6 +13,10 @@ use crate::{
     local_mark_seen_candidate::store::{
         apply_primary_configured_mark_seen, apply_primary_stored_mark_seen, PrimaryMarkSeenError,
     },
+    ordinary_stored_history::enrichment::completion::{
+        apply_primary_configured_conversation_get, apply_primary_stored_conversation_get,
+        ConversationGetError,
+    },
     primary_approved_replay::{
         apply_primary_configured_approved_replay, apply_primary_stored_approved_replay,
     },
@@ -95,6 +99,12 @@ fn draft_error(error: PrepareTextError) -> WriteRefusal {
     }
 }
 
+fn conversation_get_error(error: ConversationGetError) -> WriteRefusal {
+    match error {
+        ConversationGetError::Admission(PrimaryWriteError::ReadDisabled) => ReadDisabled,
+        _ => Unavailable,
+    }
+}
 fn delete_local_error(error: DeleteLocalError) -> WriteRefusal {
     match error {
         DeleteLocalError::Admission(PrimaryWriteError::ReadDisabled) => ReadDisabled,
@@ -204,6 +214,29 @@ pub(super) fn execute(
             apply_primary_configured_draft_delete,
             draft_mutation_error
         ),
+        PrimaryWriteOperation::ConversationGet => match pair {
+            PrimaryPrincipalPair::Stored(outer, inner) => {
+                let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                    .ok_or(Unavailable)?;
+                apply_primary_stored_conversation_get(
+                    writer, store, bearer, outer, inner, args, clock,
+                )
+                .map_err(conversation_get_error)
+            }
+            PrimaryPrincipalPair::Configured(outer, inner) => {
+                apply_primary_configured_conversation_get(
+                    writer,
+                    policy,
+                    authorization,
+                    store,
+                    outer,
+                    inner,
+                    args,
+                    clock,
+                )
+                .map_err(conversation_get_error)
+            }
+        },
         PrimaryWriteOperation::DeleteLocalConversation => invoke!(
             apply_primary_stored_delete_local,
             apply_primary_configured_delete_local,

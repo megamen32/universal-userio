@@ -36,6 +36,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.complete" => Some(PrimaryWriteOperation::WorkspaceComplete),
         "userio.workspace.fail" => Some(PrimaryWriteOperation::WorkspaceFail),
         "userio.conversation.delete_local" => Some(PrimaryWriteOperation::DeleteLocalConversation),
+        "userio.conversation.get" => Some(PrimaryWriteOperation::ConversationGet),
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -227,6 +228,14 @@ pub(super) fn serve_write(
             crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
             (args.clone(), "draft_id")
         }
+        PrimaryWriteOperation::ConversationGet => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::ordinary_stored_history::enrichment::completion::parse_conversation_get(args)
+                .map_err(|_| invalid_frame())?;
+            (args.clone(), "conversation_id, ignored_chats")
+        }
         PrimaryWriteOperation::DeleteLocalConversation => {
             let args = request
                 .pointer("/params/arguments")
@@ -344,6 +353,22 @@ pub(super) fn serve_write(
             operation.tool(),
             searched_fields,
             json!({"ok":false,"error":"exact_confirmation_required"}),
+            &[],
+            compact,
+        );
+    }
+    if operation == PrimaryWriteOperation::ConversationGet
+        && crate::ordinary_stored_history::enrichment::completion::parse_conversation_get(
+            &normalized_patch,
+        )
+        .map_err(|_| invalid_frame())?
+        .1
+    {
+        return tool_response(
+            request,
+            operation.tool(),
+            searched_fields,
+            json!({"ok":true,"conversation":null}),
             &[],
             compact,
         );

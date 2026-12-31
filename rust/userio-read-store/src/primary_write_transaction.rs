@@ -34,13 +34,14 @@ pub(crate) enum PrimaryWriteOperation {
     WorkspaceComplete,
     WorkspaceFail,
     DeleteLocalConversation,
+    ConversationGet,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
     // Legacy mark_seen and local conversation deletion are read-capability mutations; the stored
     // restriction tail still excludes all read-only/delegated tokens.
     pub(crate) fn requires_send(self) -> bool {
-        !matches!(self, Self::MarkSeen | Self::WorkspaceClaim | Self::WorkspaceRenew | Self::WorkspaceComplete | Self::WorkspaceFail | Self::DeleteLocalConversation)
+        !matches!(self, Self::MarkSeen | Self::WorkspaceClaim | Self::WorkspaceRenew | Self::WorkspaceComplete | Self::WorkspaceFail | Self::DeleteLocalConversation | Self::ConversationGet)
     }
     pub(crate) fn tool(self) -> &'static str {
         match self {
@@ -62,6 +63,7 @@ impl PrimaryWriteOperation {
             Self::WorkspaceComplete => "userio.workspace.complete",
             Self::WorkspaceFail => "userio.workspace.fail",
             Self::DeleteLocalConversation => "userio.conversation.delete_local",
+            Self::ConversationGet => "userio.conversation.get",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -118,6 +120,7 @@ fn stage_primary_draft_lifecycle(
         PrimaryWriteOperation::MessagesPrepare
             | PrimaryWriteOperation::DraftStatus
             | PrimaryWriteOperation::DraftReconcile
+            | PrimaryWriteOperation::ConversationGet
             | PrimaryWriteOperation::MessagesApprovedReplay
             | PrimaryWriteOperation::DraftUpdate
     ) {
@@ -142,7 +145,7 @@ fn admitted_stored_token<'a>(
     Ok(token)
 }
 
-fn check_stored_token(
+pub(crate) fn check_stored_token(
     db: &Connection,
     token: &VerifiedStoredToken<'_>,
     now: f64,

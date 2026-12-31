@@ -382,6 +382,96 @@ impl ReadStore {
             .map_err(|_| Unavailable)
     }
 
+    /// Reuse exact canonical association lookup for a selected ordinary
+    /// incoming conversation message. No reply is distinct from unavailable
+    /// scope proof; ambiguous canonical matches are explicit legacy denial.
+    pub(crate) fn primary_conversation_message_association_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        source: &str,
+        message_id: &str,
+        conversation_id: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Option<Value>, InboxError> {
+        use InboxError::Unavailable;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self
+                .connection
+                .is_readonly("main")
+                .map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+        let mut statement=snapshot.prepare("SELECT m.rowid,m.source,m.message_id,m.sender,m.body,m.received_at,
+             c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM main.phone_conversation_aliases a
+             WHERE a.user_id=c.user_id AND a.old_id=c.id),c.account_ref
+             FROM main.messages m JOIN main.conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id
+             WHERE m.user_id=?1 COLLATE BINARY AND m.source=?2 COLLATE BINARY AND m.message_id=?3 COLLATE BINARY
+             AND c.id=?4 COLLATE BINARY AND m.direction='incoming' AND m.deleted_at IS NULL LIMIT 2").map_err(|_|Unavailable)?;
+        let rows = statement
+            .query_map(
+                params![owner.user_id(), source, message_id, conversation_id],
+                |r| {
+                    Ok(InboxRow {
+                        rowid: r.get(0)?,
+                        source: r.get(1)?,
+                        message_id: r.get(2)?,
+                        sender: r.get(3)?,
+                        body: r.get(4)?,
+                        received_at: r.get(5)?,
+                        conversation_id: r.get(6)?,
+                        identity_id: r.get(7)?,
+                        conversation_source: r.get(8)?,
+                        has_alias: r.get(9)?,
+                        account_ref: r.get(10)?,
+                    })
+                },
+            )
+            .map_err(|_| Unavailable)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Unavailable)?;
+        let [row] = rows.as_slice() else {
+            return Err(Unavailable);
+        };
+        let mut current = current_rows(snapshot, owner, &rows)?;
+        let Some(matches) = current.remove(&row.rowid) else {
+            return Err(Unavailable);
+        };
+        if !current.is_empty() {
+            return Err(Unavailable);
+        }
+        if matches.len() > 1 {
+            return Ok(Some(
+                json!({"status":"denied","reason":"canonical_message_ambiguous"}),
+            ));
+        }
+        let Some(found) = matches.first() else {
+            return Ok(None);
+        };
+        if found.conversation_id != row.conversation_id
+            || found.direction != "incoming"
+            || found
+                .provider_reply_to
+                .as_deref()
+                .is_none_or(|s| strip(s).is_empty())
+        {
+            return Ok(None);
+        }
+        if found.rowid != row.rowid {
+            return Err(Unavailable);
+        }
+        self.owner_primary_message_reply_in_snapshot(
+            owner,
+            row.rowid,
+            source,
+            message_id,
+            conversation_id,
+            snapshot,
+        )
+        .map(Some)
+    }
+
     fn verify_inbox_snapshot(
         &self,
         snapshot: &rusqlite::Transaction<'_>,
