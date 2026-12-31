@@ -13,7 +13,9 @@ impl Fixture {
                 .as_nanos()
         ));
         fs::create_dir(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(p.join("etc")).unwrap();
+        fs::set_permissions(p.join("etc"), fs::Permissions::from_mode(0o700)).unwrap();
         let private = p.join("etc/userio-containers");
         fs::create_dir(&private).unwrap();
         fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
@@ -61,6 +63,12 @@ fn refuses_permissions_hardlinks_and_symlinks() {
     if effective_owner().0 == 0 {
         return;
     }
+    for directory in [&f.0, &f.0.join("etc")] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(matches!(f.observe(), Err(CustodyError::InvalidMetadata)));
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(f.observe().is_ok());
     fs::set_permissions(f.file(), fs::Permissions::from_mode(0o640)).unwrap();
     assert!(f.observe().is_err());
     fs::set_permissions(f.file(), fs::Permissions::from_mode(0o600)).unwrap();
