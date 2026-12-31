@@ -485,4 +485,4 @@ mod configured_metadata;
 
 #[cfg(test)]
 #[path = "read_trusted_startup_composition_tests.rs"]
-mod tests;
+pub(super) mod tests;

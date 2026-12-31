@@ -65,6 +65,10 @@ pub(super) fn select_current_process_read_and_auth_startup(
     )
 }
 
+#[cfg(unix)]
+#[path = "read_combined_runtime_custody.rs"]
+pub(super) mod combined_runtime;
+
 #[cfg(test)]
 #[path = "read_combined_startup_selection_tests.rs"]
 mod tests;

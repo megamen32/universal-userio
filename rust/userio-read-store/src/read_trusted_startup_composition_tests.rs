@@ -18,9 +18,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-struct Fixture(PathBuf);
+pub(in super::super) struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    pub(in super::super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // Only this test-owned directory. Canonicalizing the test temp root
         // avoids OS-defined /var symlinks before creating the fixture.
@@ -53,7 +53,7 @@ impl Fixture {
         path
     }
 
-    fn schema_database(&self, name: &str, changes: &str) -> PathBuf {
+    pub(in super::super) fn schema_database(&self, name: &str, changes: &str) -> PathBuf {
         let path = self.0.join(name);
         let db = Connection::open(&path).unwrap();
         let fixture: serde_json::Value =
