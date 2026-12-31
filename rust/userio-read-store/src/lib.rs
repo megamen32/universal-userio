@@ -289,7 +289,9 @@ mod read_startup_config;
 mod read_process_startup;
 pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 #[cfg(all(unix, feature = "raw-http-transport"))]
-pub use read_process_startup::raw_configured_transport::{NativeConfiguredMetadataTransport, NativeConfiguredRequest};
+pub use read_process_startup::raw_configured_transport::{
+    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest,
+};
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;

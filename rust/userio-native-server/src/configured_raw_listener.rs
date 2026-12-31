@@ -1,4 +1,4 @@
-//! Explicit compile-feature + CLI raw loopback metadata mode only.
+//! Explicit compile-feature + CLI raw loopback transport only.
 //! The default tiny_http bootstrap and probes remain unchanged.
 use super::{STOP, STOP_POLL};
 use std::{
@@ -55,7 +55,7 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
     if stream.set_nonblocking(false).is_err() {
         return;
     }
-    let (reply, allow_get) = match runtime.receive_request(&mut stream) {
+    let (reply, allow_get) = match runtime.receive_dispatch_request(&mut stream) {
         Ok(request) => {
             if STOP.load(Ordering::Relaxed) {
                 return;
@@ -63,15 +63,16 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz");
             let fallback = userio_native_server::route(request.method(), request.raw_target());
             let reply = runtime
-                .serve_received(request)
+                .serve_dispatch_received(request)
                 .map(reply_from_read)
                 .unwrap_or(fallback);
             (reply, allow_get)
         }
         Err(reply) => (reply_from_read(reply), false),
     };
-    // Only one bounded response; never reuse/pipeline/read request bodies.
-    // The tiny fixed metadata/probe replies contain no arbitrary request text.
+    // One bounded raw request and one JSON response; only the private exact
+    // primary POST may read its retained body after admission checks. Never
+    // reuse or pipeline the connection.
     if stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .is_ok()

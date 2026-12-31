@@ -313,7 +313,16 @@ fn primary_request(
         client.write_all(bytes.as_bytes()).unwrap();
     }
     let (mut stream, _) = listener.accept().unwrap();
-    let reply = transport.serve_primary_mcp_stream(&mut stream);
+    let reply = match transport.receive_dispatch_request(&mut stream) {
+        Ok(request) => {
+            assert_eq!(request.method(), "POST");
+            assert_eq!(request.raw_target(), "/mcp");
+            transport
+                .serve_dispatch_received(request)
+                .expect("exact primary never falls back")
+        }
+        Err(reply) => reply,
+    };
     drop(client);
     reply
 }
@@ -527,4 +536,60 @@ fn raw_configured_webhook_metadata_has_no_resource_read_grant() {
     );
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn real_dispatch_preserves_metadata_probe_fallback_and_foreign_receipt_refusal() {
+    use std::{io::Write, net::TcpListener};
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let other_f = Fixture::new();
+    let (other, _) = fixture(&other_f);
+    let linked = add_primary_fixture(&path);
+    let before = fs::read(&path).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    for target in ["/v1/preferences/reading", "/healthz", "/mcp", "/mcp?x=1"] {
+        let mut client = TcpStream::connect(addr).unwrap();
+        write!(
+            client,
+            "GET {target} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {AUTH}\r\n\r\n"
+        )
+        .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = transport.receive_dispatch_request(&mut stream).unwrap();
+        assert_eq!(request.method(), "GET");
+        assert_eq!(request.raw_target(), target);
+        match target {
+            "/v1/preferences/reading" => assert_eq!(
+                transport.serve_dispatch_received(request).unwrap().body,
+                json!({"auto_read":false})
+            ),
+            _ => assert!(transport.serve_dispatch_received(request).is_none()),
+        }
+    }
+
+    // Exact primary head is pending on this socket. A foreign retained
+    // transport must refuse before reading a body that was never sent.
+    let mut client = TcpStream::connect(addr).unwrap();
+    write!(client, "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer fixture-primary-full\r\nContent-Length: 99\r\n\r\n").unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    let request = transport.receive_dispatch_request(&mut stream).unwrap();
+    assert_eq!(other.serve_dispatch_received(request).unwrap().status, 403);
+    drop(stream);
+    drop(client);
+
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"userio.workspace.triage.get"}});
+    for headers in [
+        "Authorization: Bearer fixture-primary-full\r\nOrigin: https://unverified.invalid\r\n"
+            .to_owned(),
+        format!("Authorization: Bearer {linked}\r\n"),
+    ] {
+        let reply = primary_request(&transport, &headers, &body, false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    drop(other);
+    drop(transport);
+    assert_eq!(fs::read(path).unwrap(), before);
 }

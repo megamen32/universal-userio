@@ -263,3 +263,71 @@ fn actual_loopback_socket_keeps_pending_head_before_body_and_same_stream() {
     assert_eq!(message.head().method(), "POST");
     client.join().unwrap();
 }
+
+#[test]
+fn actual_dispatch_keeps_primary_head_and_body_or_old_bodyless_metadata() {
+    use std::{io::Write, net::TcpListener};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let body = br#"{"jsonrpc":"2.0","id":9,"method":"tools/call"}"#;
+
+    // First request: body already written together with the head. No second
+    // head read is allowed and the saved prefix must not be dropped.
+    let mut client = TcpStream::connect(address).unwrap();
+    let mut wire = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    wire.extend_from_slice(body);
+    client.write_all(&wire).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    match receive_dispatch_raw(&mut stream).unwrap() {
+        RawDispatch::Primary(pending) => assert_eq!(pending.read_body().unwrap().body(), body),
+        RawDispatch::Metadata(_) => panic!("exact primary POST was classified as metadata"),
+    }
+    drop(stream);
+    drop(client);
+
+    // Second request: no body exists until pending head has been returned.
+    let mut client = TcpStream::connect(address).unwrap();
+    write!(
+        client,
+        "POST /mcp HTTP/1.0\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    let RawDispatch::Primary(pending) = receive_dispatch_raw(&mut stream).unwrap() else {
+        panic!("exact primary POST was classified as metadata")
+    };
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(), body);
+    drop(stream);
+    drop(client);
+
+    // Existing bodyless metadata and GET /mcp must retain old routing.
+    for target in ["/v1/preferences/reading", "/mcp", "/mcp?x=1"] {
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(client, "GET {target} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let RawDispatch::Metadata(head) = receive_dispatch_raw(&mut stream).unwrap() else {
+            panic!("bodyless GET was classified as primary POST");
+        };
+        assert_eq!(head.raw_target(), target);
+    }
+    // A non-exact POST is still bodyless policy and cannot gain primary
+    // body privileges by path aliases, query, method casing, or whitespace.
+    for target in ["/mcp?x=1", "/mcp/", "/%6dcp", "/other"] {
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(
+            client,
+            "POST {target} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        client.write_all(body).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(receive_dispatch_raw(&mut stream).is_err());
+    }
+}

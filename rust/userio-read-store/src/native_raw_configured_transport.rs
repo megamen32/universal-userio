@@ -1,5 +1,5 @@
-//! Feature-gated transport bridge for only the explicit finite-route
-//! configured metadata proof. No public owner, credential or grant constructor.
+//! Feature-gated transport for the existing finite configured metadata
+//! reads and exact pending no-Origin primary MCP subset, no public grant.
 use super::{
     combined_selection::{
         combined_runtime::PrivateCombinedReadRuntime, select_current_process_read_and_auth_startup,
@@ -11,7 +11,10 @@ use std::net::TcpStream;
 
 #[path = "raw_http_head.rs"]
 pub(super) mod raw_http_head;
-use raw_http_head::{receive_configured_raw_request, RawHeadError, RawRequestHead};
+// A single raw read selects one private parser policy.
+use raw_http_head::{
+    receive_configured_raw_request, receive_dispatch_raw, RawDispatch, RawHeadError, RawRequestHead,
+};
 
 /// Opaque deployment-selected readonly/auth owner. Construct only through
 /// the existing process selection and readonly opener, never request inputs.
@@ -33,6 +36,30 @@ impl NativeConfiguredRequest<'_> {
 
     pub fn raw_target(&self) -> &str {
         self.head.raw_target()
+    }
+}
+
+/// Opaque one-read request from the explicit raw listener. Its primary
+/// variant owns the pending body on the same socket; callers cannot mint
+/// one from a method, path, headers, body or declared principal.
+pub struct NativeConfiguredDispatchRequest<'transport, 'stream> {
+    transport: &'transport NativeConfiguredMetadataTransport,
+    request: RawDispatch<'stream>,
+}
+
+impl NativeConfiguredDispatchRequest<'_, '_> {
+    pub fn method(&self) -> &str {
+        match &self.request {
+            RawDispatch::Metadata(head) => head.method(),
+            RawDispatch::Primary(pending) => pending.head().method(),
+        }
+    }
+
+    pub fn raw_target(&self) -> &str {
+        match &self.request {
+            RawDispatch::Metadata(head) => head.raw_target(),
+            RawDispatch::Primary(pending) => pending.head().raw_target(),
+        }
     }
 }
 
@@ -87,13 +114,43 @@ impl NativeConfiguredMetadataTransport {
         })
     }
 
-    /// Source-only ordinary no-Origin primary MCP receiver. This is separate
-    /// from configured metadata GET and is not registered by the listener.
-    /// No public origin, proxy admission, service-account conversion or
-    /// handler advertisement follows from this finite private subset.
-    pub(super) fn serve_primary_mcp_stream(&self, stream: &mut TcpStream) -> NativeReadReply {
-        let (runtime, policy) = self.runtime.retained_pair();
-        runtime.serve_private_primary_mcp_stream(policy, stream)
+    /// One actual socket head; exact primary POST retains pending body,
+    /// all other paths retain existing bodyless metadata policy.
+    pub fn receive_dispatch_request<'transport, 'stream>(
+        &'transport self,
+        stream: &'stream mut TcpStream,
+    ) -> Result<NativeConfiguredDispatchRequest<'transport, 'stream>, NativeReadReply> {
+        let request = receive_dispatch_raw(stream).map_err(receive_refusal)?;
+        Ok(NativeConfiguredDispatchRequest {
+            transport: self,
+            request,
+        })
+    }
+
+    /// Consume that same opaque request once. An exact primary request
+    /// always receives the private admission outcome (including refusal),
+    /// never falls back to another method/principal/route. Bodyless requests
+    /// delegate to the unchanged configured metadata dispatch.
+    pub fn serve_dispatch_received(
+        &self,
+        request: NativeConfiguredDispatchRequest<'_, '_>,
+    ) -> Option<NativeReadReply> {
+        if !std::ptr::eq(self, request.transport) {
+            return Some(NativeReadReply {
+                status: 403,
+                body: json!({"error":"forbidden"}),
+            });
+        }
+        match request.request {
+            RawDispatch::Metadata(head) => self.serve_received(NativeConfiguredRequest {
+                transport: request.transport,
+                head,
+            }),
+            RawDispatch::Primary(pending) => {
+                let (runtime, policy) = self.runtime.retained_pair();
+                Some(runtime.serve_private_primary_mcp_pending(policy, pending))
+            }
+        }
     }
 
     /// Consume that exact observation once. Only the explicit finite closed

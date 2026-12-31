@@ -69,16 +69,24 @@ def test_native_exact_binary_owner_sql_does_not_inherit_column_collation():
     assert [row[3] for row in db.execute(sql, ("a",))] == [7]
     assert [row[3] for row in db.execute(sql, ("A",))] == [99]
 
-def test_primary_source_has_exact_socket_caller_but_no_listener_activation():
+def test_primary_source_uses_pending_socket_in_explicit_feature_listener_only():
     source = (ROOT / "rust/userio-read-store/src/primary_mcp_admission.rs").read_text()
     bridge = (ROOT / "rust/userio-read-store/src/native_raw_configured_transport.rs").read_text()
     listener = (ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
     # Existing real receive, two ordered principal resolutions, body then
     # verified same-store snapshot/normalized fixed tool read; no base or proxy.
-    assert "receive_primary_mcp_head(stream)" in source
+    assert "pending: PendingPrimaryMcp" in source
+    assert "receive_primary_mcp_head(stream)" not in source
     assert source.count("ProxyRouteEligibility::Denied") == 2
     assert "ProxyRouteEligibility::Allowed" not in source
     assert "observe_frame_without_origin" in source
     assert "owner_workspace_triage_settings_in_snapshot" in source
-    assert "serve_private_primary_mcp_stream(policy, stream)" in bridge
-    assert "serve_primary_mcp_stream" not in listener
+    assert "serve_private_primary_mcp_pending(policy, pending)" in bridge
+    assert "receive_dispatch_raw(stream)" in bridge
+    assert listener.count("runtime.receive_dispatch_request(&mut stream)") == 1
+    assert "serve_dispatch_received(request)" in listener
+    main = (ROOT / "rust/userio-native-server/src/main.rs").read_text()
+    assert 'feature = "configured-metadata-transport"' in main
+    assert '"--configured-metadata"' in main
+    assert "runtime.route(request.method().as_str(), request.url())" in main
+    assert "receive_dispatch_request" not in main

@@ -1,5 +1,6 @@
 //! Actual private source receiver for one existing primary MCP stored read.
-//! No public listener, selected external origin, or handler advertisement.
+//! Only the explicit loopback raw transport, no default/public listener,
+//! selected external origin, or handler advertisement.
 //! The exact legacy absent-Origin branch does not look up a base URL.
 //! A present Origin, possible account-link credential, unknown static
 //! registrations, any proxy result, or unsupported principal stays refused.
@@ -12,7 +13,7 @@ use crate::{
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_stored_token::{Scope, StoredGateObservation, VerifiedStoredToken},
     read_process_startup::raw_configured_transport::{
-        raw_http_head::{receive_primary_mcp_head, RawRequestHead},
+        raw_http_head::{PendingPrimaryMcp, RawRequestHead},
         receive_refusal,
     },
     workspace_chat_policy::ReadCapabilityFact,
@@ -20,7 +21,6 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 use userio_core::{
     mcp_compaction::compact_tool_result,
@@ -227,22 +227,23 @@ fn response(
 }
 
 impl NativeReadRuntimeHandle {
-    pub(in super::super) fn serve_private_primary_mcp_stream(
+    pub(in super::super) fn serve_private_primary_mcp_pending(
         &self,
         policy: &SelectedAuthStartup,
-        stream: &mut TcpStream,
+        pending: PendingPrimaryMcp<'_>,
     ) -> NativeReadReply {
-        match self.finish_private_primary_mcp_stream(policy, stream) {
+        match self.finish_private_primary_mcp_pending(policy, pending) {
             Ok(reply) | Err(reply) => reply,
         }
     }
 
-    fn finish_private_primary_mcp_stream(
+    fn finish_private_primary_mcp_pending(
         &self,
         policy: &SelectedAuthStartup,
-        stream: &mut TcpStream,
+        pending: PendingPrimaryMcp<'_>,
     ) -> Result<NativeReadReply, NativeReadReply> {
-        let pending = receive_primary_mcp_head(stream).map_err(receive_refusal)?;
+        // The raw dispatch has already consumed and retained the only head
+        // on this exact stream. Never re-read it or classify another socket.
 
         // Legacy POST first checks configured inbound OR account-link inbound.
         // Empty configured registrations are the existing retained positive

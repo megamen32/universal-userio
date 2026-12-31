@@ -22,8 +22,10 @@ def test_feature_gated_actual_stream_custody_and_exact_private_dispatch():
     assert '"--configured-metadata"' in main
     assert "configured_raw_listener::run(port)" in main
     assert "runtime.route(request.method().as_str(), request.url())" in main
-    assert "TcpListener::bind" in listener and "runtime.receive_request(&mut stream)" in listener
-    assert "runtime.serve_received(request)" in "".join(listener.split())
+    assert "TcpListener::bind" in listener and "runtime.receive_dispatch_request(&mut stream)" in listener
+    assert "runtime.serve_dispatch_received(request)" in "".join(listener.split())
+    assert listener.count("runtime.receive_dispatch_request(&mut stream)") == 1
+    assert "receive_request(&mut stream)" not in listener
     assert "Connection: close" in listener and "Content-Length:" in listener
     assert "userio_native_server::route(request.method(), request.raw_target())" in listener
     assert "native-http" not in (ROOT / "rust/userio-native-server/Cargo.toml").read_text()

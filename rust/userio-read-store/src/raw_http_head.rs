@@ -298,6 +298,10 @@ fn read_head(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
 ) -> Result<Vec<u8>, RawHeadError> {
     let (head, prefix) = read_head_prefix(&mut read)?;
+    bodyless_head(head, prefix)
+}
+
+fn bodyless_head(head: Vec<u8>, prefix: Vec<u8>) -> Result<Vec<u8>, RawHeadError> {
     // Preserve the existing metadata receiver's strict zero-body framing.
     if head.len().saturating_add(prefix.len()) > MAX_HEAD_BYTES {
         return Err(RawHeadError::TooLarge);
@@ -350,11 +354,20 @@ struct PrimaryMcpHeadAndPrefix {
     prefix: Vec<u8>,
 }
 
+#[cfg(test)]
 fn read_primary_mcp_head(
     read: &mut impl FnMut(&mut [u8]) -> io::Result<usize>,
     host: &str,
 ) -> Result<PrimaryMcpHeadAndPrefix, RawHeadError> {
     let (head, prefix) = read_head_prefix(read)?;
+    parse_primary_mcp_head(head, prefix, host)
+}
+
+fn parse_primary_mcp_head(
+    head: Vec<u8>,
+    prefix: Vec<u8>,
+    host: &str,
+) -> Result<PrimaryMcpHeadAndPrefix, RawHeadError> {
     let (head, declared_len) = parse_head_for(head, host, BodyPolicy::PrimaryMcp)?;
     if prefix.len() > declared_len {
         return Err(RawHeadError::TrailingBytes);
@@ -442,9 +455,43 @@ impl PendingPrimaryMcp<'_> {
     }
 }
 
-/// Separate real socket entry for the future primary MCP receiver. Existing
-/// configured metadata routing never calls this and remains bodyless. The
-/// caller must close the stream after refusal/one response; no pipelining.
+/// Classification of one already-read raw HTTP head. Only the exact
+/// request line can select the distinct bounded primary body policy; the
+/// full raw parser still independently validates path, method and headers.
+/// This is parser selection, never principal/permission admission.
+pub(super) enum RawDispatch<'s> {
+    Metadata(RawRequestHead),
+    Primary(PendingPrimaryMcp<'s>),
+}
+
+pub(super) fn receive_dispatch_raw(
+    stream: &mut TcpStream,
+) -> Result<RawDispatch<'_>, RawHeadError> {
+    let host = local_socket_host(stream)?;
+    let deadline = Instant::now() + HEAD_DEADLINE;
+    let (head, prefix) = read_head_prefix(&mut |buf| read_before(stream, deadline, buf))?;
+    if head.starts_with(b"POST /mcp HTTP/1.1\r\n") || head.starts_with(b"POST /mcp HTTP/1.0\r\n") {
+        let pending = parse_primary_mcp_head(head, prefix, &host)?;
+        if Instant::now() >= deadline {
+            return Err(RawHeadError::Deadline);
+        }
+        Ok(RawDispatch::Primary(PendingPrimaryMcp {
+            stream,
+            deadline,
+            pending,
+        }))
+    } else {
+        let bytes = bodyless_head(head, prefix)?;
+        if Instant::now() >= deadline {
+            return Err(RawHeadError::Deadline);
+        }
+        parse_head(bytes, &host).map(RawDispatch::Metadata)
+    }
+}
+
+/// Isolated socket fixture entry for the same parser/body custody.
+/// Production dispatch always uses the one-head-read function above.
+#[cfg(test)]
 pub(in super::super) fn receive_primary_mcp_head(
     stream: &mut TcpStream,
 ) -> Result<PendingPrimaryMcp<'_>, RawHeadError> {
