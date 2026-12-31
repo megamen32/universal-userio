@@ -60,9 +60,13 @@ def _channel_alias(value: Any) -> str | None:
 def _convert_value(field: str, spec: Mapping[str, Any], value: Any) -> Any:
     expected = spec.get("type")
     enum = spec.get("enum", ())
-    if expected == "string" and (field in {"channel", "source"} or field == "provider" and enum):
+    # Free-form source identifiers are stored keys, not channel selectors.
+    # An explicit enum may accept a channel alias, but never rewrite a valid member.
+    if expected == "string" and value not in enum and (
+        field == "channel" or (field in {"source", "provider"} and enum)
+    ):
         alias = _channel_alias(value)
-        if alias and (field == "channel" or not enum or alias in enum):
+        if alias is not None and (not enum or alias in enum):
             value = alias
     if expected == "integer":
         if type(value) is int:
@@ -130,6 +134,8 @@ def validate_tool_arguments(
         if spec is None:
             continue
         enum = tuple(spec.get("enum", ()))
+        if value is None and field not in required and not enum:
+            continue
         try:
             converted = _convert_value(field, spec, value)
         except ToolValidationError as error:
@@ -164,7 +170,6 @@ _LEGACY_FAULTS = {
         "channel", "a channel supporting history pagination", allowed=("telegram",)),
     "conversation not found": ToolValidationError("conversation_id", "an accessible ID from userio.channels.list"),
     "diagnostic_chat_not_found": ToolValidationError("conversation_id", "an accessible ID from userio.channels.list"),
-    "chat not found": ToolValidationError("chat_id", "an accessible ID from userio.channels.list"),
     "draft not found": ToolValidationError("draft_id", "an accessible ID returned when preparing a draft"),
     "call not found": ToolValidationError("call_id", "an accessible ID from the call receipt"),
     "meeting not found": ToolValidationError("meeting_id", "an accessible ID from the meeting receipt"),
@@ -172,13 +177,14 @@ _LEGACY_FAULTS = {
 }
 
 
-# Preserve exact public codes for in-process callers, not arbitrary exception
-# text. HTTP rejects invalid onboarding arguments earlier, using the tool schema.
-_PUBLIC_ERROR_CODES = frozenset({
+# Preserve exact public refusals for existing callers, not arbitrary exception text.
+_PUBLIC_ERROR_TEXTS = frozenset({
     "attachment_empty", "invalid_pdf_signature", "invalid_rtf_signature",
     "unsupported_mcp_document_type", "video_media_unavailable",
     "invalid_video_duration", "video_duration_out_of_range",
     "draft_snapshot_conflict", "unexpected_account_add_arguments", "unsupported_provider",
+    "password must be at least 8 characters", "exact_confirmation_required",
+    "invalid_file_ref", "message_not_found", "invalid_connector_media", "request_id_conflict",
 })
 
 
@@ -189,7 +195,7 @@ def format_tool_error(error: Exception) -> str:
         return "unknown"
     if not isinstance(error, ToolValidationError):
         raw = str(error).strip("'")
-        if raw in _PUBLIC_ERROR_CODES:
+        if raw in _PUBLIC_ERROR_TEXTS:
             return raw
         if raw.startswith("invalid token"):
             return "invalid arguments: invalid token"
@@ -203,6 +209,22 @@ def format_tool_error(error: Exception) -> str:
         got = "" if error.got is _MISSING else f", got {_type_name(error.got)}"
     allowed = "; allowed: " + ", ".join(map(str, error.allowed)) if error.allowed else ""
     return f"field {error.field}: expected {error.expected}{got}{allowed}"
+
+
+def channel_read_lookup_refusal(
+    tool: str, arguments: Mapping[str, Any], error: Exception,
+) -> dict[str, Any] | None:
+    if tool != "userio.channels.read" or not isinstance(error, KeyError) or error.args not in (
+        ("chat not found",), ("message not found",), ("chat_not_found",),
+    ):
+        return None
+    if arguments.get("chat_id") and not arguments.get("message_id"):
+        fault = ToolValidationError("chat_id", "an accessible ID from userio.channels.list")
+    elif arguments.get("message_id") and not arguments.get("chat_id"):
+        fault = ToolValidationError("message_id", "an accessible ID from a separate userio.channels.read by chat_id")
+    else:
+        return None
+    return {"ok": False, "error": format_tool_error(fault), "code": "chat_not_found"}
 
 
 # Existing result codes are authoritative; add guidance only for an exact known

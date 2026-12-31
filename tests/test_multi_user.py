@@ -77,6 +77,7 @@ def test_users_with_same_provider_ids_are_isolated_and_approval_is_scoped(tmp_pa
     assert surface.dispatch("userio.channels.list", {}, principal=user_a)["chats"][0]["last_message_snippet"] == "Alice text"
     assert surface.dispatch("userio.channels.read", {"chat_id": chat_b}, principal=user_a) == {
         "ok": False, "error": "field chat_id: expected an accessible ID from userio.channels.list",
+        "code": "chat_not_found",
     }
 
     prepared = surface.dispatch(

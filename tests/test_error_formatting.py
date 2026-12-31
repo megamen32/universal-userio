@@ -141,3 +141,16 @@ def test_formatter_never_echoes_a_value_or_internal_exception():
         "field channel: expected a known value, got string; allowed: telegram, whatsapp"
     )
     assert private not in format_tool_error(ValueError(f"unexpected backend failure: {private}"))
+
+
+def test_aliases_preserve_exact_sources_and_explicit_enum_members():
+    from universal_userio.error_formatting import validate_tool_arguments
+
+    for source in ("email", "gmail", "mail", "gmail:fixture", "Email"):
+        schema = {"properties": {"source": {"type": "string"}}}
+        assert validate_tool_arguments(schema, {"source": source}) == ({"source": source}, ())
+
+    for field in ("channel", "source", "provider"):
+        schema = {"properties": {field: {"type": "string", "enum": ["email", "mail", "telegram"]}}}
+        assert validate_tool_arguments(schema, {field: "email"}) == ({field: "email"}, ())
+        assert validate_tool_arguments(schema, {field: "тг"}) == ({field: "telegram"}, ())

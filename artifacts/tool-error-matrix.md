@@ -8,12 +8,12 @@ Baseline: `bf3b7438`. Candidate: this change. Python 3.12, same fixtures and cas
 |---|---:|---:|---:|---:|
 | missing | 81 | 14 | 0 | 0 |
 | wrong_type | 90 | 5 | 0 | 0 |
-| unknown_extra | 95 | 0 | 11 | 0 |
+| unknown_extra | 95 | 0 | 11 | 11 |
 | nonexistent_id | 77 | 18 | 77 | 28 |
-| Telegram | 8 | 87 | 1 | 1 |
-| тг | 8 | 87 | 1 | 1 |
-| whats app | 8 | 87 | 1 | 1 |
-| Total | 367 | 298 | 91 | 31 |
+| Telegram | 8 | 87 | 3 | 3 |
+| тг | 8 | 87 | 3 | 3 |
+| whats app | 8 | 87 | 3 | 3 |
+| Total | 367 | 298 | 97 | 48 |
 
 Marked = no usable correction, an internal detail, a scope refusal, or an absent ID not rejected.
 N/A = the schema has no eligible field; no artificial field was added to force a call.

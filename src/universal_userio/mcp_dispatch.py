@@ -12,7 +12,7 @@ from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .mcp_catalog import TOOL_CAPABILITIES
-from .error_formatting import format_tool_error
+from .error_formatting import channel_read_lookup_refusal, format_tool_error
 from .service import UserIOService
 from .store import SQLiteUserIOStore
 
@@ -89,7 +89,9 @@ class UserIOToolDispatcher:
                 if result is not None:
                     return {'ok': True, **result}
             except (PermissionError, ValueError, KeyError) as error:
-                return {'ok': False, 'error': str(error).strip("'")}
+                return channel_read_lookup_refusal(name, arguments, error) or {
+                    'ok': False, 'error': str(error).strip("'"),
+                }
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
@@ -549,6 +551,8 @@ class UserIOToolDispatcher:
         except (KeyError, TypeError, ValueError) as error:
             if str(error) == "connector_receipt_unknown":
                 return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
+            if refusal := channel_read_lookup_refusal(name, arguments, error):
+                return refusal
             message = format_tool_error(error)
             payload = self._failure(message, retry_allowed=True)
             code = getattr(error, "code", "")

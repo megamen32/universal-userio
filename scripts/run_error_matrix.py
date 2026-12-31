@@ -216,17 +216,20 @@ def classify(case, field, result, text):
     if any(fragment in lowered for fragment in ("traceback", "internal server", "exception:", "hexadecimal uuid",
                                                 "has no attribute", "unexpected keyword", "not subscriptable")):
         return "marked: internal detail"
+    payload = result.get("structuredContent", {})
     if result.get("isError"):
-        if (f"field {field}:" in lowered or "field arguments:" in lowered) and (
-            "expected" in lowered or "allowed:" in lowered
-        ) and (case not in (*ALIASES, "unknown_extra") or "allowed:" in lowered):
-            return "recoverable"
-        if any(reason in lowered for reason in ("read_only_token", "scope_denied", "capability_disabled",
-                                               "not authorized", "full_profile_required")):
+        error = str(payload.get("error", text)).lower()
+        reason = str(payload.get("code", "")).lower()
+        if any(refusal in f"{reason} {error}" for refusal in (
+            "read_only_token", "scope_denied", "capability_disabled", "not authorized", "full_profile_required",
+        )):
             return "marked: scope refusal"
+        if (f"field {field}:" in error or "field arguments:" in error) and (
+            "expected" in error or "allowed:" in error
+        ) and (case not in (*ALIASES, "unknown_extra") or "allowed:" in error):
+            return "recoverable"
         return "marked: no correction"
     if case == "nonexistent_id":
-        payload = result.get("structuredContent", {})
         empty_result = any(key in payload and not payload[key]
                            for key in ("conversation", "results", "chats", "changed", "deleted", "removed", "claimed"))
         if empty_result or not any(value for key, value in payload.items() if key not in {"ok", "warnings"}):
@@ -235,6 +238,8 @@ def classify(case, field, result, text):
     if case == "unknown_extra" and ("; known:" in lowered or "; allowed:" in lowered):
         return "recoverable"
     if case in ALIASES:
+        if field == "source" and (payload.get("changed") is False or payload.get("chats") == []):
+            return "marked: success with empty result"
         return "accepted"
     return "marked: invalid input accepted"
 

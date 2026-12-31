@@ -8,6 +8,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
+from .error_formatting import channel_read_lookup_refusal, format_tool_error
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
@@ -673,7 +674,9 @@ class UserIOMcpSurface:
                 if result is not None:
                     return self._include_read_media({'ok': True, **result}, arguments=arguments, principal=principal)
             except (PermissionError, ValueError, KeyError) as error:
-                return {'ok': False, 'error': str(error).strip("'")}
+                return channel_read_lookup_refusal(name, arguments, error) or {
+                    'ok': False, 'error': str(error).strip("'"),
+                }
         if name == 'userio.channels.download' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
             from .mcp_dispatch import UserIOToolDispatcher
             return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
@@ -1047,7 +1050,8 @@ class UserIOMcpSurface:
         except (KeyError, TypeError, ValueError) as error:
             if str(error) == "connector_receipt_unknown":
                 return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
-            from .error_formatting import format_tool_error
+            if refusal := channel_read_lookup_refusal(name, arguments, error):
+                return refusal
             payload = {"ok": False, "error": format_tool_error(error)}
             code = getattr(error, "code", "")
             if code:
