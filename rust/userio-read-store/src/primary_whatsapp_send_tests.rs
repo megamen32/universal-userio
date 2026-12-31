@@ -144,6 +144,51 @@ fn mock_reconciliation(
     (base, join)
 }
 #[test]
+fn no_match_does_not_invalidate_active_original_send_fence() {
+    use crate::primary_original_send_state::{exact_claim, persist_reconcile, ReconcileClaim};
+    let (_fixture, mut writer) = fixture();
+    let owner = AdmittedOwner::from_admission(OWNER).unwrap();
+    let policy = crate::auth_startup_config::fictional_whatsapp_auth_startup(
+        "synthetic-service",
+        "http://127.0.0.1:12345",
+        OWNER,
+        ACCOUNT,
+    )
+    .unwrap();
+    let bridge = policy.selected_whatsapp_bridge().unwrap();
+    let args = args();
+    let request = parse_approved_replay(&args).unwrap();
+    let tx = writer.transaction().unwrap();
+    let SendPlan::Claim(c) = claim_draft(&tx, &owner, &request, &bridge, 10.).unwrap() else {
+        panic!("expected real original claim")
+    };
+    tx.commit().unwrap();
+    let before = journal(&writer);
+    let pending = ReconcileClaim {
+        original: c,
+        status: "sending".into(),
+        state: "claimed".into(),
+    };
+    let tx = writer.transaction().unwrap();
+    assert_eq!(
+        persist_reconcile(
+            &tx,
+            &pending,
+            None,
+            11.,
+            "provider_readback_no_exact_match",
+            true
+        )
+        .unwrap()["resolution"],
+        "unknown"
+    );
+    tx.commit().unwrap();
+    assert_eq!(journal(&writer), before);
+    assert!(exact_claim(&writer, &pending.original).unwrap());
+    assert_eq!(writer.query_row("SELECT count(*) FROM draft_delivery_reconciliation_events WHERE user_id=?1 AND draft_id=?2 AND resolution='unknown'",params![OWNER,DRAFT],|r|r.get::<_,i64>(0)).unwrap(),1);
+}
+
+#[test]
 fn actual_original_reconciliation_get_only_and_persisted_generation() {
     let (fixture, mut writer) = fixture();
     let read = crate::ReadStore {
