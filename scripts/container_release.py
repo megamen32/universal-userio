@@ -350,6 +350,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/semantic_configured_fallback.rs',
     'rust/userio-read-store/src/workspace_exclusion_add_ignore_rule.sql',
     'rust/userio-read-store/src/workspace_exclusion_add_upsert.sql',
     'rust/userio-read-store/src/workspace_exclusion_remove_ignore_rule.sql',
