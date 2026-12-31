@@ -256,6 +256,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
     store: &ReadStore,
     cache: &std::cell::RefCell<TextCoverageCache>,
     pair: &super::super::primary_mcp_admission::PrimaryPrincipalPair<'_, '_>,
+    tool: super::super::primary_mcp_admission::PrimaryReadTool,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, NativeReadReply> {
     use crate::search_attachment_exact::combined_final::mcp_request::{
@@ -267,14 +268,14 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
     let conversations = primary_is_conversation_text(arguments).map_err(|_| unavailable())?;
     let summary_metadata = literal || conversations;
     let require_download = !summary_metadata;
-    let identity = pair.current_exact_search_owner(store)?;
+    let identity = pair.current_exact_search_owner(store, tool)?;
     let owner = crate::AdmittedOwner::from_admission(&identity).ok_or_else(unavailable)?;
     let snapshot = store
         .connection
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
     let capabilities =
-        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
+        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download, tool)?;
     let saved = read_saved_owner_fields(store, owner.user_id())?;
     if effective_identity(&saved, &select_current_process_defaults()?)?.is_some()
         || summary_metadata
@@ -291,7 +292,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
                     .connection
                     .unchecked_transaction()
                     .map_err(|_| unavailable())?;
-                pair.exact_search_capabilities(store, owner.user_id(), &recheck, false)?;
+                pair.exact_search_capabilities(store, owner.user_id(), &recheck, false, tool)?;
                 recheck.commit().map_err(|_| unavailable())?;
                 return Ok(
                     serde_json::json!({"ok":false,"error":"message_id is ambiguous; provide channel"}),
@@ -310,7 +311,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
     let observed =
-        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
+        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download, tool)?;
     if conversations && observed.download != capabilities.download {
         return Err(unavailable());
     }
@@ -348,7 +349,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
     snapshot.commit().map_err(|_| unavailable())?;
     // Do not publish a count or page if a token was revoked/restricted or
     // configured ownership changed while evaluating the retained snapshots.
-    if pair.current_exact_search_owner(store)? != owner.user_id() {
+    if pair.current_exact_search_owner(store, tool)? != owner.user_id() {
         return Err(unavailable());
     }
     let snapshot = store
@@ -356,7 +357,7 @@ pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_se
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
     let observed =
-        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download)?;
+        pair.exact_search_capabilities(store, owner.user_id(), &snapshot, require_download, tool)?;
     if conversations && observed.download != capabilities.download {
         return Err(unavailable());
     }

@@ -96,12 +96,15 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
     pub(in super::super) fn current_exact_search_owner(
         &self,
         store: &ReadStore,
+        tool: PrimaryReadTool,
     ) -> Result<String, NativeReadReply> {
-        self.current_owner(
-            store,
-            super::current_time()?,
-            Some(PrimaryReadTool::ExactCombinedSearch),
-        )
+        if !matches!(
+            tool,
+            PrimaryReadTool::ExactCombinedSearch | PrimaryReadTool::StoredChannelsList
+        ) {
+            return Err(forbidden());
+        }
+        self.current_owner(store, super::current_time()?, Some(tool))
     }
 
     /// Both actual raw observations are still bound to the same current owner,
@@ -113,10 +116,11 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
         owner: &str,
         snapshot: &rusqlite::Transaction<'_>,
         require_download: bool,
+        tool: PrimaryReadTool,
     ) -> Result<crate::verified_read_admission::VerifiedCapabilityMask, NativeReadReply> {
         if !std::ptr::eq(&store.connection, &**snapshot)
             || snapshot.is_autocommit()
-            || self.current_exact_search_owner(store)? != owner
+            || self.current_exact_search_owner(store, tool)? != owner
         {
             return Err(unavailable());
         }
@@ -140,7 +144,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
         };
         if !read
             || (require_download && !download)
-            || self.current_exact_search_owner(store)? != owner
+            || self.current_exact_search_owner(store, tool)? != owner
         {
             return Err(unavailable());
         }

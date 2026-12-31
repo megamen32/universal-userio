@@ -45,7 +45,7 @@ mod triage_write;
 const MODERN: &str = "2026-07-28";
 
 #[derive(Clone, Copy)]
-enum PrimaryReadTool {
+pub(super) enum PrimaryReadTool {
     Triage,
     StoredChannelsList,
     StoredChannelRead,
@@ -544,6 +544,33 @@ fn read_primary_body(
     Ok(body)
 }
 
+/// Existing MCP surface keeps both full conversation search results and
+/// its list-compatible chat aliases. Message scope has no chats field.
+fn add_list_search_chats(body: &mut Value) -> Result<(), NativeReadReply> {
+    let rows = body
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(unavailable)?;
+    let mut chats = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut chat = row.as_object().cloned().ok_or_else(unavailable)?;
+        let channel = row["source"].as_str().ok_or_else(unavailable)?;
+        let title = ["display_name", "identity_id", "sender"]
+            .iter()
+            .find_map(|key| row[*key].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or("");
+        let preview = row["preview"].as_str().ok_or_else(unavailable)?;
+        let unread = row["unread_count"].as_i64().ok_or_else(unavailable)?;
+        chat.insert("channel".into(), json!(channel));
+        chat.insert("title".into(), json!(title));
+        chat.insert("last_message_snippet".into(), json!(preview));
+        chat.insert("unread".into(), json!(unread));
+        chats.push(Value::Object(chat));
+    }
+    body["chats"] = json!(chats);
+    Ok(())
+}
+
 fn response(
     request: &Value,
     tool: PrimaryReadTool,
@@ -808,14 +835,25 @@ fn finish_private_primary_mcp_pending(
     if !inbound.proves_no_inbound_match_for(policy) {
         return Err(unavailable());
     }
-    let body = if matches!(tool, PrimaryReadTool::ExactCombinedSearch) {
-        let owner = pair.current_exact_search_owner(store)?;
+    let list_search = matches!(tool, PrimaryReadTool::StoredChannelsList)
+        && arguments
+            .get("search")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                !s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+                    .is_empty()
+            });
+    let body = if matches!(tool, PrimaryReadTool::ExactCombinedSearch) || list_search {
+        let owner = pair.current_exact_search_owner(store, tool)?;
         let cache = search_cache.ok_or_else(unavailable)?;
-        let body = super::configured_search_admission::primary_exact_mcp_search(
-            store, cache, &pair, &arguments,
+        let mut body = super::configured_search_admission::primary_exact_mcp_search(
+            store, cache, &pair, tool, &arguments,
         )?;
         if pair.current_owner(store, current_time()?, Some(tool))? != owner {
             return Err(unavailable());
+        }
+        if list_search && body.get("scope").and_then(Value::as_str) == Some("conversation") {
+            add_list_search_chats(&mut body)?;
         }
         body
     } else {
