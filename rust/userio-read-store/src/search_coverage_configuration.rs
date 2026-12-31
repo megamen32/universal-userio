@@ -214,6 +214,10 @@ impl PrivateCombinedReadRuntime {
     }
 }
 
+#[path = "search_text_coverage_cache.rs"]
+mod text_coverage_cache;
+pub(in crate::read_process_startup::trusted_composition) use text_coverage_cache::TextCoverageCache;
+
 #[cfg(test)]
 #[path = "search_coverage_configuration_tests.rs"]
 mod tests;

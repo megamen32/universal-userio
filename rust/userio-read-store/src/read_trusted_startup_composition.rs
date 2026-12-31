@@ -101,6 +101,7 @@ struct PrivateOpenedStartup {
 /// ```
 pub struct NativeReadRuntimeHandle {
     service: PrivateReadService,
+    search_text_coverage_cache: std::cell::RefCell<configured_search_admission::TextCoverageCache>,
     diagnostic: CoreReadDependencyPlan,
     schema: Result<ReadCoreSchemaFacts, ReadSchemaUnavailable>,
 }
@@ -237,6 +238,7 @@ impl PrivateOpenedStartup {
         }
         Ok(NativeReadRuntimeHandle {
             service: PrivateReadService::from_opened(self.dependencies),
+            search_text_coverage_cache: Default::default(),
             diagnostic: self.diagnostic,
             schema: self.schema,
         })
