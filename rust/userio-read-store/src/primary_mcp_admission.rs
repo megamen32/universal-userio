@@ -59,6 +59,7 @@ pub(super) enum PrimaryReadTool {
     UnreadResource,
     RecentConversationsResource,
     ProfileShareList,
+    ProfileShareAudit,
     StoredSmsEvents,
 }
 
@@ -91,6 +92,7 @@ impl PrimaryReadTool {
             Some("userio.inbox.list_new") => Ok(Self::StoredInbox),
             Some("userio.workspace.poll") => Ok(Self::WorkspacePoll),
             Some("userio.profile_share.list") => Ok(Self::ProfileShareList),
+            Some("userio.profile_share.audit") => Ok(Self::ProfileShareAudit),
             Some("userio.messenger.events") => Ok(Self::StoredSmsEvents),
             _ => Err(forbidden()),
         }
@@ -113,6 +115,7 @@ impl PrimaryReadTool {
             Self::StoredInbox => "userio.inbox.list_new",
             Self::WorkspacePoll => "userio.workspace.poll",
             Self::ProfileShareList => "userio.profile_share.list",
+            Self::ProfileShareAudit => "userio.profile_share.audit",
             Self::StoredSmsEvents => "userio.messenger.events",
             Self::UnreadResource | Self::RecentConversationsResource => "resources/read",
         }
@@ -133,6 +136,7 @@ impl PrimaryReadTool {
         match self {
             Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet | Self::ProfileShareList => "",
             Self::WorkspaceClaimLog => "event_seq",
+            Self::ProfileShareAudit => "share_id",
             Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
@@ -451,6 +455,8 @@ fn finish_private_primary_mcp_pending(
             | PrimaryReadTool::ProfileShareList,
             Some(args),
         ) if args.is_empty() => (),
+        (PrimaryReadTool::ProfileShareAudit, Some(args))
+            if args.len() == 1 && args.contains_key("share_id") => (),
         (PrimaryReadTool::AccountsAdd, Some(args))
             if args.len() <= 1 && args.keys().all(|k| k == "provider") =>
         {

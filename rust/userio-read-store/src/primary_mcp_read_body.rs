@@ -44,11 +44,16 @@ pub(super) fn read_primary_body(
         // The existing profile-sharing dispatch checks the full profile
         // before the general read-capability branch and exposes only its
         // grant metadata. All other reads retain the existing preference gate.
-        let body = if read || matches!(tool, PrimaryReadTool::ProfileShareList) {
+        let body = if read || matches!(tool, PrimaryReadTool::ProfileShareList | PrimaryReadTool::ProfileShareAudit) {
             match tool {
                 PrimaryReadTool::ProfileShareList => store
                     .owner_primary_profile_shares_in_snapshot(&owner, &snapshot)
                     .map_err(|_| unavailable())?,
+                PrimaryReadTool::ProfileShareAudit => {
+                    let share_id = arguments.get("share_id").and_then(Value::as_str);
+                    store.owner_primary_profile_audit_in_snapshot(&owner, &snapshot, share_id)
+                        .map_err(|_| unavailable())?
+                },
                 PrimaryReadTool::StoredSmsEvents => {
                     // This is the existing full-personal, dual-observed
                     // read-only snapshot; configured service remains absent

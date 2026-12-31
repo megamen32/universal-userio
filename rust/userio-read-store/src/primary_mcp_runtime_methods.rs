@@ -74,6 +74,7 @@ fn tool_manifest(
         PrimaryReadTool::WorkspacePolicyEvaluate,
         PrimaryReadTool::Triage,
         PrimaryReadTool::ProfileShareList,
+        PrimaryReadTool::ProfileShareAudit,
     ];
     // Existing stored channel operations currently implement only strict
     // partial argument subsets; don't advertise those wider legacy schemas
@@ -81,7 +82,7 @@ fn tool_manifest(
     let tools = ordered
         .into_iter()
         .filter(|&tool| {
-            pair.accepts_tool(tool) && (read || matches!(tool, PrimaryReadTool::ProfileShareList))
+            pair.accepts_tool(tool) && (read || matches!(tool, PrimaryReadTool::ProfileShareList | PrimaryReadTool::ProfileShareAudit))
         })
         .map(|tool| reviewed_read_tool_descriptor(tool.name()).map_err(|_| unavailable()))
         .collect::<Result<Vec<_>, _>>()?;

@@ -189,11 +189,15 @@ fn raw_primary_profile_share_audit_checks_owned_grant_without_reading_peers() {
         format!("Authorization: Bearer {linked}\r\n"),
         format!("{good}Origin: https://unverified.invalid\r\n"),
         "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
-        format!("Authorization: {AUTH}\r\nSec-Fetch-Site: same-origin\r\n"),
     ] {
         let reply = primary_request(&transport,&headers,&call("outgoing-revoked"),false);
         assert!(matches!(reply.status,403|503));
         assert!(reply.body.get("result").is_none());
     }
+    let configured = primary_request(&transport,
+        &format!("Authorization: {AUTH}\r\nSec-Fetch-Site: same-origin\r\n"),
+        &call("foreign"), true);
+    assert!(matches!(configured.status,403|503));
+    assert!(configured.body.get("result").is_none());
     assert_eq!(fs::read(&path).unwrap(),before);
 }
