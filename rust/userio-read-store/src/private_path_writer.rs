@@ -130,7 +130,7 @@ fn statx_metadata_at(
     Ok(facts)
 }
 
-fn filesystem_type(path: &Path) -> Result<i64, PrivatePathWriterError> {
+fn filesystem_observation(path: &Path) -> Result<(i64, bool), PrivatePathWriterError> {
     let path = c_path(path)?;
     let mut result = MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: C-compatible path and writable statfs result, metadata only.
@@ -138,7 +138,15 @@ fn filesystem_type(path: &Path) -> Result<i64, PrivatePathWriterError> {
         return Err(PrivatePathWriterError::MountUnavailable);
     }
     // SAFETY: successful statfs initialized the result.
-    Ok(unsafe { result.assume_init() }.f_type as i64)
+    let facts = unsafe { result.assume_init() };
+    Ok((
+        facts.f_type as i64,
+        facts.f_flags as u64 & libc::ST_RDONLY as u64 != 0,
+    ))
+}
+
+fn filesystem_type(path: &Path) -> Result<i64, PrivatePathWriterError> {
+    filesystem_observation(path).map(|facts| facts.0)
 }
 
 fn local_filesystem(ty: i64) -> bool {
@@ -149,6 +157,24 @@ fn local_filesystem(ty: i64) -> bool {
         libc::TMPFS_MAGIC as i64,
     ]
     .contains(&ty)
+}
+
+// The selected immutable container image can supply read-only root-owned
+// overlay ancestors. The actual SQLite directory and main file still need
+// the reviewed same local writable filesystem and mount, never overlay.
+fn writer_path_filesystem(
+    ty: i64,
+    read_only: bool,
+    strict_ancestor: bool,
+    uid: u32,
+    mode: u32,
+) -> bool {
+    local_filesystem(ty)
+        || (ty == libc::OVERLAYFS_SUPER_MAGIC as i64
+            && read_only
+            && strict_ancestor
+            && uid == 0
+            && mode & 0o022 == 0)
 }
 
 fn same_metadata(path: &PathIdentity, stat: &libc::statx) -> bool {
@@ -207,8 +233,14 @@ fn inspect_private_main(
         if !same_metadata(&path, &stat) {
             return Err(PathChanged);
         }
-        let filesystem = filesystem_type(&prefix)?;
-        if !local_filesystem(filesystem) {
+        let (filesystem, read_only) = filesystem_observation(&prefix)?;
+        if !writer_path_filesystem(
+            filesystem,
+            read_only,
+            index < final_index - 1,
+            path.uid,
+            path.mode,
+        ) {
             return Err(UntrustedFilesystem);
         }
         if index == final_index {
@@ -235,7 +267,9 @@ fn inspect_private_main(
     })
 }
 
-fn inspect_private_path(selected: &SelectedWriterStartup) -> Result<PrivatePathFacts, PrivatePathWriterError> {
+fn inspect_private_path(
+    selected: &SelectedWriterStartup,
+) -> Result<PrivatePathFacts, PrivatePathWriterError> {
     let facts = inspect_private_main(selected)?;
     ensure_no_sidecars(&selected.absolute)?;
     Ok(facts)
