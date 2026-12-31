@@ -541,3 +541,7 @@ mod inbound_conversation_resolution;
 // Private dashboard create key candidate; no identifier or state creation.
 #[allow(dead_code)]
 mod create_conversation_key_candidate;
+
+// Private inbound key occupancy metadata; no writer or ingress admission.
+#[allow(dead_code)]
+mod inbound_message_key_occupancy;
