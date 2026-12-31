@@ -2721,7 +2721,7 @@ fn actual_primary_channels_read_plain_stored_message_and_refusal() {
     );
     for args in [
         json!({"message_id":"reply"}),
-        json!({"message_id":"attachment","include_images":false}),
+        json!({"message_id":"attachment"}),
         json!({"channel":"telegram","message_id":"one"}),
         json!({"channel":"max","message_id":"one"}),
         json!({"chat_id":"same"}),
@@ -2739,6 +2739,101 @@ fn actual_primary_channels_read_plain_stored_message_and_refusal() {
             &transport,
             &headers,
             &call(json!({"message_id":"one"})),
+            false,
+        );
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn actual_primary_channels_read_attachment_metadata_opt_out_and_audio_only() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE message_attachments(
+        user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
+        filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+        transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
+        PRIMARY KEY(user_id,source,message_id,idx));
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','same','own','route','sms','Own chat',2,'sms:10','p1'),
+        ('fictional-configured-owner','same','foreign','route','sms','Foreign chat',999,'sms:10','p2');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) VALUES
+        ('fictional-other-owner','sms','media','same','sender','Own media transcript',1),
+        ('fictional-other-owner','sms','audio','same','sender','Own audio',2),
+        ('fictional-configured-owner','sms','media','same','foreign','Foreign media',999);
+        INSERT INTO message_attachments VALUES
+        ('fictional-other-owner','sms','media',0,'Photo','image/png; a=b','image.png',42,'fixture-src','fixture-image','fixture-ref',NULL,NULL,NULL,NULL),
+        ('fictional-other-owner','sms','media',1,'voice','audio/ogg','audio.ogg',17,NULL,NULL,NULL,' Own transcript ',NULL,'fixture-model','fixture-media-id'),
+        ('fictional-other-owner','sms','media',2,'file','application/pdf','file.pdf',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+        ('fictional-other-owner','sms','audio',0,'','AUDIO/OGG','not-transcribed.ogg',NULL,NULL,NULL,NULL,'   ','queued',NULL,NULL),
+        ('fictional-configured-owner','sms','media',0,'photo','image/png','foreign-do-not-read',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = |args: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.channels.read","arguments":args}})
+    };
+    let opted = primary_request(
+        &transport,
+        good,
+        &call(json!({"message_id":"media","include_images":false})),
+        true,
+    );
+    assert_eq!(opted.status, 200);
+    let result = &opted.body["result"]["structuredContent"];
+    assert_eq!(
+        result["message"]["attachments"],
+        json!([
+            {"idx":0,"kind":"Photo","content_type":"image/png; a=b","filename":"image.png","size":42,"src":"fixture-src",
+             "attachment_id":"fixture-image","provider_ref":"fixture-ref","transcript":null,"transcription_status":null,"transcription_model":null},
+            {"idx":1,"kind":"voice","content_type":"audio/ogg","filename":"audio.ogg","size":17,"src":null,
+             "attachment_id":null,"provider_ref":null,"transcript":" Own transcript ","transcription_status":null,
+             "transcription_model":"fixture-model","provider_media_id":"fixture-media-id"},
+            {"idx":2,"kind":"file","content_type":"application/pdf","filename":"file.pdf","size":null,"src":null,
+             "attachment_id":null,"provider_ref":null,"transcript":null,"transcription_status":null,"transcription_model":null}
+        ])
+    );
+    assert_eq!(
+        result["media_delivery"],
+        json!([
+            {"message_id":"media","attachment_idx":1,"kind":"voice","file_ref":"sms:media","transcription_status":"completed",
+             "transcript_available":true,"transcript_in_message_body":true,"audio_bytes_included":false,"ai_input":"transcript_only",
+             "delivery_note":"В модель передан текст транскрипции; аудио не отправлено."},
+            {"message_id":"media","attachment_idx":0,"kind":"photo","file_ref":"sms:media","image_included":false,
+             "opted_out":true,"reason":"caller_opted_out"}
+        ])
+    );
+    assert_eq!(opted.body["result"]["content"].as_array().unwrap().len(), 1);
+    assert!(!opted.body.to_string().contains("foreign-do-not-read"));
+    let audio = primary_request(&transport, good, &call(json!({"message_id":"audio"})), true);
+    assert_eq!(audio.status, 200);
+    assert_eq!(
+        audio.body["result"]["structuredContent"]["media_delivery"],
+        json!([
+            {"message_id":"audio","attachment_idx":0,"kind":"audio","file_ref":"sms:audio","transcription_status":"queued",
+             "transcript_available":false,"transcript_in_message_body":false,"audio_bytes_included":false,
+             "ai_input":"audio_not_sent_and_not_transcribed","delivery_note":"Аудио не отправлено модели; транскрипции нет."}
+        ])
+    );
+    let image = primary_request(&transport, good, &call(json!({"message_id":"media"})), true);
+    assert!(matches!(image.status, 403 | 503));
+    assert!(image.body.get("result").is_none());
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(
+            &transport,
+            &headers,
+            &call(json!({"message_id":"media","include_images":false})),
             false,
         );
         assert!(matches!(reply.status, 403 | 503));

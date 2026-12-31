@@ -1,5 +1,5 @@
 //! Actual stored single-message branch of legacy primary channels.read.
-//! No provider refresh, media retrieval or inferred task-reply association.
+//! No provider refresh, media bytes or inferred task-reply association.
 use crate::{
     ordinary_message_base_schema::validate_message_attachments_read_snapshot, AdmittedOwner,
     ReadStore,
@@ -83,6 +83,119 @@ fn message_rows(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Exact stored metadata plus the provider-free portion of legacy
+/// _include_read_media. File references are data, not download grants.
+fn stored_media(
+    snapshot: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    message: &Message,
+    include_images: bool,
+) -> Result<(Vec<Value>, Vec<Value>), PlainReadError> {
+    use PlainReadError::{Unavailable, Unsupported};
+    validate_message_attachments_read_snapshot(snapshot).map_err(|_| Unavailable)?;
+    let mut statement = snapshot.prepare(
+        "SELECT idx,kind,content_type,filename,size,src,attachment_id,provider_ref,
+                transcript,transcription_status,transcription_model,provider_media_id
+         FROM main.message_attachments
+         WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND message_id=?3 COLLATE BINARY
+         ORDER BY idx LIMIT 101",
+    )?;
+    let rows = statement.query_map(
+        params![owner.user_id(), &message.source, &message.id],
+        |r| {
+            let mut metadata = json!({
+                "idx": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "content_type": r.get::<_, String>(2)?,
+                "filename": r.get::<_, String>(3)?,
+                "size": r.get::<_, Option<i64>>(4)?,
+                "src": r.get::<_, Option<String>>(5)?,
+                "attachment_id": r.get::<_, Option<String>>(6)?,
+                "provider_ref": r.get::<_, Option<String>>(7)?,
+                "transcript": r.get::<_, Option<String>>(8)?,
+                "transcription_status": r.get::<_, Option<String>>(9)?,
+                "transcription_model": r.get::<_, Option<String>>(10)?,
+            });
+            if let Some(media_id) = r.get::<_, Option<String>>(11)? {
+                metadata["provider_media_id"] = json!(media_id);
+            }
+            Ok(metadata)
+        },
+    )?;
+    let metadata = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    // Never truncate the ordinary message attachment field. An unusually
+    // large owned result stays unavailable until a bounded equivalent exists.
+    if metadata.len() > 100 {
+        return Err(Unavailable);
+    }
+    let adapter = message.source.split(':').next().unwrap_or("");
+    let adapter = if matches!(adapter, "gmail" | "email") {
+        "mail"
+    } else {
+        adapter
+    };
+    let mut delivery = Vec::new();
+    for attachment in metadata.iter().rev() {
+        let kind = attachment["kind"].as_str().ok_or(Unavailable)?;
+        let mime = attachment["content_type"].as_str().ok_or(Unavailable)?;
+        // MIME/kind normally use ASCII. Non-ASCII casefold parity is not
+        // established, so do not mistakenly classify an image as non-media.
+        if !kind.is_ascii() || !mime.is_ascii() {
+            return Err(Unsupported);
+        }
+        let kind = kind.to_ascii_lowercase();
+        let mime = mime.split(';').next().unwrap_or("").to_ascii_lowercase();
+        let is_image = matches!(kind.as_str(), "image" | "photo" | "picture" | "sticker")
+            || mime.starts_with("image/");
+        let is_audio = matches!(kind.as_str(), "audio" | "voice") || mime.starts_with("audio/");
+        if !is_image && !is_audio {
+            continue;
+        }
+        let mut item = json!({
+            "message_id": message.id,
+            "attachment_idx": attachment["idx"],
+            "kind": if kind.is_empty() { if is_image { "image" } else { "audio" } } else { &kind },
+        });
+        if !message.id.is_empty() && !adapter.is_empty() {
+            item["file_ref"] = json!(format!("{adapter}:{}", message.id));
+        }
+        if is_image {
+            // Explicit opt-out is the only supported image branch here. A
+            // real default image needs its actual download/provider grant.
+            if include_images {
+                return Err(Unsupported);
+            }
+            item["image_included"] = json!(false);
+            item["opted_out"] = json!(true);
+            item["reason"] = json!("caller_opted_out");
+        } else {
+            // Legacy audio reports the transcript only, never audio bytes.
+            let transcript = attachment["transcript"].as_str().map(strip).unwrap_or("");
+            let available = !transcript.is_empty();
+            let status = attachment["transcription_status"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if available { "completed" } else { "unknown" });
+            item["transcription_status"] = json!(status);
+            item["transcript_available"] = json!(available);
+            item["transcript_in_message_body"] = json!(available);
+            item["audio_bytes_included"] = json!(false);
+            item["ai_input"] = json!(if available {
+                "transcript_only"
+            } else {
+                "audio_not_sent_and_not_transcribed"
+            });
+            item["delivery_note"] = json!(if available {
+                "В модель передан текст транскрипции; аудио не отправлено."
+            } else {
+                "Аудио не отправлено модели; транскрипции нет."
+            });
+        }
+        delivery.push(item);
+    }
+    Ok((metadata, delivery))
 }
 
 impl ReadStore {
@@ -178,17 +291,6 @@ impl ReadStore {
         if args.get("include_images").is_some_and(|v| !v.is_boolean()) {
             return Err(Invalid("include_images must be a boolean"));
         }
-        // Prove no owned attachments rather than claiming caller opt-out
-        // eliminates legacy attachment metadata, transcripts, or media.
-        validate_message_attachments_read_snapshot(snapshot).map_err(|_| Unavailable)?;
-        let attachments: bool = snapshot.query_row(
-            "SELECT EXISTS(SELECT 1 FROM main.message_attachments
-              WHERE user_id=?1 COLLATE BINARY AND source=?2 COLLATE BINARY AND message_id=?3 COLLATE BINARY)",
-            params![owner.user_id(),&row.source,&row.id],|r|r.get(0),
-        )?;
-        if attachments {
-            return Err(Unsupported);
-        }
         if row.direction == "incoming" {
             // The real _attach_task_reply_associations re-reads the exact
             // canonical message; only its proven no-reply branch is handled
@@ -226,12 +328,21 @@ impl ReadStore {
         {
             return Err(Unavailable);
         }
-        Ok(json!({"ok":true,"message":{
+        let include_images = args
+            .get("include_images")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let (attachments, delivery) = stored_media(snapshot, owner, &row, include_images)?;
+        let mut message = json!({
             "source":row.source,"message_id":row.id,"conversation_id":row.conversation_id,
             "sender":row.sender,"body":row.body.chars().take(65_536).collect::<String>(),
             "direction":row.direction,"received_at":row.received_at,"seen_at":row.seen_at,
             "edited_at":row.edited_at,"provider_read":row.provider_read,
             "provider_reply_to":row.reply_to,"provider_thread_id":row.thread_id,
-        },"media_delivery":[]}))
+        });
+        if !attachments.is_empty() {
+            message["attachments"] = json!(attachments);
+        }
+        Ok(json!({"ok":true,"message":message,"media_delivery":delivery}))
     }
 }
