@@ -39,7 +39,7 @@ pub(crate) enum AnchorMetadataError {
     RowidOutOfRange,
 }
 
-fn parse_rowid(raw: &str) -> Result<Option<i64>, AnchorMetadataError> {
+pub(crate) fn parse_rowid(raw: &str) -> Result<Option<i64>, AnchorMetadataError> {
     // Reuse the existing Unicode decimal table. Preserve CPython int's
     // decimal sign, surrounding whitespace and single internal underscores.
     let raw = raw.trim();

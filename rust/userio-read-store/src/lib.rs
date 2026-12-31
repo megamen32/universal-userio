@@ -573,3 +573,7 @@ mod latest_incoming_message_metadata;
 // Private message metadata ambiguity selection; body and caller unavailable.
 #[allow(dead_code)]
 mod message_metadata_ambiguity_read;
+
+// Private owner outgoing metadata after anchor; no body/reply authority.
+#[allow(dead_code)]
+mod owner_messages_after_metadata;
