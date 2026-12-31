@@ -5,6 +5,7 @@
 use crate::voice_runtime_selection::{
     recorder_mode, voice_runtime_plan, ExplicitSelection, RecorderMode, VoiceRuntimePlan,
 };
+use crate::summary_maintenance_schedule::{SummaryMaintenanceSchedule, SummaryScheduleError};
 use std::{ffi::OsString, time::Duration};
 
 #[derive(Debug, Eq, PartialEq)]
@@ -26,6 +27,15 @@ pub(crate) struct SelectedProcessNonsecretStartup {
 impl SelectedProcessNonsecretStartup {
     pub(crate) fn summary_interval(&self) -> Duration {
         self.summary_interval
+    }
+
+    /// The future exclusive retention role retains this single schedule.
+    /// No worker/store effect or authorization is created by construction.
+    pub(crate) fn summary_schedule(
+        &self,
+        started_at: Duration,
+    ) -> Result<SummaryMaintenanceSchedule, SummaryScheduleError> {
+        SummaryMaintenanceSchedule::new(self.summary_interval, started_at)
     }
     pub(crate) fn telegram_reconcile_interval(&self) -> Duration {
         self.telegram_reconcile_interval

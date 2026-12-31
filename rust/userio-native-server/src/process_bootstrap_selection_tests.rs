@@ -117,3 +117,15 @@ fn unavailable_non_utf8_selected_value_refused() {
         ))
     ));
 }
+
+#[test]
+fn selected_summary_interval_drives_periodic_due_observations() {
+    let config = select_nonsecret_startup(|name| {
+        (name == "USERIO_SUMMARY_MAINTENANCE_SECONDS").then(|| OsString::from("120.5"))
+    })
+    .unwrap();
+    let mut timer = config.summary_schedule(Duration::ZERO).unwrap();
+    assert!(!timer.take_due(Duration::from_millis(120499)).unwrap());
+    assert!(timer.take_due(Duration::from_millis(120500)).unwrap());
+    assert!(!timer.take_due(Duration::from_millis(120500)).unwrap());
+}
