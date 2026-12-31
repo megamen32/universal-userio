@@ -2,8 +2,8 @@
 //! applies its existing outer principal/scope gate, not a local send/read
 //! capability check. No new grant, public listener, mutation, or provider call.
 //! The real authority binds the exact raw target and selected source.
-//! A configured request consumes the retained same-store verified receipt;
-//! the separate direct-owner method still has no production constructor.
+//! Configured and direct requests use their existing retained verified
+//! admission and the same immutable selected-source read.
 use crate::{
     private_read_target::{decode_source_cursor_path, parse_read_target},
     read_process_startup::trusted_composition::ConfiguredSourceCursorReceipt,
@@ -97,20 +97,53 @@ impl ReadStore {
         let owner = receipt
             .owner_for_in_snapshot(self, &snapshot)
             .ok_or(Unavailable)?;
-        if !self
-            .inspect_core_read_schema()
-            .map_err(|_| Unavailable)?
-            .issues()
-            .is_empty()
-        {
-            return Err(Unavailable);
-        }
-        let observed = Self::read_source_cursor_snapshot_in(&snapshot, owner, &source)
-            .map_err(|_| Unavailable)?;
+        let body = self.source_cursor_body_in_snapshot(&snapshot, owner, &source)?;
         if receipt.owner_for_in_snapshot(self, &snapshot) != Some(owner) {
             return Err(Unavailable);
         }
         snapshot.commit().map_err(|_| Unavailable)?;
+        Ok(body)
+    }
+
+    /// The caller is the existing staged direct stored/web verifier. It
+    /// already bound the exact raw target and owner before this call, and
+    /// rechecks both credential observations before delivering the result.
+    /// No local resource-read grant is inferred from this metadata route.
+    pub(crate) fn direct_source_cursor_metadata(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        raw_target: &str,
+    ) -> Result<Value, ConfiguredCursorReadError> {
+        use ConfiguredCursorReadError::{SourceRequired, Unavailable};
+        let parsed = parse_read_target(raw_target).map_err(|_| Unavailable)?;
+        let source = decode_source_cursor_path(parsed.path).ok_or(Unavailable)?;
+        if source.is_empty() {
+            return Err(SourceRequired);
+        }
+        let snapshot = self.connection.unchecked_transaction().map_err(|_| Unavailable)?;
+        let body = self.source_cursor_body_in_snapshot(&snapshot, owner.user_id(), &source)?;
+        snapshot.commit().map_err(|_| Unavailable)?;
+        Ok(body)
+    }
+
+    fn source_cursor_body_in_snapshot(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &str,
+        source: &str,
+    ) -> Result<Value, ConfiguredCursorReadError> {
+        use ConfiguredCursorReadError::Unavailable;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self.connection.is_readonly("main").map_err(|_| Unavailable)?
+            || !snapshot.query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+                .map_err(|_| Unavailable)?
+            || !self.inspect_core_read_schema().map_err(|_| Unavailable)?.issues().is_empty()
+        {
+            return Err(Unavailable);
+        }
+        let observed = Self::read_source_cursor_snapshot_in(snapshot, owner, source)
+            .map_err(|_| Unavailable)?;
         Ok(json!({"source":source,"cursor":observed.cursor,"recent_message_ids":observed.recent}))
     }
 
