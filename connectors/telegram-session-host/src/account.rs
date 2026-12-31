@@ -15,6 +15,9 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
             caps.push("formatting");
         }
     }
+    if rpc("download_media") {
+        caps.push("download");
+    }
     if rpc("get_entity") {
         caps.extend(["profile", "contact.resolve"]);
     }
@@ -90,7 +93,8 @@ fn message(m: &V) -> Result<V> {
     Ok(json!({
         "message_ref":id(&m["id"])?.to_string(),"peer_ref":peer.to_string(),
         "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],
-        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions
+        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions,
+        "media":m["media"]
     }))
 }
 fn mutation(method: &str, key: &str) -> String {
@@ -292,6 +296,11 @@ impl App {
         if op == "set_profile" {
             return self.set_profile(x, key()?);
         }
+        if op == "download" {
+            let handle = x["media_handle"].as_str().context("media handle")?;
+            ensure!(!handle.is_empty() && handle.len() <= 512);
+            return self.submit("download_media", json!({"media":handle}), None);
+        }
         let p = peer(&x["peer_ref"])?;
         match op {
             "reconcile" => self.reconcile(&p, key()?),
@@ -383,7 +392,9 @@ mod history_tests {
         assert_eq!(parsed["reactions"], json!([{"sender":44,"emoji":"👍"}]));
         row["reply_to_peer_id"] = json!(-10);
         row["reactions"] = V::Null;
+        row["media"] = json!({"kind":"voice","media_handle":"voice-7"});
         let parsed = message(&row).unwrap();
+        assert_eq!(parsed["media"]["kind"], "voice");
         assert!(parsed["reply_to"].is_null());
         assert!(parsed["reactions"].is_null());
     }

@@ -1,8 +1,10 @@
 """Account-bound passive ingress using a separately configured local secret."""
 import base64
+from collections import deque
 import hmac
 import json
 import re
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -76,13 +78,106 @@ def _superseded_native_delivery(prior, message, original_at):
     return edit > max(original_at, message.edited_at or 0)
 
 
+class VoiceRetryQueue:
+    """Deduplicated, caller-driven retries for voice enrichment."""
+
+    def __init__(self):
+        self._items = deque()
+        self._keys = set()
+        self._lock = threading.Lock()
+
+    @property
+    def pending(self):
+        with self._lock:
+            return len(self._items)
+
+    def add(self, key, work):
+        with self._lock:
+            if key in self._keys:
+                return False
+            self._keys.add(key)
+            self._items.append((key, work))
+            return True
+
+    def retry_once(self):
+        with self._lock:
+            if not self._items:
+                return False
+            key, work = self._items.popleft()
+        try:
+            succeeded = bool(work())
+        except Exception:
+            succeeded = False
+        if not succeeded:
+            with self._lock:
+                self._items.append((key, work))
+            return False
+        with self._lock:
+            self._keys.discard(key)
+        return True
+
+
+def _voice_retry_queue(service):
+    queue = getattr(service, 'voice_retry_queue', None)
+    if queue is None:
+        queue = VoiceRetryQueue()
+        service.voice_retry_queue = queue
+    return queue
+
+
+def _prepare_voice_event(service, entry, payload):
+    if not isinstance(payload, dict) or set(payload) != {'route_id', 'account_id', 'event'}:
+        return payload, None
+    event = payload.get('event')
+    message = event.get('message') if isinstance(event, dict) else None
+    media = message.get('media') if isinstance(message, dict) else None
+    if (not isinstance(message, dict) or message.get('outgoing')
+            or not isinstance(media, dict) or media.get('kind') != 'voice'):
+        return payload, None
+    registry = getattr(service, 'connector_registry', None)
+    connector = None
+    if registry is not None:
+        try:
+            connector = registry.select(entry['user_id'], entry['account_ref'], 'download')
+        except Exception:
+            connector = None
+
+    def download(handle):
+        if registry is None or connector is None:
+            raise RuntimeError('voice download connector unavailable')
+        response = registry.execute(entry['user_id'], entry['account_ref'], 'download',
+                                    {'media_handle': handle}, connector=connector)
+        return response.get('content', response)
+
+    from .messenger_max_media import transcribe
+    enriched = enrich_voice_message(message, download=download, transcribe=transcribe)
+    prepared = dict(payload, event=dict(event, message=enriched))
+    return prepared, message if enriched.get('body') == '[Voice message]' else None
+
+
 def ingest(service, entry, payload, now):
-    # Serialize the replay-version check and passive receipt with live-history
-    # ingestion; otherwise a refresh may edit the row between check and receive.
+    # Media I/O happens before the store lock. A slow Whisper request therefore
+    # cannot stop admission of unrelated messages.
+    prepared, retry_message = _prepare_voice_event(service, entry, payload)
     with service._store._lock:
-        if isinstance(payload, dict) and set(payload) == {'route_id', 'account_id', 'event'}:
-            return _event(service, entry, payload, now)
-        return _ingest_locked(service, entry, payload, now)
+        if isinstance(prepared, dict) and set(prepared) == {'route_id', 'account_id', 'event'}:
+            result = _event(service, entry, prepared, now)
+        else:
+            result = _ingest_locked(service, entry, prepared, now)
+    if retry_message is not None:
+        key = f"{entry['account_ref']}|{retry_message.get('peer_id')}:{retry_message.get('id')}"
+        original = payload
+
+        def retry():
+            refreshed, failed = _prepare_voice_event(service, entry, original)
+            if failed is not None:
+                return False
+            with service._store._lock:
+                _event(service, entry, refreshed, now)
+            return True
+
+        _voice_retry_queue(service).add(key, retry)
+    return result
 
 
 def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
@@ -207,16 +302,6 @@ def _event(service, entry, payload, now):
         msg = event['message']
         if not isinstance(msg, dict) or type(msg['outgoing']) is not bool:
             raise ValueError('invalid event')
-        if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
-            registry = getattr(service, 'connector_registry', None)
-            if registry is not None:
-                connector = registry.select(user, account, 'download')
-                def download(handle):
-                    response = registry.execute(user, account, 'download',
-                                                {'media_handle': handle}, connector=connector)
-                    return response.get('content', response)
-                from .messenger_max_media import transcribe
-                msg = enrich_voice_message(msg, download=download, transcribe=transcribe)
         peer = str(msg['peer_id'])
         direction = 'outgoing' if msg['outgoing'] else 'incoming'
         sender = peer if msg['outgoing'] else str(msg.get('sender_id') or peer)

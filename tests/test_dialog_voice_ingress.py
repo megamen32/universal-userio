@@ -41,3 +41,31 @@ def test_text_event_is_unchanged():
     message = {"message": "ordinary text"}
     assert enrich_voice_message(message, download=lambda _: pytest.fail("downloaded"),
                                 transcribe=lambda *_: pytest.fail("transcribed")) == message
+
+
+def test_voice_retry_queue_deduplicates_and_retries_the_same_event():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue()
+    attempts = []
+    task = "telegram:123|42:9"
+
+    queue.add(task, lambda: attempts.append(task) or True)
+    queue.add(task, lambda: attempts.append("duplicate") or True)
+
+    assert queue.pending == 1
+    assert queue.retry_once() is True
+    assert attempts == [task]
+    assert queue.pending == 0
+
+
+def test_voice_retry_queue_keeps_failed_work_retryable():
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    queue = VoiceRetryQueue()
+    attempts = []
+    queue.add("voice-9", lambda: attempts.append(1) or False)
+
+    assert queue.retry_once() is False
+    assert queue.pending == 1
+    assert attempts == [1]
