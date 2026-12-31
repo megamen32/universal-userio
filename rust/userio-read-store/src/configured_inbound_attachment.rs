@@ -90,7 +90,7 @@ fn public_sticker_src(value: &str) -> bool {
                 && !value.is_empty()
                 && value
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~'))
         })
 }
 pub(super) struct AttachmentPlan {
@@ -281,4 +281,24 @@ pub(super) fn verify_attachment_page(
         return Err(InboundWriteError::Readback);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_public_sticker_query_unreserved_only() {
+        assert!(public_sticker_src(
+            "https://i.oneme.ru/getSmile?smileId=a~b&smileType=x"
+        ));
+        assert!(!public_sticker_src(
+            "https://i.oneme.ru/getSmile?smileId=a/b"
+        ));
+        assert!(!public_sticker_src(
+            "https://i.oneme.ru/getSmile?token=hidden"
+        ));
+        assert!(!public_sticker_src(
+            "https://i.oneme.ru/getSmile?smileId=a&smileId=b"
+        ));
+    }
 }

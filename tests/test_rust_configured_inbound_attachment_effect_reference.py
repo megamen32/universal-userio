@@ -27,3 +27,8 @@ def test_actual_legacy_attachment_replace_and_exact_stale_delete_rollback():
     assert db.execute("SELECT user_id,filename FROM message_attachments").fetchall()==[("other","attachment-0")]
     db.rollback()
     assert db.execute("SELECT user_id,filename FROM message_attachments ORDER BY user_id").fetchall()==[("other","attachment-0"),("owner","attachment-0")]
+
+def test_public_sticker_query_unreserved_aligned_with_provider():
+    effect=(RUST/"configured_inbound_attachment.rs").read_text()
+    assert "b'~'" in effect
+    assert "b'/'" not in effect and "i.oneme.ru/getSmile" in effect
