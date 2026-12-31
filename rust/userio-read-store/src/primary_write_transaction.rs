@@ -18,6 +18,7 @@ use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 pub(crate) enum PrimaryWriteOperation {
     TriageSet,
     PolicyDefaultSet,
+    TelegramBotsSet,
     PolicyChatSet,
     ExclusionAdd,
     ExclusionRemove,
@@ -39,6 +40,7 @@ impl PrimaryWriteOperation {
         match self {
             Self::TriageSet => "userio.workspace.triage.set",
             Self::PolicyDefaultSet => "userio.workspace.policy.set_default",
+            Self::TelegramBotsSet => "userio.workspace.policy.telegram_bots.set",
             Self::PolicyChatSet => "userio.workspace.policy.chats.set",
             Self::ExclusionAdd => "userio.workspace.exclusions.add",
             Self::ExclusionRemove => "userio.workspace.exclusions.remove",

@@ -24,7 +24,8 @@ use crate::{
         apply_primary_configured_feedback, apply_primary_stored_feedback, PrimaryWriteError,
     },
     workspace_chat_policy_reader::defaults::proposal::effect::{
-        apply_primary_configured_default_request, apply_primary_stored_default_request,
+        apply_primary_configured_default_request, apply_primary_configured_telegram_bots_request,
+        apply_primary_stored_default_request, apply_primary_stored_telegram_bots_request,
         DefaultEffectError,
     },
     workspace_chat_policy_reader::exclusions::proposal::effect::{
@@ -146,6 +147,11 @@ pub(super) fn execute(
             apply_primary_stored_feedback,
             apply_primary_configured_feedback,
             feedback_error
+        ),
+        PrimaryWriteOperation::TelegramBotsSet => invoke!(
+            apply_primary_stored_telegram_bots_request,
+            apply_primary_configured_telegram_bots_request,
+            default_error
         ),
         PrimaryWriteOperation::PolicyDefaultSet => invoke!(
             apply_primary_stored_default_request,

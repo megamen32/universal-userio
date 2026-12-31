@@ -21,6 +21,7 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
         "userio.workspace.triage.feedback" => Some(PrimaryWriteOperation::TriageFeedback),
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
+        "userio.workspace.policy.telegram_bots.set" => Some(PrimaryWriteOperation::TelegramBotsSet),
         "userio.workspace.policy.chats.set" => Some(PrimaryWriteOperation::PolicyChatSet),
         "userio.workspace.exclusions.add" => Some(PrimaryWriteOperation::ExclusionAdd),
         "userio.workspace.exclusions.remove" => Some(PrimaryWriteOperation::ExclusionRemove),
@@ -123,6 +124,13 @@ pub(super) fn serve_write(
                 .ok_or_else(invalid_frame)?;
             crate::workspace_triage_base_schema::settings_read::feedback::store::complete::parse_feedback(args).map_err(|_|invalid_frame())?;
             (args.clone(), "event_seq, request_id, label")
+        }
+        PrimaryWriteOperation::TelegramBotsSet => {
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            crate::workspace_chat_policy_reader::defaults::proposal::effect::normalize_telegram_bots(args).map_err(|_|invalid_frame())?;
+            (args.clone(), "enabled")
         }
         PrimaryWriteOperation::PolicyDefaultSet => {
             (normalize_default(request)?, "conversation_kind, enabled")
