@@ -46,15 +46,30 @@ impl ConfiguredOwnerFacts {
 /// Keep the verified comparison and exact read-store identity together.
 /// Only the actual verified stage can construct this receipt. It is not
 /// an admitted owner, service capability or route permission.
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct ConnectedAccountScope {
+    pub(super) user_id: String,
+    pub(super) account_id: String,
+    pub(super) provider: String,
+    pub(super) reference: String,
+}
+enum OwnerObservation {
+    Service(ConfiguredServiceMatch),
+    RetainedStage { writer: usize },
+    ConnectedAccount { writer: usize, scope: ConnectedAccountScope },
+}
 pub(crate) struct VerifiedConfiguredOwner<'s> {
     store: &'s ReadStore,
-    matched: Option<ConfiguredServiceMatch>,
+    observation: OwnerObservation,
     facts: ConfiguredOwnerFacts,
 }
 
 impl VerifiedConfiguredOwner<'_> {
     pub(crate) fn matches_presented_authorization(&self, authorization: &str) -> bool {
-        self.matched.as_ref().is_some_and(|matched| matched.matches_presented_authorization(authorization))
+        match &self.observation {
+            OwnerObservation::Service(matched) => matched.matches_presented_authorization(authorization),
+            _ => false,
+        }
     }
 
     /// A later internal consumer must use the same store and reobserve the
@@ -67,15 +82,70 @@ impl VerifiedConfiguredOwner<'_> {
         if !std::ptr::eq(self.store, store) {
             return Err(ConfiguredOwnerError::StoreMismatch);
         }
-        let current = lookup_owner(&store.connection)?;
+        let current = match &self.observation {
+            OwnerObservation::ConnectedAccount { scope, .. } => {
+                require_read_only(&store.connection)?;
+                lookup_connected_user_rows(&store.connection, scope)?
+            }
+            _ => lookup_owner(&store.connection)?,
+        };
         if current != self.facts {
             return Err(ConfiguredOwnerError::OwnerChanged);
         }
         Ok(&self.facts)
     }
+
+    pub(crate) fn observe_current_writer_identity(
+        &self, connection: &Connection,
+    ) -> Result<ConfiguredOwnerFacts, ConfiguredOwnerError> {
+        use ConfiguredOwnerError::*;
+        let current = match &self.observation {
+            OwnerObservation::Service(_) => lookup_owner_rows(connection)?,
+            OwnerObservation::RetainedStage { writer } => {
+                if connection as *const Connection as usize != *writer { return Err(StoreMismatch); }
+                lookup_owner_rows(connection)?
+            }
+            OwnerObservation::ConnectedAccount { writer, scope } => {
+                if connection as *const Connection as usize != *writer { return Err(StoreMismatch); }
+                lookup_connected_user_rows(connection,scope)?
+            }
+        };
+        if current != self.facts { return Err(OwnerChanged); }
+        Ok(current)
+    }
+
+    pub(super) fn selected_poll_account(&self) -> Option<(&str,&str)> {
+        match &self.observation {
+            OwnerObservation::ConnectedAccount { scope, .. } => Some((&scope.account_id,&scope.provider)),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(target_os="linux", target_pointer_width="64",
+        any(target_env="gnu",target_env="musl"), feature="audited-writer-sqlite",
+        feature="raw-http-transport",feature="max-native-provider-config",feature="gmail-native-imap"))]
+    pub(super) fn observe_selected_connected_owner<'store>(
+        &self, store: &'store ReadStore,
+        selected: &configured_global_connected_poll_source::GlobalSelectedAccount<'_, '_, '_>,
+        writer: &Connection,
+    ) -> Result<VerifiedConfiguredOwner<'store>,ConfiguredOwnerError> {
+        use ConfiguredOwnerError::*;
+        let OwnerObservation::RetainedStage { writer: retained } = &self.observation else {
+            return Err(StoreMismatch);
+        };
+        if writer as *const Connection as usize != *retained { return Err(StoreMismatch); }
+        self.current_identity(store)?;
+        let scope = selected.checked_scope(store,self).map_err(|_| StoreMismatch)?;
+        require_read_only(&store.connection)?;
+        let facts = lookup_connected_user_rows(&store.connection,&scope)?;
+        if lookup_connected_user_rows(writer,&scope)? != facts { return Err(OwnerChanged); }
+        Ok(VerifiedConfiguredOwner {
+            store, observation: OwnerObservation::ConnectedAccount { writer:*retained, scope }, facts,
+        })
+    }
 }
 
-fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts, ConfiguredOwnerError> {
+fn require_read_only(connection: &Connection) -> Result<(),ConfiguredOwnerError> {
     use ConfiguredOwnerError::*;
     let query_only: bool = connection
         .query_row("PRAGMA query_only", [], |row| row.get(0))
@@ -88,7 +158,40 @@ fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts, Configu
         return Err(ReadOnlyRequired);
     }
 
+    Ok(())
+}
+
+fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts,ConfiguredOwnerError> {
+    require_read_only(connection)?;
     lookup_owner_rows(connection)
+}
+
+fn lookup_connected_user_rows(connection:&Connection,scope:&ConnectedAccountScope)
+    -> Result<ConfiguredOwnerFacts,ConfiguredOwnerError> {
+    use ConfiguredOwnerError::*;
+    let mut statement=connection.prepare(
+        "SELECT u.id,u.username,u.role,a.provider,a.can_read,a.enabled,a.credential_ref
+         FROM main.provider_accounts a LEFT JOIN main.users u ON u.id=a.user_id COLLATE BINARY
+         WHERE a.user_id=?1 COLLATE BINARY AND a.id=?2 COLLATE BINARY LIMIT 2"
+    ).map_err(|_|StoreUnavailable)?;
+    let mut rows=statement.query(rusqlite::params![scope.user_id,scope.account_id]).map_err(|_|StoreUnavailable)?;
+    let row=rows.next().map_err(|_|StoreUnavailable)?.ok_or(MissingConfiguredOwner)?;
+    let id:Option<String>=row.get(0).map_err(|_|InvalidOwnerIdentity)?;
+    let username:Option<String>=row.get(1).map_err(|_|InvalidOwnerIdentity)?;
+    let role:Option<String>=row.get(2).map_err(|_|InvalidOwnerIdentity)?;
+    let provider:String=row.get(3).map_err(|_|InvalidOwnerIdentity)?;
+    let can_read:i64=row.get(4).map_err(|_|InvalidOwnerIdentity)?;
+    let enabled:i64=row.get(5).map_err(|_|InvalidOwnerIdentity)?;
+    let reference:String=row.get(6).map_err(|_|InvalidOwnerIdentity)?;
+    if rows.next().map_err(|_|StoreUnavailable)?.is_some() { return Err(AmbiguousConfiguredOwner); }
+    let (Some(user_id),Some(username),Some(role))=(id,username,role) else { return Err(MissingConfiguredOwner); };
+    if user_id != scope.user_id || user_id.trim().is_empty() || username.trim().is_empty()
+      || user_id.chars().any(char::is_control) || username.chars().any(char::is_control)
+      || !matches!(role.as_str(),"user"|"owner") || provider != scope.provider
+      || reference != scope.reference || can_read != 1 || enabled != 1 {
+        return Err(InvalidOwnerIdentity);
+    }
+    Ok(ConfiguredOwnerFacts { user_id,username,role })
 }
 
 /// Fresh configured credential verification and exact owner observation on
@@ -176,13 +279,13 @@ impl ReadStore {
         &self,
         stage: &crate::read_process_startup::trusted_composition::ActivatedPrimaryStage,
     ) -> Result<VerifiedConfiguredOwner<'_>, ConfiguredOwnerError> {
-        let (id, username) = stage.verify_poll_read_owner(self)
+        let (id, username, writer) = stage.verify_poll_read_owner(self)
             .map_err(|_| ConfiguredOwnerError::StoreMismatch)?;
         let facts = lookup_owner(&self.connection)?;
         if facts.user_id() != id || facts.username() != username {
             return Err(ConfiguredOwnerError::OwnerChanged);
         }
-        Ok(VerifiedConfiguredOwner { store: self, matched: None, facts })
+        Ok(VerifiedConfiguredOwner { store: self, observation:OwnerObservation::RetainedStage { writer }, facts })
     }
 
     pub(crate) fn observe_configured_owner(
@@ -191,7 +294,7 @@ impl ReadStore {
     ) -> Result<VerifiedConfiguredOwner<'_>, ConfiguredOwnerError> {
         Ok(VerifiedConfiguredOwner {
             store: self,
-            matched: Some(matched),
+            observation: OwnerObservation::Service(matched),
             facts: lookup_owner(&self.connection)?,
         })
     }
@@ -249,3 +352,9 @@ mod configured_inbound_write;
     feature = "max-native-provider-config", feature = "gmail-native-imap"))]
 #[path = "configured_connected_worker.rs"]
 pub(crate) mod configured_connected_worker;
+
+#[cfg(all(target_os="linux", target_pointer_width="64",
+    any(target_env="gnu",target_env="musl"), feature="audited-writer-sqlite",
+    feature="raw-http-transport",feature="max-native-provider-config",feature="gmail-native-imap"))]
+#[path="configured_global_connected_poll_source.rs"]
+mod configured_global_connected_poll_source;

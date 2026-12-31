@@ -268,12 +268,12 @@ impl ActivatedPrimaryStage {
     }
     #[cfg(feature = "raw-http-transport")]
     pub(crate) fn verify_poll_read_owner(&self, store: &ReadStore)
-        -> Result<(&str, &str), StagedRehearsalError> {
+        -> Result<(&str, &str, usize), StagedRehearsalError> {
         if !std::ptr::eq(store, &self.read.store) {
             return Err(StagedRehearsalError::ActivationIndeterminate);
         }
         self.writer.recheck(Some(&self.read), false)?;
-        Ok((&self.writer.owner.id, &self.writer.owner.username))
+        Ok((&self.writer.owner.id, &self.writer.owner.username, &self.writer.stage.connection as *const Connection as usize))
     }
 
     #[cfg(feature = "raw-http-transport")]
