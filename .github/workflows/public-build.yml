@@ -177,6 +177,9 @@ jobs:
           cat "$RUNNER_TEMP/userio-native-transport-source.sha256"
           python -m pytest -q tests/test_rust_owner_accounts_reference.py tests/test_rust_search_presentation_reference.py
           cargo +1.95.0 test --locked --manifest-path rust/userio-native-server/Cargo.toml
+          # Exercise the actual feature-gated receiver and provider code; keep the
+          # default-build process smoke below unchanged. No live configuration.
+          cargo +1.95.0 test --locked --all-features --manifest-path rust/userio-native-server/Cargo.toml
           cargo +1.95.0 build --release --locked --manifest-path rust/userio-native-server/Cargo.toml
           native_binary=rust/userio-native-server/target/release/userio-native-server
           sha256sum "$native_binary" > "$RUNNER_TEMP/userio-native-transport-binary.sha256"
