@@ -63,3 +63,25 @@ def test_actual_vk_messenger_legacy_personal_history_cursor(monkeypatch):
         if result["next_cursor"]:
             assert json.loads(base64.urlsafe_b64decode(result["next_cursor"])) == dict(
                 scope, offset=case["offset"]+result["page_limit"])
+
+def test_actual_vk_messenger_legacy_personal_history_projection(monkeypatch):
+    import json
+    import pytest
+    from universal_userio.messenger_vk import VKMessengerProvider
+    fixture = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/vk_personal_history_projection.json").read_text())
+    for case in fixture["cases"]:
+        scope = case["scope"]
+        class Reader:
+            def identity(self):
+                return 42
+            def history(self, peer, *, count, offset):
+                assert (peer, count, offset) == (int(scope["peer_id"]), min(case["limit"],99)+1, 0)
+                return case["rows"]
+        provider = VKMessengerProvider(None, scope["account_ref"], "fixture-owner")
+        monkeypatch.setattr(provider, "_client", lambda peer, **kw: (Reader(),42))
+        call = lambda: provider.history(peer_id=scope["peer_id"], conversation_id=scope["conversation_id"], limit=case["limit"])
+        if case["valid"]:
+            assert call() == case["expected"], case["name"]
+        else:
+            with pytest.raises(ValueError):
+                call()

@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 mod personal_cursor;
 pub(crate) use personal_cursor::VkCursorError;
 use personal_cursor::VkPersonalCursor;
+#[path = "vk_personal_refresh_projection.rs"]
+mod personal_projection;
+pub(crate) use personal_projection::VkReadProjectionError;
 
 #[derive(Debug)]
 pub(crate) struct PreparedVkRefresh<'a> {
@@ -104,9 +107,9 @@ pub(crate) struct ObservedVkRefresh<'a> {
     pub conversation_id: &'a str,
     pub bound_peer_ref: &'a str,
     pub observed_offset: u64,
-    pub observed_row_count: usize,
-    /// Already-admitted/current legacy projections in window order.
-    pub projected_items: &'a [Value],
+    /// Exact bounded raw rows returned in existing provider order.
+    /// No independently manufactured message IDs, projections or row count.
+    pub raw_rows: &'a [Value],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +117,7 @@ pub(crate) enum VkFinishError {
     WrongObservation,
     InvalidPage(VkProjectionError),
     InvalidCursor(VkCursorError),
+    InvalidRow(VkReadProjectionError),
 }
 
 /// Emit the exact success envelope after the caller's existing read. No
@@ -133,12 +137,26 @@ pub(crate) fn finish_v1(
     }
     let next_cursor = prepared
         .cursor
-        .next_cursor(observation.observed_row_count)
+        .next_cursor(observation.raw_rows.len())
         .map_err(VkFinishError::InvalidCursor)?;
+    let window = request.target.window(observation.raw_rows.len());
+    let projected_items = window
+        .selected_indices
+        .iter()
+        .map(|&index| {
+            personal_projection::project_row(
+                request.bound_account_ref,
+                prepared.cursor.peer(),
+                request.target.conversation_id,
+                &observation.raw_rows[index],
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(VkFinishError::InvalidRow)?;
     let page = finish_history_page(
         &request.target,
-        observation.observed_row_count,
-        observation.projected_items,
+        observation.raw_rows.len(),
+        &projected_items,
         &next_cursor,
     )
     .map_err(VkFinishError::InvalidPage)?;
@@ -167,8 +185,7 @@ mod tests {
             conversation_id: "synthetic-room",
             bound_peer_ref: "111",
             observed_offset: 0,
-            observed_row_count: 3,
-            projected_items: items,
+            raw_rows: items,
         }
     }
 
@@ -177,13 +194,21 @@ mod tests {
         let request = request();
         let prepared = prepare_v1(&request, "synthetic-vk").unwrap();
         assert_eq!(prepared.target().window(3).selected_indices, vec![1, 0]);
-        let items = [json!({"text":"first"}), json!({"text":"second"})];
-        assert_eq!(
-            finish_v1(prepared.bind_peer("111").unwrap(), observe(&items)).unwrap(),
-            json!({"version":1,"request_id":"r","ok":true,"result":{
-                "messages":items,"next_cursor":"eyJhY2NvdW50X3JlZiI6ICJzeW50aGV0aWMtdmsiLCAicGVlcl9pZCI6ICIxMTEiLCAiY29udmVyc2F0aW9uX2lkIjogInN5bnRoZXRpYy1yb29tIiwgIm9mZnNldCI6IDJ9","partial":true,
-                "more_stored":false,"page_limit":2}})
-        );
+        let rows = [
+            json!({"id":2,"peer_id":111,"date":1760000000,"text":"second"}),
+            json!({"id":1,"peer_id":111,"date":1760000000,"text":"first"}),
+            Value::Null,
+        ];
+        let result = finish_v1(prepared.bind_peer("111").unwrap(), observe(&rows)).unwrap();
+        assert_eq!(result["version"], 1);
+        assert_eq!(result["request_id"], "r");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["result"]["messages"][0]["text"], "first");
+        assert_eq!(result["result"]["messages"][1]["text"], "second");
+        assert_eq!(result["result"]["next_cursor"],"eyJhY2NvdW50X3JlZiI6ICJzeW50aGV0aWMtdmsiLCAicGVlcl9pZCI6ICIxMTEiLCAiY29udmVyc2F0aW9uX2lkIjogInN5bnRoZXRpYy1yb29tIiwgIm9mZnNldCI6IDJ9");
+        assert_eq!(result["result"]["partial"], true);
+        assert_eq!(result["result"]["more_stored"], false);
+        assert_eq!(result["result"]["page_limit"], 2);
     }
 
     #[test]
@@ -253,7 +278,8 @@ mod tests {
             ),
             Err(VkFinishError::WrongObservation)
         );
-        let wrong = observe(&[]);
+        let wrong_rows = [json!({"id":0,"peer_id":111,"date":1760000000,"text":"invalid"})];
+        let wrong = observe(&wrong_rows);
         assert_eq!(
             finish_v1(
                 prepare_v1(&request, "synthetic-vk")
@@ -262,8 +288,8 @@ mod tests {
                     .unwrap(),
                 wrong
             ),
-            Err(VkFinishError::InvalidPage(
-                VkProjectionError::InconsistentHistoryPage
+            Err(VkFinishError::InvalidRow(
+                VkReadProjectionError::MalformedRow
             ))
         );
     }
@@ -293,10 +319,9 @@ mod tests {
                 "{name}"
             );
             let raw_count = case["row_count"].as_u64().unwrap() as usize;
-            let item_count = raw_count.min(usize::from(plan.provider_count() - 1));
-            let items = (0..item_count)
+            let items = (0..raw_count)
                 .rev()
-                .map(|n| json!({"id":n}))
+                .map(|n| json!({"id":n+1,"peer_id":peer,"date":1760000000,"text":"fixture"}))
                 .collect::<Vec<_>>();
             let observed = || ObservedVkRefresh {
                 request_id: "r",
@@ -304,8 +329,7 @@ mod tests {
                 conversation_id: conversation,
                 bound_peer_ref: peer,
                 observed_offset: offset,
-                observed_row_count: raw_count,
-                projected_items: &items,
+                raw_rows: &items,
             };
             let mut foreign = observed();
             foreign.bound_peer_ref = "999";
@@ -332,6 +356,51 @@ mod tests {
                 result["result"]["next_cursor"], case["next_cursor"],
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn actual_bounded_vk_read_must_derive_full_legacy_projection() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/vk_personal_history_projection.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let scope = &case["scope"];
+            let account = scope["account_ref"].as_str().unwrap();
+            let peer = scope["peer_id"].as_str().unwrap();
+            let conversation = scope["conversation_id"].as_str().unwrap();
+            let request = json!({"version":1,"request_id":"r","operation":"history.refresh","account_ref":account,
+                "input":{"conversation_id":conversation,"limit":case["limit"],"cursor":""}});
+            let plan = prepare_v1(&request, account)
+                .unwrap()
+                .bind_peer(peer)
+                .unwrap();
+            let result = finish_v1(
+                plan,
+                ObservedVkRefresh {
+                    request_id: "r",
+                    bound_account_ref: account,
+                    conversation_id: conversation,
+                    bound_peer_ref: peer,
+                    observed_offset: 0,
+                    raw_rows: case["rows"].as_array().unwrap(),
+                },
+            );
+            if case["valid"] == true {
+                assert_eq!(
+                    result.unwrap()["result"],
+                    case["expected"],
+                    "{}",
+                    case["name"]
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(VkFinishError::InvalidRow(_))),
+                    "{}",
+                    case["name"]
+                );
+            }
         }
     }
 }
