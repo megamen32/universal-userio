@@ -218,3 +218,23 @@ fn live_history_provider_header_shape_v1() {
     request["input"]["raw_cursor"] = json!("fixture");
     assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
 }
+
+#[test]
+fn registered_person_profile_readback_v1() {
+    let mut request=json!({"version":1,"request_id":"person-profile-fixture",
+        "operation":"connector.validate_person_profile","input":{"peer_ref":"604",
+        "profile_kind":"user","profile_id":604}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"valid":true}));
+    request["input"]["profile_id"]=json!("604");
+    assert_eq!(command::execute_pure(&request)["result"],json!({"valid":true}));
+    for (field, invalid) in [("profile_id",json!(605)),("profile_id",json!("0604")),
+        ("profile_id",json!(604.0)),("profile_id",json!(true)),("profile_id",json!(null)),
+        ("profile_kind",json!("channel")),("peer_ref",json!("-604")),
+        ("peer_ref",json!("12345678901234567890"))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"valid":false}),"{field}");
+    }
+    request["input"]["name"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
+}

@@ -30,6 +30,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("connector.validate_person_profile") => match crate::connector_person_profile::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("contact.telegram_projection") => match crate::contact_projection::evaluate(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

@@ -8,6 +8,7 @@ import re
 import time
 
 from .inbound_connector import ingest
+from .rust_core_binding import store_read_evaluator, valid_read
 
 
 def resolve_source(api, registry, account_ref, peer_id, provider_message_id):
@@ -45,7 +46,29 @@ def open_person(api, registry, account_ref, peer_ref):
     if not re.fullmatch(r'[1-9][0-9]{0,18}', peer_ref):
         raise KeyError('conversation_not_found')
     found = registry.execute(api.user, account_ref, 'profile', {'peer_ref': peer_ref}).get('profile') or {}
-    if found.get('kind') != 'user' or str(found.get('id')) != peer_ref:
+    evaluator = store_read_evaluator(api.store)
+    if evaluator is not None:
+        if not isinstance(found, dict):
+            raise KeyError('conversation_not_found')
+        # This is the existing admitted profile receipt from the registry.
+        # Only the fixed user-kind and bounded id shapes cross the pure
+        # validation ABI, never the display name or arbitrary profile fields.
+        profile_id = found.get('id')
+        observed_id = (profile_id if (
+            type(profile_id) is int and 0 <= profile_id < 10**19 or
+            isinstance(profile_id, str) and len(profile_id) <= 19
+            and profile_id.isascii() and profile_id.isdecimal()) else None)
+        if not valid_read(evaluator, 'connector.validate_person_profile', {
+            'peer_ref': peer_ref, 'profile_kind': 'user' if found.get('kind') == 'user' else None,
+            'profile_id': observed_id}):
+            raise KeyError('conversation_not_found')
+        # An erroneous positive local validator cannot substitute a foreign
+        # provider id for this account's exact requested person.
+        if str(found.get('id')) != peer_ref:
+            raise KeyError('conversation_not_found')
+    # REMOVE_AFTER 2027-03-31: retain the Python rollback reference until
+    # native profile parity and the compiled selected caller are accepted.
+    elif found.get('kind') != 'user' or str(found.get('id')) != peer_ref:
         raise KeyError('conversation_not_found')
     name = found.get('name') or found.get('username') or peer_ref
     source = api._account(account_ref)['provider']

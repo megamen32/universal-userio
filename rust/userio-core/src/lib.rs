@@ -65,6 +65,7 @@ mod live_history_header;
 mod archive_wav;
 mod archive_timeline;
 mod connector_capabilities;
+mod connector_person_profile;
 mod connector_registry_config_metadata;
 pub use connector_registry_config_metadata::{validate_registry_config_shape, exact_registry_http_entry_limits};
 // Shared pure comparison only; never a verifier or permission.
