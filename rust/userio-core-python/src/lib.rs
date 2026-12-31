@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_transcription_chunk_binding;
+use voice_transcription_chunk_binding::{voice_transcription_cursor, voice_digital_silence, NativeVoiceTranscriptionCursor};
 mod voice_recording_close_binding;
 use voice_recording_close_binding::{voice_recording_close, NativeVoiceRecordingClose};
 mod voice_turn_playback_gate_binding;
@@ -1112,6 +1114,9 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
+    module.add_class::<NativeVoiceTranscriptionCursor>()?;
+    module.add_function(wrap_pyfunction!(voice_transcription_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_digital_silence, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transcription_reserve, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transcription_fail, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transcription_complete, module)?)?;

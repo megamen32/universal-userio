@@ -3,7 +3,6 @@
 The existing systemd service manager owns one bounded job per immutable call.
 It survives gateway restarts; no model/tool turn or phone action is replayed.
 """
-import audioop
 from functools import lru_cache
 import io
 import json
@@ -21,8 +20,7 @@ from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_t
 from universal_userio.limits import Limits, limits_from_sources
 from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
-CHUNK_SECONDS=60
-JOB_SECONDS=1100
+from universal_userio.voice.agentcall_transcription_chunk import CHUNK_SECONDS, create_transcription_cursor, digital_silence
 
 
 def write_bytes(path, payload):
@@ -179,10 +177,6 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     text=result.get('text')
     if not isinstance(text,str):raise ValueError('STT response missing text')
     return result
-
-
-def digital_silence(pcm):
-    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
 
 
 def recognized_segments(value, offset, duration):
@@ -354,18 +348,17 @@ def transcribe_manifest(value, *, transcribe=None, timeline_revision=False):
     try:
         for role in ('caller','assistant'):
             with wave.open(str(path.parent/data['tracks'][role]),'rb') as w:
-                position=0;rate=w.getframerate()
+                rate=w.getframerate()
+                cursor=create_transcription_cursor(rate)
                 while True:
                     pcm=w.readframes(CHUNK_SECONDS*rate)
                     if not pcm:break
-                    if time.monotonic()-start>JOB_SECONDS:raise TimeoutError('transcription deadline')
-                    seconds=len(pcm)/(2*rate)
-                    if not digital_silence(pcm):
-                        segments=recognized_segments(request(pcm,rate),position/rate,seconds)
+                    offset,seconds,admitted=cursor.next(pcm,time.monotonic()-start)
+                    if admitted:
+                        segments=recognized_segments(request(pcm,rate),offset,seconds)
                         if segments:
                             result['tracks'][role]['segments'].extend(segments)
                             write_json(output,result)
-                    position+=len(pcm)//2
         result['status']='COMPLETE' if result['recordingComplete'] else 'INCOMPLETE'
     except Exception as error:
         result.update(status='INCOMPLETE',error=type(error).__name__)

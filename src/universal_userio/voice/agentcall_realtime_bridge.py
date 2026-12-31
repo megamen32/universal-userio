@@ -1848,7 +1848,8 @@ def short_opening(text: str) -> str:
 
 def is_digital_silence(pcm):
     """Only zero/constant DC/one-quantum variation; no loudness speech gate."""
-    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
+    from universal_userio.voice.agentcall_transcription_chunk import digital_silence
+    return digital_silence(pcm)
 
 
 class LocalSpeechPipeline:
