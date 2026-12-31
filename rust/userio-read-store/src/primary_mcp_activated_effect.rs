@@ -218,8 +218,27 @@ pub(super) fn execute(
             writer,store,policy,pair,authorization,args,clock
         ),
         PrimaryWriteOperation::DraftReconcile => {
+            // Select the actual owner-scoped stored conversation source once.
+            // Each concrete writer then re-observes exact owner/payload/route/
+            // pin under admission; no provider fallback after any GET.
+            let normalized = crate::primary_approved_replay::normalize_reconcile_args(args)
+                .map_err(draft_error)?;
+            let request = crate::primary_approved_replay::parse_approved_replay(&normalized)
+                .map_err(draft_error)?;
+            let owner_id = pair
+                .current_write_owner(store, current_time().map_err(|_| Unavailable)?, operation)
+                .map_err(|_| Unavailable)?;
+            let owner = crate::AdmittedOwner::from_admission(&owner_id).ok_or(Unavailable)?;
+            let source = crate::conversation_identity::lookup_conversation_identity(
+                &store.connection,
+                &owner,
+                request.chat,
+            )
+            .map_err(|_| Unavailable)?
+            .ok_or(Unavailable)?
+            .source;
             #[cfg(feature = "whatsapp-native-draft-send")]
-            if policy.selected_whatsapp_bridge().is_some() {
+            if source == "whatsapp" && policy.selected_whatsapp_bridge().is_some() {
                 return match pair {
                     PrimaryPrincipalPair::Stored(outer, inner) => {
                         let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
@@ -244,6 +263,33 @@ pub(super) fn execute(
                     }
                 };
             }
+            #[cfg(feature = "sms-native-draft-send")]
+            if source == "sms" && policy.selected_sms_gateway().is_some() {
+                return match pair {
+                    PrimaryPrincipalPair::Stored(outer, inner) => {
+                        let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                            .ok_or(Unavailable)?;
+                        crate::primary_sms_send::apply_primary_stored_sms_reconcile(
+                            writer, policy, bearer, outer, inner, args, clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                    PrimaryPrincipalPair::Configured(outer, inner) => {
+                        crate::primary_sms_send::apply_primary_configured_sms_reconcile(
+                            writer,
+                            policy,
+                            authorization,
+                            store,
+                            outer,
+                            inner,
+                            args,
+                            clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                };
+            }
+            let _ = source;
             Err(Unavailable)
         }
         PrimaryWriteOperation::MessagesApprovedReplay => {
