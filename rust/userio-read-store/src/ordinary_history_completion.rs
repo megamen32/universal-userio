@@ -221,6 +221,39 @@ pub(crate) fn parse_conversation_get(args: &Value) -> Result<(&str, bool), Conve
 fn empty_conversation() -> Value {
     json!({"ok":true,"conversation":null})
 }
+/// Direct HTTP projection only after the actual retained owner-wide expiry.
+/// Preserve raw REST envelope, never attach MCP-only task associations.
+pub(crate) fn direct_http_ordinary_projection(store:&ReadStore,owner:&crate::AdmittedOwner<'_>,id:&str)->Result<Option<Value>,ConversationGetError>{
+    let snapshot=store.connection.unchecked_transaction()?;
+    if !snapshot.is_readonly("main")? || !snapshot.query_row("PRAGMA query_only",[],|r|r.get::<_,bool>(0))? {return Err(ConversationGetError::Unavailable);}
+    let admitted=AdmittedOrdinaryHistory{owner,read:crate::workspace_chat_policy::ReadCapabilityFact::Enabled,raw_conversation_id:id};
+    let result=match enriched_history_in_snapshot(&snapshot,&admitted).map_err(|_|ConversationGetError::Unavailable)?{
+        EnrichedStoredHistory::Missing=>None,
+        EnrichedStoredHistory::UnsupportedPhone=>return Err(ConversationGetError::Unavailable),
+        EnrichedStoredHistory::Stored{mut header,mut messages}=>{
+            let canonical=header["id"].as_str().ok_or(ConversationGetError::Unavailable)?.to_owned();
+            let source=header["source"].as_str().ok_or(ConversationGetError::Unavailable)?;
+            if messages.iter().any(|message|eligible_message(source,message)){return Err(ConversationGetError::Unavailable);}
+            if source=="telegram"{
+                // The exact pure eligibility predicate proves false without an
+                // edit capability observation only when the message cannot be
+                // edited regardless of provider. Eligible outgoing rows wait
+                // for the actual selected provider receipt, never guess false.
+                for message in &mut messages{
+                    if effect_gate::edit_allowed(message,true){return Err(ConversationGetError::Unavailable);}
+                    if message.as_object_mut().ok_or(ConversationGetError::Unavailable)?.insert("can_edit".into(),json!(false)).is_some(){return Err(ConversationGetError::Unavailable);}
+                }
+            }
+            let drafts=draft_details::read_all(&snapshot,owner,&canonical).map_err(|_|ConversationGetError::Unavailable)?.ok_or(ConversationGetError::Unavailable)?;
+            let fields=header.as_object_mut().ok_or(ConversationGetError::Unavailable)?;
+            if fields.insert("messages".into(),json!(messages)).is_some()||fields.insert("drafts".into(),json!(drafts)).is_some(){return Err(ConversationGetError::Unavailable);}
+            Some(header)
+        }
+    };
+    if !crate::primary_write_transaction::operation_capability_enabled(&snapshot,owner.user_id(),crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet)?{return Err(crate::primary_write_transaction::PrimaryWriteError::ReadDisabled.into());}
+    snapshot.commit()?;
+    Ok(result)
+}
 fn ordinary_projection(
     store: &ReadStore,
     owner: &crate::AdmittedOwner<'_>,

@@ -334,6 +334,8 @@ pub use read_process_startup::{read_current_process_startup, ProcessSelectedRead
 pub use read_process_startup::raw_configured_transport::{
     NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest, NativeWebSessionReply,
 };
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use read_process_startup::raw_configured_transport::{read_conversation_credential,same_writer_conversation_credential};
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]
 mod core_read_dependency_plan;

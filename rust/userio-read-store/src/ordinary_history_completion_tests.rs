@@ -504,7 +504,18 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
 
 #[test]
 fn actual_ordinary_http_shape_uses_only_completed_stored_effects() {
-    let store=fixture();
+    use rusqlite::{Connection,OpenFlags};
+    let path=std::env::temp_dir().join(format!("userio-direct-http-ordinary-{}.sqlite",std::process::id()));
+    std::fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let _cleanup=Cleanup(path.clone());
+    let fixture=super::super::tests::fixture_on(Connection::open(&path).unwrap(),include_str!("../tests/fixtures/ordinary_history_completion.sql"));
+    fixture.connection.execute_batch("PRAGMA query_only=OFF; CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key)); INSERT INTO user_preferences VALUES('owner-a','capability:read','1',1);").unwrap();
+    drop(fixture);
+    let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.execute_batch("PRAGMA query_only=ON").unwrap();
+    let store=ReadStore{connection:db};
     let owner=AdmittedOwner::from_admission("owner-a").unwrap();
     let cases:Value=serde_json::from_str(include_str!("../tests/fixtures/ordinary_history_completion.json")).unwrap();
     let expected=cases.as_array().unwrap().iter().find(|case|case["id"]=="max-group").unwrap()["body"].clone();

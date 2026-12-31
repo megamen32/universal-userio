@@ -384,3 +384,9 @@ pub(crate) fn apply_primary_configured_feedback(
         },
     )
 }
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="primary_direct_http_conversation.rs"]
+mod direct_http_conversation;
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use direct_http_conversation::{ordinary_rest_conversation_id,serve_direct_http_conversation_detail};

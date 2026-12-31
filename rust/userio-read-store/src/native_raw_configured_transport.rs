@@ -28,6 +28,8 @@ mod self_principal;
 #[path="native_raw_workspace_claim.rs"]
 mod workspace_claim;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+pub(crate) use workspace_claim::{read_conversation_credential,same_writer_conversation_credential};
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_preferences_write.rs"]
 mod preferences_write;
 use raw_http_head::{
@@ -412,6 +414,18 @@ impl NativeConfiguredMetadataTransport {
                 status: 403,
                 body: json!({"error":"forbidden"}),
             });
+        }
+        #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+        if request.head.method()=="GET" && crate::primary_write_transaction::ordinary_rest_conversation_id(request.head.raw_target()).is_some() {
+            if self.passive_only(){return Some(NativeReadReply{status:403,body:json!({"error":"forbidden"})});}
+            if let TransportRuntime::Staged{primary,policy}=&self.runtime{
+                let unavailable=||NativeReadReply{status:503,body:json!({"error":"conversation detail unavailable"})};
+                let headers:Vec<_>=request.head.header_pairs().collect();
+                return Some(match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|crate::primary_write_transaction::serve_direct_http_conversation_detail(store,writer,policy,request.head.raw_target(),&headers)).unwrap_or_else(|_|unavailable()),
+                    Err(_)=>unavailable(),
+                });
+            }
         }
         if !configured_metadata_target_supported(request.head.raw_target()) {
             return None;

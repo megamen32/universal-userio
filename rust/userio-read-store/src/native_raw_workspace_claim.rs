@@ -28,7 +28,7 @@ fn reply(status:u16,error:&str)->NativeReadReply{NativeReadReply{status,body:jso
 fn unavailable()->NativeReadReply{reply(503,"workspace claim writer unavailable")}
 pub(super) fn clock()->Result<f64,NativeReadReply>{SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).map_err(|_|unavailable())}
 #[derive(Clone,Eq,PartialEq)]
-pub(super) struct Identity{user:String,username:String,role:String}
+pub(crate) struct Identity{user:String,username:String,role:String}
 impl Identity{
     fn configured(facts:&ConfiguredOwnerFacts)->Self{Self{user:facts.user_id().into(),username:facts.username().into(),role:facts.role().into()}}
     fn web(observed:&ObservedWebSession)->Option<Self>{
@@ -38,26 +38,39 @@ impl Identity{
     }
 }
 #[derive(Eq,PartialEq)]
-pub(super) enum DirectCredential{Configured(Identity),Stored(StoredTokenMetadata),Web(Identity)}
+pub(crate) enum DirectCredential{Configured(Identity),Stored(StoredTokenMetadata),Web(Identity)}
 impl DirectCredential {
-    pub(super) fn user(&self)->&str{match self{Self::Configured(i)|Self::Web(i)=>&i.user,Self::Stored(m)=>m.owner_id()}}
+    pub(crate) fn user(&self)->&str{match self{Self::Configured(i)|Self::Web(i)=>&i.user,Self::Stored(m)=>m.owner_id()}}
 }
-fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64)->Result<(),NativeReadReply>{
-    match token.observe_http_refusal(db,now,StoredHttpStage::PostOuter,path).map_err(|_|unavailable())?{
+fn stored_gate_for(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64,stage:StoredHttpStage)->Result<(),NativeReadReply>{
+    match token.observe_http_refusal(db,now,stage,path).map_err(|_|unavailable())?{
         StoredGateObservation::Observed(RestrictionRefusalObservation::NoRefusalObserved)=>Ok(()),
         StoredGateObservation::Observed(RestrictionRefusalObservation::Refused(error))=>Err(reply(error.status,error.error)),
         _=>Err(unavailable()),
     }
 }
+fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64,get:bool)->Result<(),NativeReadReply>{
+    if get {
+        stored_gate_for(token,db,path,now,StoredHttpStage::GetOuter)?;
+        stored_gate_for(token,db,path,now,StoredHttpStage::GetAuthenticated)
+    }else{stored_gate_for(token,db,path,now,StoredHttpStage::PostOuter)}
+}
 pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+    read_credential_for(store,policy,headers,path,now,false)
+}
+pub(crate) fn read_conversation_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+    if crate::primary_write_transaction::ordinary_rest_conversation_id(path).is_none(){return Err(unavailable());}
+    read_credential_for(store,policy,headers,path,now,true)
+}
+fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,get:bool)->Result<DirectCredential,NativeReadReply>{
     let resolved=store.observe_http_credentials(policy,headers,now,Some(ProxyRouteEligibility::Denied))
         .map_err(|_|unavailable())?.ok_or_else(||reply(401,"unauthorized"))?;
     match (resolved.origin(),resolved.principal()){
         (PrincipalOrigin::ConfiguredService,ObservedHttpCredential::Configured(owner))=>
             Ok(DirectCredential::Configured(Identity::configured(owner.current_identity(store).map_err(|_|unavailable())?))),
         (PrincipalOrigin::StoredBearer,ObservedHttpCredential::Stored(token))=>{
-            stored_gate(token,&store.connection,path,now)?;
-            if !matches!(token.metadata().scope(),Scope::PersonalFull|Scope::OAuthUserio){return Err(reply(403,"forbidden"));}
+            stored_gate(token,&store.connection,path,now,get)?;
+            if !matches!(token.metadata().scope(),Scope::PersonalFull|Scope::OAuthUserio)&&!(get&&token.metadata().scope()==Scope::PersonalReadOnly){return Err(reply(403,"forbidden"));}
             Ok(DirectCredential::Stored(token.metadata().clone()))
         }
         (PrincipalOrigin::WebSession,ObservedHttpCredential::Web(session))=>
@@ -66,6 +79,13 @@ pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,heade
     }
 }
 pub(super) fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+    same_writer_credential_for(tx,policy,headers,path,now,expected,false)
+}
+pub(crate) fn same_writer_conversation_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+    if crate::primary_write_transaction::ordinary_rest_conversation_id(path).is_none(){return Err(unavailable());}
+    same_writer_credential_for(tx,policy,headers,path,now,expected,true)
+}
+fn same_writer_credential_for(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential,get:bool)->Result<(),NativeReadReply>{
     let selected=RequestCredentialSelection::from_headers(headers);
     let authorization=selected.configured_authorization().map_err(|_|unavailable())?;
     match expected{
@@ -80,7 +100,7 @@ pub(super) fn same_writer_credential(tx:&Transaction<'_>,policy:&SelectedAuthSta
             let bearer=selected.stored_bearer().map_err(|_|unavailable())?.ok_or_else(unavailable)?;
             let token=match_stored_bearer(tx,bearer,now).map_err(|_|unavailable())?.ok_or_else(unavailable)?;
             if token.metadata()!=metadata{return Err(unavailable());}
-            stored_gate(&token,tx,path,now)?;
+            stored_gate(&token,tx,path,now,get)?;
         }
         DirectCredential::Web(identity)=>{
             if policy.match_service(authorization).map_err(|_|unavailable())?.is_some(){return Err(unavailable());}
