@@ -33,6 +33,9 @@ mod ordinary_schema_prefix;
 // Unactivated fixed reconciliation lease table metadata; no lease operation.
 #[allow(dead_code)]
 mod reconciliation_lease_base_schema;
+// Unactivated fixed task mandate and operation schema metadata only.
+#[allow(dead_code)]
+mod task_mandate_operations_base_schema;
 // Unactivated fixed initial auth schema DDL, no credential or owner rows.
 #[allow(dead_code)]
 mod auth_base_schema;
