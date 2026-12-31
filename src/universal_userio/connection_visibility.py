@@ -65,7 +65,14 @@ def dispatch(store, service, principal, name, args):
             ]}
         if name == "userio.conversation.get":
             from .scoped_permissions import _scoped_conversation
-            conversation, _ = _scoped_conversation(store, scoped, None, chat_id=args.get("conversation_id"))
+            conversation, _ = _scoped_conversation(store, principal, None, chat_id=args.get("conversation_id"))
+            from .mcp_dispatch import UserIOToolDispatcher
+            dispatcher = UserIOToolDispatcher(store, service)
+            dispatcher._attach_task_reply_associations(
+                conversation.get("messages"),
+                conversation_id=str(conversation["id"]),
+                user_id=principal.user_id,
+            )
             return {"ok": True, "conversation": conversation}
         if name in {"userio.inbox.list_new", "userio.workspace.poll"}:
             # Account-scoped connections use their account events instead.
@@ -80,9 +87,18 @@ def dispatch(store, service, principal, name, args):
             limit = args.get("limit", 50)
             if type(limit) is not int or not 1 <= limit <= 100:
                 raise ValueError("limit_must_be_1_to_100")
-            return {"ok": True, "messages": store.new_messages(
+            messages = store.new_messages(
                 source=args.get("channel"), limit=limit, user_id=principal.user_id,
-                hidden_chats=tuple(scoped_ignored_chats(store, principal, args)))}
+                hidden_chats=tuple(scoped_ignored_chats(store, principal, args)))
+            from .mcp_dispatch import UserIOToolDispatcher
+            dispatcher = UserIOToolDispatcher(store, service)
+            for message in messages:
+                conversation_id = str(message.get("conversation_id") or "")
+                if conversation_id:
+                    dispatcher._attach_task_reply_association(
+                        message, conversation_id=conversation_id, user_id=principal.user_id,
+                    )
+            return {"ok": True, "messages": messages}
         if name == "userio.channels.read":
             enforce(store, scoped, name, args)
             ignored = scoped_ignored_chats(store, scoped, args)
