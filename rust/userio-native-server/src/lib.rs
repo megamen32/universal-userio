@@ -11,6 +11,7 @@ pub mod owned_child;
 #[cfg(target_os = "linux")]
 mod startup_effects;
 pub mod worker_lifecycle;
+mod connected_poll_schedule;
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
