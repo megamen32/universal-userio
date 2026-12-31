@@ -422,3 +422,7 @@ mod destination;
 #[cfg(test)]
 #[path = "private_path_writer_wal_backup_destination_tests.rs"]
 mod destination_tests;
+
+#[cfg(all(test, feature = "audited-writer-sqlite"))]
+#[path = "private_path_writer_wal_staged_effect_tests.rs"]
+mod staged_wal_tests;
