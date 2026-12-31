@@ -1040,3 +1040,89 @@ fn raw_selected_stage_exact_conversation_search_ranks_current_complete_contacts_
     let mut stale=args;stale["query"]=json!("stale token");
     assert_eq!(search(stale).status,503);
 }
+
+#[test]
+fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
+    if !isolated_child("raw_selected_stage_company_fetch_rechecks_current_eligibility"){return;}
+    use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
+    use serde_json::{json,Value};
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let source=Fixture::new();
+    let backup=Fixture::new();
+    let path=source.0.join("candidate.sqlite3");
+    let db=source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO users VALUES('fictional-other','other',X'03',X'04',1,'user',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
+        .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
+    primary.with_primary(|_,writer|{writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+          ('fictional-owner','capability:read','1',0),('fictional-owner','capability:download','1',0)
+          ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+          INSERT INTO user_search_settings(user_id,enabled,updated_at) VALUES('fictional-owner',0,1);
+          INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+          ('fictional-owner','sms:fixture','sms','fixture SMS',1,0,'fixture-only',1);
+          INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+          ('fictional-owner','allowed-chat','allowed-key','sms','sms','Fixture Sender',NULL,'approve',10,'direct','42','sms:fixture'),
+          ('fictional-owner','ignored-chat','ignored-key','sms','sms','Ignored Sender',NULL,'approve',30,'direct','43','sms:fixture'),
+          ('fictional-other','foreign-chat','foreign-key','sms','sms','Foreign Sender',NULL,'approve',30,'direct','44','sms:foreign');
+          INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at) VALUES
+          ('fictional-owner','sms','allowed-msg','allowed-chat','Fixture Sender','actual private fixture text','incoming',20),
+          ('fictional-owner','sms','ineligible','allowed-chat','Fixture Sender','ineligible text','incoming',21),
+          ('fictional-owner','sms','outgoing','allowed-chat','Fixture Sender','outgoing text','outgoing',22),
+          ('fictional-owner','sms','ignored','ignored-chat','Ignored Sender','ignored text','incoming',23),
+          ('fictional-other','sms','foreign','foreign-chat','Foreign Sender','foreign text','incoming',24);
+          INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason) VALUES
+          ('fictional-owner','ignored-chat','ignore','fixture ignore');
+          INSERT INTO workspace_events(user_id,source,message_id,conversation_id,eligible) VALUES
+          ('fictional-owner','sms','allowed-msg','allowed-chat',1),
+          ('fictional-owner','sms','ineligible','allowed-chat',0),
+          ('fictional-owner','sms','outgoing','allowed-chat',1),
+          ('fictional-owner','sms','ignored','ignored-chat',1),
+          ('fictional-other','sms','foreign','foreign-chat',1);
+    ").unwrap();
+        writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES('fixture-company-full','fictional-owner',?1,1,'personal','access','full_access')",
+            [crate::private_token_digest::credential_digest("fictional-company-full").as_slice()]).unwrap();
+    }).unwrap();
+    let policy=crate::auth_startup_config::fictional_auth_startup("fictional-company-fetch","").unwrap();
+    let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+    let call=|tool:&str,arguments:Value,auth:&str|{
+        let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":tool,"arguments":arguments}}).to_string();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let mut client=TcpStream::connect(addr).unwrap();
+        write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let (mut stream,_)=listener.accept().unwrap();
+        match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
+    };
+
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let identity=|source:&str,account:&str,chat:&str,message:&str| URL_SAFE_NO_PAD.encode(json!([source,account,chat,message]).to_string());
+    let fetch=|id:String|call("fetch",json!({"id":id}),"fictional-company-full");
+    let id=identity("sms","sms:fixture","allowed-chat","allowed-msg");
+    let normal=fetch(id.clone());
+    assert_eq!(normal.status,200);
+    let result=&normal.body["result"]["structuredContent"];
+    assert_eq!(result["id"],id);
+    assert_eq!(result["title"],"Fixture Sender");
+    assert_eq!(result["text"],"actual private fixture text");
+    assert_eq!(result["metadata"],json!({"source":"sms","received_at":20.0}));
+    assert!(result.get("url").is_some());
+    for id in [
+        identity("sms","sms:fixture","allowed-chat","ineligible"),
+        identity("sms","sms:fixture","allowed-chat","outgoing"),
+        identity("sms","sms:fixture","ignored-chat","ignored"),
+        identity("sms","sms:foreign","foreign-chat","foreign"),
+        identity("sms","sms:foreign","allowed-chat","allowed-msg"),
+        identity("whatsapp","sms:fixture","allowed-chat","allowed-msg"),
+        identity("sms","sms:fixture","ignored-chat","allowed-msg"),
+        "not-an-id".to_owned()
+    ] { assert_eq!(fetch(id).body["result"]["structuredContent"],json!({"ok":false,"error":"not found"})); }
+    assert_ne!(call("fetch",json!({"id":id}),"fictional-company-fetch").body["result"]["structuredContent"]["text"],"actual private fixture text");
+}
