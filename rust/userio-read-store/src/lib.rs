@@ -490,3 +490,7 @@ mod draft_delivery_history_fixture;
 // Private pure semantic status projection; no readiness or authority.
 #[allow(dead_code)]
 mod semantic_status_projection;
+
+// Private pure semantic checkpoint candidate; never advances storage.
+#[allow(dead_code)]
+mod semantic_checkpoint_frontier;
