@@ -426,11 +426,11 @@ def receipt_path(root: str | Path, receipt_id: str) -> Path:
 
 def load_receipt(root: str | Path, receipt_id: str) -> dict[str, Any] | None:
     """Read a durable answer outcome for history projection only."""
-    path = receipt_path(root, receipt_id)
     try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
+        state, record = read_compatibility(root, receipt_id)
+    except ValueError:
         return None
+    return record if state == "present" else None
 
 
 def write_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) -> Path:
