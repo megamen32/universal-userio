@@ -18,6 +18,7 @@ use userio_provider_http::semantic_endpoint_contract::{
 #[path = "semantic_provider_ca_metadata.rs"]
 mod ca_metadata;
 use ca_metadata::{CaMetadataError, ProtectedCaMetadataWitness};
+use userio_provider_http::semantic_tls_contract::SemanticTlsConfigError;
 
 const QDRANT_CA: &str = "USERIO_SEARCH_QDRANT_CA";
 const EMBEDDING_TIMEOUT: &str = "USERIO_SEARCH_EMBEDDING_TIMEOUT";
@@ -28,6 +29,7 @@ pub(super) enum ProviderClientSpecError {
     Embedding(EmbeddingSelectionError),
     Endpoint(SemanticHttpShapeError),
     Ca(CaMetadataError),
+    Tls(SemanticTlsConfigError),
     InvalidSelection,
     MeshCustodyUnavailable,
     ConfiguredCaWithoutHttps,
@@ -225,6 +227,9 @@ impl BoundProviderClientSpec<'_, '_, '_, '_, '_, '_> {
     }
 }
 
+#[path = "semantic_provider_tls_custody.rs"]
+mod tls_custody;
+
 #[cfg(test)]
 mod tests {
     use super::super::super::super::super::super::super::tests::{
@@ -235,7 +240,7 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
-    fn selected(
+    pub(super) fn selected(
         qdrant: &str,
         mesh: bool,
         ca: Option<&Path>,
@@ -258,7 +263,7 @@ mod tests {
         })
         .unwrap()
     }
-    fn tokens(name: &str) -> Option<OsString> {
+    pub(super) fn tokens(name: &str) -> Option<OsString> {
         match name {
             QDRANT_TOKEN => Some("fictional-q".into()),
             EMBEDDING_TOKEN => None,

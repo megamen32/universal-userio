@@ -7,3 +7,6 @@ pub mod sms_inbound;
 
 // Pure semantic HTTP endpoint and untrusted bounded response contract.
 pub mod semantic_endpoint_contract;
+
+#[cfg(feature = "semantic-custom-ca")]
+pub mod semantic_tls_contract;
