@@ -532,6 +532,11 @@ def test_selected_native_provider_and_recording_callers_have_revision_provenance
         'src/universal_userio/voice/agentcall_incoming_protocol.py': 'src/universal_userio/voice/agentcall_incoming_protocol.py',
         'src/universal_userio/voice/agentcall_realtime_bridge.py': 'src/universal_userio/voice/agentcall_incoming_protocol.py',
         'src/universal_userio/voice/agentcall_gateway_lifecycle.py': 'src/universal_userio/voice/agentcall_gateway_lifecycle.py',
+        'src/universal_userio/voice/agentcall_prepared_registry.py': 'src/universal_userio/voice/agentcall_prepared_registry.py',
+        'src/universal_userio/matrix_call_worker.py': 'src/universal_userio/voice/agentcall_prepared_registry.py',
+        'src/universal_userio/telegram_call_worker.py': 'src/universal_userio/voice/agentcall_prepared_registry.py',
+        'src/universal_userio/voice/matrix_call_answer_worker.py': 'src/universal_userio/voice/agentcall_prepared_registry.py',
+        'src/universal_userio/voice/agentcall_speech_pcm.py': 'src/universal_userio/voice/agentcall_speech_pcm.py',
     }
     for path, introduced in pairs.items():
         assert path in container_release.BACKEND_SOURCE_HASH_PATHS
