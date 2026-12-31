@@ -122,6 +122,10 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("question.phone_dialogue") => match crate::question_phone_dialogue::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("matrix.plan_inbound_checkpoint") => {
             if !keys(input, &["all_processed", "stopping"]) {
                 return error(id, "invalid_request");

@@ -25,7 +25,8 @@ import uuid
 
 from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
                                  call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
-                                 parse_intent, readback_view, receipt_for, step)
+                                 parse_intent, readback_view, receipt_for, selected_dialogue, step)
+from .rust_core_binding import configured_read_evaluator
 
 MAX_EVENTS = 24
 _SCHEMA = f"""
@@ -222,13 +223,17 @@ class QuestionCallRoute:
 
 def converse(intent: Intent, handle) -> Talk:
     """Drive the pure dialogue over the call handle; bounded."""
-    talk = opening(intent)
+    evaluator = configured_read_evaluator()
+    # Explicit Python rollback only (REMOVE_AFTER 2027-03-07). The selected
+    # native transition owns the spoken dialogue; gateway effects stay here.
+    talk = opening(intent) if evaluator is None else selected_dialogue(intent, None, None, evaluator)
     for _ in range(MAX_EVENTS):
         for prompt in talk.prompts:
             handle.say(prompt)
         if talk.phase == 'done':
             return talk
-        talk = step(intent, talk, handle.listen())
+        event = handle.listen()
+        talk = step(intent, talk, event) if evaluator is None else selected_dialogue(intent, talk, event, evaluator)
     return Talk(phase='done', outcome='no_answer')
 
 
