@@ -172,6 +172,13 @@ pub(crate) fn parse_claim_event_path(path: &str) -> Result<i64, HttpError> {
     value.ok_or_else(|| HttpError { status: 503, error: "read service unavailable".into() })
 }
 
+/// Legacy HTTP inbox takes the first nonblank channel from parse_qs.
+/// Unknown, case-sensitive, or whitespace-containing values are retained
+/// as exact source filters. HTTP ignores every other query field.
+pub(crate) fn legacy_http_inbox_channel<'a>(pairs: &[(&str, &'a str)]) -> Option<&'a str> {
+    pairs.iter().find_map(|(key, value)| (*key == "channel" && !value.is_empty()).then_some(*value))
+}
+
 fn parse_limit(raw: &str) -> Result<u16, HttpError> {
     let value = parse_bounded_python_integer(raw)?;
     if !(1..=100).contains(&value) {
@@ -319,4 +326,15 @@ fn legacy_claim_event_signed_decimal_path_and_integer_bounds() {
     ] {
         assert_eq!(parse_claim_event_path(path).unwrap_err().status,status);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_inbox_channel_first_nonblank_without_normalization() {
+    assert_eq!(legacy_http_inbox_channel(&[]), None);
+    assert_eq!(legacy_http_inbox_channel(&[("channel",""),("limit","1")]), None);
+    assert_eq!(legacy_http_inbox_channel(&[("channel",""),("channel","gmail"),("channel","telegram")]), Some("gmail"));
+    assert_eq!(legacy_http_inbox_channel(&[("channel"," gmail ")]), Some(" gmail "));
+    assert_eq!(legacy_http_inbox_channel(&[("channel","legacy:unknown")]), Some("legacy:unknown"));
+    assert_eq!(legacy_http_inbox_channel(&[("Channel","gmail"),("channel","MAIL")]), Some("MAIL"));
 }

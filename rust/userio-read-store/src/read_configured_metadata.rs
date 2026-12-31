@@ -31,6 +31,7 @@ enum ConfiguredMetadataTarget {
     AnalysisPolicy,
     WorkspaceEvents,
     WorkspaceClaimLog,
+    Inbox,
     Accounts,
     SecretaryJob,
     SecretaryJobs,
@@ -49,12 +50,14 @@ impl ConfiguredMetadataTarget {
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
+            "/v1/inbox" => Some(Self::Inbox),
             "/v1/accounts" => Some(Self::Accounts),
             "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
+            _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs?") => {
@@ -82,6 +85,7 @@ impl ConfiguredMetadataTarget {
             Self::Conversations => "/v1/conversations",
             Self::WorkspaceEvents => "/v1/workspace/events",
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
+            Self::Inbox => "/v1/inbox",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
             Self::SecretaryJob => "/v1/workspace/secretary/deep-jobs/",
@@ -107,6 +111,7 @@ impl ConfiguredMetadataTarget {
             self,
             Self::Conversations
                 | Self::WorkspaceEvents
+                | Self::Inbox
                 | Self::Accounts
                 | Self::SecretaryJobs
                 | Self::Runtime
@@ -136,6 +141,7 @@ impl ConfiguredMetadataTarget {
             | Self::AnalysisPolicy
             | Self::WorkspaceEvents
             | Self::WorkspaceClaimLog
+            | Self::Inbox
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
         }
@@ -160,6 +166,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::AnalysisPolicy
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
+            | ConfiguredMetadataTarget::Inbox
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
             | ConfiguredMetadataTarget::SecretaryJobs
@@ -565,9 +572,9 @@ impl NativeReadRuntimeHandle {
                 .into(),
             );
         }
-        if bound.target == ConfiguredMetadataTarget::WorkspaceClaimLog {
+        if matches!(bound.target, ConfiguredMetadataTarget::WorkspaceClaimLog | ConfiguredMetadataTarget::Inbox) {
             use crate::{
-                read_contract::parse_claim_event_path,
+                read_contract::{legacy_http_inbox_channel, parse_claim_event_path},
                 workspace_chat_policy::ReadCapabilityFact,
                 workspace_chat_policy_reader::claim_log::ClaimLogReadError,
                 workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
@@ -583,15 +590,21 @@ impl NativeReadRuntimeHandle {
                 }
                 .into());
             }
-            let event_seq = match parse_claim_event_path(bound.parsed.path) {
-                Ok(value) => value,
-                Err(err) => {
-                    return Ok(NativeReadReply {
-                        status: err.status,
-                        body: json!({"error":err.error}),
+            // The claim handler's error ordering stays unchanged. Inbox
+            // has no integer selector and only its exact parsed channel.
+            let event_seq = if bound.target == ConfiguredMetadataTarget::WorkspaceClaimLog {
+                match parse_claim_event_path(bound.parsed.path) {
+                    Ok(value) => Some(value),
+                    Err(err) => {
+                        return Ok(NativeReadReply {
+                            status: err.status,
+                            body: json!({"error":err.error}),
+                        }
+                        .into())
                     }
-                    .into())
                 }
+            } else {
+                None
             };
             let snapshot = store
                 .connection
@@ -611,6 +624,19 @@ impl NativeReadRuntimeHandle {
             {
                 return Err(unavailable());
             }
+            let Some(event_seq) = event_seq else {
+                let query = bound.parsed.query_pairs();
+                let body = store
+                    .owner_configured_http_inbox_in_snapshot(
+                        &owner,
+                        ReadCapabilityFact::Enabled,
+                        legacy_http_inbox_channel(&query),
+                        &snapshot,
+                    )
+                    .map_err(|_| unavailable())?;
+                snapshot.commit().map_err(|_| unavailable())?;
+                return Ok(NativeReadReply { status: 200, body }.into());
+            };
             validate_workspace_claims_read_snapshot(&snapshot).map_err(|_| unavailable())?;
             let reply = match ReadStore::workspace_claim_log_read_in_snapshot(
                 &owner,

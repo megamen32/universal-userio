@@ -2510,3 +2510,54 @@ fn actual_primary_profile_share_list_preserves_full_profile_metadata_scope() {
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn configured_inbox_get_plain_page_channel_alias_and_owner_guard() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-configured-owner','email','own-mail','route','gmail:fixture','Own mail',2,'gmail:fixture','p1'),
+        ('fictional-configured-owner','matrix','own-matrix','route','matrix:fixture','Own matrix',3,'matrix:fixture','p2'),
+        ('fictional-configured-owner','bulk','own-bulk','route','telegram','Own bulk',100,'telegram:10','p3'),
+        ('fictional-other-owner','email','foreign-mail','route','gmail:fixture','Foreign mail',999,'gmail:fixture','p4');
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_reply_to,provider_read) VALUES
+        ('fictional-configured-owner','gmail:fixture','mail','email','sender','Own mail unread reply',1,'unverified-target',0),
+        ('fictional-configured-owner','gmail:fixture','seen','email','sender','Read content',2,'',1),
+        ('fictional-configured-owner','matrix:fixture','matrix','matrix','sender','Own Matrix',3,'',0),
+        ('fictional-other-owner','gmail:fixture','mail','email','foreign','Foreign content',999,'',0);
+        WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<51)
+        INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,provider_read)
+        SELECT 'fictional-configured-owner','telegram','bulk-'||n,'bulk','sender','Bulk',n+10,0 FROM seq;").unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let get = |target: &str, headers: &str| {
+        transport.serve_received(request(&transport, "GET", target, headers).unwrap()).unwrap()
+    };
+    assert_eq!(get("/v1/inbox?channel=mail", &good).status,403);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'", []).unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    let default = get("/v1/inbox?limit=1",&good);
+    assert_eq!(default.status,200);
+    let page=default.body["messages"].as_array().unwrap();
+    assert_eq!(page.len(),50);
+    assert_eq!(page[0]["message_id"],"bulk-51");
+    assert_eq!(page[49]["message_id"],"bulk-2");
+    assert_eq!(default.body.as_object().unwrap().len(),1);
+    let expected=json!({"messages":[{"source":"gmail:fixture","message_id":"mail","sender":"sender","body":"Own mail unread reply","received_at":1.0,"conversation_id":"email","identity_id":null}]});
+    for target in ["/v1/inbox?channel=mail","/v1/inbox?channel=email","/v1/inbox?channel=gmail",
+        "/v1/inbox?channel=&channel=gmail&channel=telegram&user_id=fictional-other-owner"] {
+        let reply=get(target,&good);
+        assert_eq!((reply.status,reply.body),(200,expected.clone()));
+    }
+    assert_eq!(get("/v1/inbox?channel=matrix",&good).body["messages"][0]["message_id"],"matrix");
+    for target in ["/v1/inbox?channel=+gmail+","/v1/inbox?channel=MAIL","/v1/inbox?channel=legacy:unknown"] {
+        assert_eq!(get(target,&good).body,json!({"messages":[]}));
+    }
+    assert_eq!(get("/v1/inbox","Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/inbox",&good).unwrap()).unwrap().status,403);
+    drop(transport);
+    assert_eq!(fs::read(path).unwrap(),before);
+}

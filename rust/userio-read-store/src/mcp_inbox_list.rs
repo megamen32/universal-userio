@@ -146,7 +146,7 @@ fn unread_rows(
     let mut values = vec![SqlValue::Text(owner.user_id().to_owned())];
     let filter=match selection.source.as_deref() {
         None=>"",
-        Some("mail")=>" AND (c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')",
+        Some("mail" | "email" | "gmail")=>" AND (c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')",
         Some("matrix")=>" AND (c.source='matrix' OR c.source LIKE 'matrix:%')",
         Some(s)=>{values.push(SqlValue::Text(s.to_owned()));" AND c.source=?"},
     };
@@ -377,6 +377,30 @@ impl ReadStore {
         read: ReadCapabilityFact,
         snapshot: &rusqlite::Transaction<'_>,
     ) -> Result<Value, InboxError> {
+        self.owner_plain_unread_in_snapshot(owner, read, None, 100, snapshot)
+    }
+
+    /// The ordinary legacy GET is one plain 50-row page. It accepts a
+    /// case-sensitive raw channel filter, never the MCP tool's normalized
+    /// allowlist, requested limit, ignored chats, or reply associations.
+    pub(crate) fn owner_configured_http_inbox_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        source: Option<&str>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        self.owner_plain_unread_in_snapshot(owner, read, source, 50, snapshot)
+    }
+
+    fn owner_plain_unread_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        source: Option<&str>,
+        limit: i64,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
         use InboxError::{Refused, Unavailable};
         match read {
             ReadCapabilityFact::Enabled => (),
@@ -385,8 +409,8 @@ impl ReadStore {
         }
         self.verify_inbox_snapshot(snapshot)?;
         let selection = InboxSelection {
-            source: None,
-            limit: 100,
+            source: source.map(str::to_owned),
+            limit,
             ignored: BTreeSet::new(),
         };
         let messages = unread_rows(snapshot, owner, &selection)?
