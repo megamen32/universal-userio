@@ -467,6 +467,65 @@ def check_activated_primary(binary: Path) -> None:
         db.close()
         assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
         assert not (root/"must-not-open.sqlite3").exists()
+        check_sms_acceptance(binary, root, backup, intent)
+
+
+def check_sms_acceptance(binary, root, original, original_intent):
+    # The explicit local isolated worker acceptance is separate from the
+    # ordinary stage-only listener. No production gateway or secret.
+    import http.server
+    import threading
+    import urllib.parse
+    import time
+    from queue import Queue
+    dirs=[root/name for name in ("sms-source","sms-prior","sms-prior-evidence","sms-stage","sms-evidence")]
+    for directory in dirs:directory.mkdir(mode=0o700)
+    source,prior,prior_evidence,stage,evidence=dirs
+    backup=source/"closed-backup.sqlite3"
+    shutil.copyfile(original,backup);backup.chmod(0o600)
+    with sqlite3.connect(backup) as db:
+        db.execute("DELETE FROM provider_accounts WHERE user_id='fictional-owner'")
+        db.execute("INSERT INTO provider_accounts VALUES('fictional-owner','sms','sms','Fictional native SMS',1,1,'sms-native:default',1)")
+        db.executescript("CREATE TABLE legacy_default_account_enrollments(user_id TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('sms','chatgpt')),PRIMARY KEY(user_id,provider));INSERT INTO legacy_default_account_enrollments VALUES('fictional-owner','sms');")
+    db.close()
+    digest=hashlib.sha256(backup.read_bytes()).hexdigest()
+    rehearsal=subprocess.run([str(binary),"--rehearse-staged-writer",str(backup),digest,str(prior),str(prior_evidence)],capture_output=True,timeout=60,check=True)
+    observed=Queue()
+    class Gateway(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Authorization")!="Bearer fictional-sms-gateway":
+                self.send_error(403);return
+            query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            assert urllib.parse.urlsplit(self.path).path=="/v1/history"
+            after=int(query["after_id"][0])
+            observed.put(after)
+            rows=[] if after else [{"id":"sms-native:1","direction":"incoming","contact_number":"+15550000001","body":"fictional incoming SMS","receivedAt":"2026-01-01T00:00:00Z"}]
+            data=json.dumps({"messages":rows,"next_after_id":1,"snapshot_id":1,"has_more":False,"pending_ids":[]}).encode()
+            self.send_response(200);self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
+        def log_message(self,*args):pass
+    with http.server.ThreadingHTTPServer(("127.0.0.1",0),Gateway) as gateway:
+        thread=threading.Thread(target=gateway.serve_forever,daemon=True);thread.start()
+        endpoint=f"http://127.0.0.1:{gateway.server_port}"
+        data=json.loads(original_intent.read_text())
+        data.update(source_backup_sha256=digest,prior_stage_backup_sha256=hashlib.sha256((prior_evidence/"backup-1.sqlite3").read_bytes()).hexdigest(),rehearsal_sha256=hashlib.sha256(rehearsal.stdout).hexdigest(),original_schema_marker=json.loads(rehearsal.stdout)["schema_marker"],sms_acceptance_endpoint=endpoint)
+        intent=evidence/"activation-intent.json";intent.write_text(json.dumps(data));intent.chmod(0o600)
+        process=subprocess.Popen([str(binary),"--serve-staged-writer",str(backup),digest,str(stage),str(evidence),hashlib.sha256(intent.read_bytes()).hexdigest(),"--port","0"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,"USERIO_API_TOKEN":"fictional-stage-service","USERIO_INBOUND_CONNECTORS":"[]","USERIO_SMS_GATEWAY_URL":endpoint,"USERIO_SMS_GATEWAY_TOKEN":"fictional-sms-gateway","USERIO_SMS_POLL_INTERVAL_SECONDS":"0.1"})
+        try:
+            assert observed.get(timeout=30)==0
+            assert observed.get(timeout=10)==1 # only actual durable cursor can select next page
+        finally:
+            process.terminate()
+            try: _,err=process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:process.kill();_,err=process.communicate()
+            gateway.shutdown();thread.join(timeout=3)
+        assert process.returncode==0,err.decode(errors="replace")
+    receipt=json.loads((evidence/"activated-stage-receipt.json").read_text())
+    assert receipt["production_ready"] is False
+    with sqlite3.connect(stage/"native-writer-restore.sqlite3") as db:
+        assert db.execute("SELECT COUNT(*) FROM messages WHERE user_id='fictional-owner' AND source='sms' AND message_id='sms-native:1' AND body='fictional incoming SMS'").fetchone()==(1,)
+        position=db.execute("SELECT value FROM user_preferences WHERE user_id='fictional-owner' AND key='source_cursor:sms-native-history:sms'").fetchone()[0]
+        assert json.loads(position)["after_id"]==1
+    assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
 
 
 if __name__ == "__main__":
