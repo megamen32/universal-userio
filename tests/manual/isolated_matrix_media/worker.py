@@ -24,13 +24,6 @@ class Config:
     request_timeout: int = 5
 
 
-@dataclass
-class Entry:
-    account_ref: str = 'fixture'
-    peer_ref: str = 'fixture'
-    peer_label: str = 'fixture'
-
-
 class Controller:
     def __init__(self, config, prepared, *, originate):
         self.prepared, self.originate = prepared, originate
