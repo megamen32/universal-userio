@@ -1051,6 +1051,14 @@ fn voice_llm_warm_http<'py>(
     Ok((response.status,PyBytes::new(py,&response.body)))
 }
 
+/// Existing consumed prepared-session policy; no independent authority.
+#[pyfunction]
+#[pyo3(signature=(mode,prepared,qa,host,matrix,provider,dot))]
+fn voice_session_policy(mode:Option<&str>,prepared:bool,qa:bool,host:bool,matrix:bool,
+    provider:bool,dot:bool)->userio_core::VoiceSessionPolicy {
+    userio_core::voice_session_policy(mode,prepared,qa,host,matrix,provider,dot)
+}
+
 /// Actual admitted private control line, no socket or caller authority.
 #[pyfunction]
 fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
@@ -1074,6 +1082,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
     module.add_class::<NativeVoiceGatewayLifecycle>()?;
     module.add_function(wrap_pyfunction!(voice_gateway_lifecycle, module)?)?;
     module.add_function(wrap_pyfunction!(speech_warm_tts_http, module)?)?;

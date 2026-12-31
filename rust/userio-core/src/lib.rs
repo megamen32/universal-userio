@@ -105,6 +105,8 @@ mod matrix_adapter_core;
 mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
+mod voice_session_policy;
+pub use voice_session_policy::{voice_session_policy, VoiceSessionPolicy};
 mod voice_control_dispatch;
 pub use voice_control_dispatch::decode_control_request;
 mod voice_incoming_media;

@@ -4399,7 +4399,7 @@ async def handle_call(
     phone_keys = None
     access = code_entry = None  # what the owner may do on this call, and the keypad for the code
     termination_reason = 'audio_socket_closed'
-    host_answered_incoming = False
+    host_answered_incoming = None  # unavailable policy never grants local hangup authority
     opening = ''  # said instead of the greeting when the owner's dot did not take the call
     peer_fields: dict[str, str] = {}
     try:
@@ -4428,10 +4428,14 @@ async def handle_call(
                 qa = True
                 qa_admission = promotion
             _log(f"session call={call_id} qa_promotion={promotion['reason']}")
-        guest = call_mode in {'incoming_guest', 'qa_incoming'} and not qa
-        incoming = call_mode in {'incoming', 'incoming_guest'} or qa
-        host_answered_incoming = (prepared is not None and prepared.host_answered_incoming
-                                  and call_mode in {'incoming', 'incoming_guest'})
+        from universal_userio.voice.agentcall_session_policy import resolve_session_policy
+        (guest, incoming, host_answered_incoming, load_incoming_recognition,
+         start_phone_keys, use_dot, already_answered) = resolve_session_policy(
+            call_mode, prepared is not None, qa,
+            prepared is not None and prepared.host_answered_incoming,
+            prepared is not None and prepared.matrix_inbound_transport,
+            answer_gate is not None,
+            prepared is not None and prepared.dot is not None)
         if call_mode == 'qa_incoming':
             _log(f"session call={call_id} qa_admission={qa_admission['reason']}")
         recognition_ready = asyncio.Event()
@@ -4450,16 +4454,15 @@ async def handle_call(
                 for wait in waits:
                     wait.cancel()
                 recognition_ready.set()
-        if host_answered_incoming and not guest:
+        if load_incoming_recognition:
             loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
         else:
             recognition_ready.set()
-        if (call_mode in OWNER_MODES and answer_gate is None and not qa
-                and not (prepared is not None and prepared.matrix_inbound_transport)):
+        if start_phone_keys:
             from agentcall_phone_keys import PhoneKeys
             phone_keys = PhoneKeys()
             phone_keys.start(config.fast_agent_home)
-        if host_answered_incoming and not qa and prepared.dot is not None:
+        if use_dot:
             from agentcall_dot import talk_to_dot, wants_assistant
             if wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
@@ -4614,7 +4617,7 @@ async def handle_call(
             # Only prepare_incoming stamps this provenance. The host dialplan
             # already answered before AudioSocket; body call_mode is not authority.
             # Explicit provider gates still take precedence (Matrix/Telegram).
-            _answered = (True if host_answered_incoming and answer_gate is None else
+            _answered = (True if already_answered else
                          await (answer_gate or wait_for_sip_answer)(call_id, hung_up))
             _log(f"call={call_id} sip_answer={_answered} waited={time.monotonic() - _t0:.1f}s")
             if not _answered:
@@ -4919,7 +4922,7 @@ async def handle_call(
         finally:
             # Host gateway-incoming returns from AudioSocket to Hangup when this
             # stream closes. No container CLI or host control grant is necessary.
-            if hangup is not None or not host_answered_incoming:
+            if hangup is not None or host_answered_incoming is False:
                 await (hangup or request_asterisk_hangup)(call_id)
 
 
