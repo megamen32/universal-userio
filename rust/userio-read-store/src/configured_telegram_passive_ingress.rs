@@ -188,24 +188,25 @@ fn create_room(
     check_room(db, user, &v, account, peer, key)?;
     Ok(v)
 }
+type PassiveAttachmentRow = (
+    i64,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 #[derive(PartialEq)]
 struct PassiveOtherState {
     workspace: Option<(i64, String, i64, i64, f64)>,
     listener: Option<(String, f64, Option<f64>)>,
-    attachments: Vec<(
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
+    attachments: Vec<PassiveAttachmentRow>,
     exclusion: Option<(String, String, f64, f64)>,
     chat_rule: Option<(String, String, f64, f64)>,
 }
@@ -251,6 +252,84 @@ fn other_state(
         exclusion,
         chat_rule,
     })
+}
+/// Legacy ordinary scoped per-ordinal replacement. Only metadata-only
+/// photo/document descriptors are admitted; existing enriched rows refuse.
+fn stage_passive_attachments(
+    db: &Connection,
+    user: &str,
+    stored_id: &str,
+    cid: &str,
+    input: &PassiveTelegramIncoming,
+    other: &mut PassiveOtherState,
+) -> Result<bool, Error> {
+    if input.attachments.is_empty() {
+        return Ok(false);
+    }
+    if input.outgoing_origin.is_some() || stored_id != input.message_id {
+        return Err(Error::Unsupported);
+    }
+    let parent = message(db, user, "telegram", stored_id)?.ok_or(Error::Readback)?;
+    if parent.conversation != cid || parent.direction != "incoming" {
+        return Err(Error::Scope);
+    }
+    let mut changed = false;
+    for attachment in &input.attachments {
+        let next: PassiveAttachmentRow = (
+            attachment.idx,
+            attachment.kind.clone(),
+            attachment.content_type.clone(),
+            attachment.filename.clone(),
+            attachment.size,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            attachment.provider_media_id.clone(),
+        );
+        let index = other
+            .attachments
+            .iter()
+            .position(|row| row.0 == attachment.idx);
+        if let Some(position) = index {
+            let prior = &other.attachments[position];
+            if prior == &next {
+                continue;
+            }
+            if prior.5.is_some()
+                || prior.6.is_some()
+                || prior.7.is_some()
+                || prior.8.is_some()
+                || prior.9.is_some()
+                || prior.10.is_some()
+            {
+                return Err(Error::Unsupported);
+            }
+        }
+        if db.execute(
+            crate::attachment_upsert_source::UPSERT_ATTACHMENT,
+            params![
+                user, "telegram", stored_id, next.0, next.1, next.2, next.3, next.4, next.5,
+                next.6, next.7, next.8, next.9, next.10, next.11
+            ],
+        )? != 1
+        {
+            return Err(Error::Conflict);
+        }
+        if let Some(position) = index {
+            other.attachments[position] = next;
+        } else {
+            other.attachments.push(next);
+        }
+        changed = true;
+    }
+    other.attachments.sort_by_key(|row| row.0);
+    if changed {
+        db.execute("DELETE FROM main.conversation_summaries WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY",params![user,cid])?;
+    }
+    Ok(changed)
 }
 #[derive(PartialEq)]
 struct OutgoingProvenance {
@@ -326,6 +405,7 @@ struct StagedPassive {
     other: PassiveOtherState,
     accepted: bool,
     provenance: Option<OutgoingProvenance>,
+    attachment_summary_invalidated: bool,
 }
 impl StagedPassive {
     fn verify(&self, db: &Connection) -> Result<(), Error> {
@@ -339,6 +419,9 @@ impl StagedPassive {
                 &self.room.id,
             )? != self.other
         {
+            return Err(Error::Readback);
+        }
+        if self.attachment_summary_invalidated && db.query_row("SELECT EXISTS(SELECT 1 FROM main.conversation_summaries WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY)",params![self.user,self.room.id],|r|r.get::<_,bool>(0))? {
             return Err(Error::Readback);
         }
         if let Some(expected) = &self.provenance {
@@ -426,7 +509,7 @@ fn stage_passive(
     {
         return Err(Error::Scope);
     }
-    let other = other_state(&phase, user, account, stored_id, &room.id)?;
+    let mut other = other_state(&phase, user, account, stored_id, &room.id)?;
     if let Some(prior) = &prior {
         if newer_edit_observed(
             prior.received_at,
@@ -445,6 +528,7 @@ fn stage_passive(
                 other,
                 accepted: false,
                 provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
+                attachment_summary_invalidated: false,
             };
             guard(&phase)?;
             staged.verify(&phase)?;
@@ -501,7 +585,7 @@ fn stage_passive(
         provider_reply_to: &input.reply_to,
         provider_thread_id: &input.thread_id,
         reconciliation: outgoing,
-        attachments_present: false,
+        attachments_present: !input.attachments.is_empty(),
     };
     let mut receipt = StagedMessageRows {
         inserted: 0,
@@ -524,6 +608,8 @@ fn stage_passive(
     {
         return Err(Error::Readback);
     }
+    let attachment_summary_invalidated =
+        stage_passive_attachments(&phase, user, stored_id, &room.id, input, &mut other)?;
     let accepted = receipt.inserted == 1;
     let next_time = if accepted || effect.body_changed {
         now
@@ -546,6 +632,7 @@ fn stage_passive(
         other,
         accepted,
         provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
+        attachment_summary_invalidated,
     };
     guard(&phase)?;
     staged.verify(&phase)?;

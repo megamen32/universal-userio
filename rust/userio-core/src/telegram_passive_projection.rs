@@ -26,6 +26,16 @@ impl PassiveOutgoingOrigin {
         }
     }
 }
+/// Ordinary metadata-only direct Telegram attachment. No download locator,
+/// access hash, transcript, routing record or remote retrieval authority.
+pub struct PassiveTelegramAttachment {
+    pub idx: i64,
+    pub kind: String,
+    pub content_type: String,
+    pub filename: String,
+    pub size: Option<i64>,
+    pub provider_media_id: Option<String>,
+}
 pub struct PassiveTelegramIncoming {
     pub account: String,
     pub message_id: String,
@@ -42,6 +52,7 @@ pub struct PassiveTelegramIncoming {
     pub kind: &'static str,
     pub cursor: Option<String>,
     pub outgoing_origin: Option<PassiveOutgoingOrigin>,
+    pub attachments: Vec<PassiveTelegramAttachment>,
 }
 fn scalar(v: &Value) -> Result<String, ()> {
     match v {
@@ -65,6 +76,71 @@ fn native_number(value: Option<&Value>) -> Option<f64> {
 fn positive_id(raw: &str) -> bool {
     raw.parse::<i32>()
         .is_ok_and(|v| v > 0 && v.to_string() == raw)
+}
+fn passive_attachments(message: &DecodedInbox<'_>) -> Result<Vec<PassiveTelegramAttachment>, ()> {
+    let mut result = Vec::new();
+    for descriptor in &message.attachments {
+        let field = |key| {
+            descriptor
+                .fields
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| *value)
+        };
+        let text = |key| -> Result<Option<&str>, ()> {
+            field(key).map(|value| value.as_str().ok_or(())).transpose()
+        };
+        // Unsupported locator/enrichment fields cannot be silently omitted.
+        if descriptor.fields.iter().any(|(key, _)| {
+            !matches!(
+                *key,
+                "kind" | "content_type" | "filename" | "provider_media_id"
+            )
+        }) {
+            return Err(());
+        }
+        let kind = text("kind")?.filter(|v| !v.is_empty()).unwrap_or("doc");
+        if !matches!(kind, "photo" | "doc") {
+            return Err(());
+        }
+        let idx = i64::try_from(descriptor.idx).map_err(|_| ())?;
+        let size = descriptor
+            .size_decimal
+            .as_deref()
+            .map(|value| value.parse::<i64>().map_err(|_| ()))
+            .transpose()?;
+        if size.is_some_and(|v| v < 0) {
+            return Err(());
+        }
+        let provider_media_id = text("provider_media_id")?
+            .map(|value| {
+                let (prefix, numeric) = value.split_once(':').ok_or(())?;
+                if !matches!(prefix, "photo" | "document")
+                    || !numeric
+                        .parse::<i64>()
+                        .is_ok_and(|v| v != 0 && v.to_string() == numeric)
+                {
+                    return Err(());
+                }
+                Ok(value.to_owned())
+            })
+            .transpose()?;
+        result.push(PassiveTelegramAttachment {
+            idx,
+            kind: kind.into(),
+            content_type: text("content_type")?
+                .filter(|v| !v.is_empty())
+                .unwrap_or("application/octet-stream")
+                .into(),
+            filename: text("filename")?
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("attachment-{idx}")),
+            size,
+            provider_media_id,
+        });
+    }
+    Ok(result)
 }
 fn finish(
     account: &str,
@@ -90,7 +166,7 @@ fn finish(
     if !positive_id(id)
         || m.reconciliation != outgoing_origin.is_some()
         || m.sender_is_bot
-        || !message.attachments.is_empty()
+        || (outgoing_origin.is_some() && !message.attachments.is_empty())
         || message.peer_profile.is_some()
         || !m.sender_name.is_empty()
         || !message.conversation_title.is_empty()
@@ -136,6 +212,7 @@ fn finish(
         kind,
         cursor,
         outgoing_origin,
+        attachments: passive_attachments(message)?,
     })
 }
 pub fn project_passive_incoming(

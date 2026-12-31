@@ -55,3 +55,18 @@ fn actual_passive_read_and_gap_control_shapes() {
         Some(PassiveTelegramControl::GapDetected { .. })
     ));
 }
+
+#[test]
+fn actual_passive_photo_document_ordinals_without_locator_or_enrichment() {
+    let mut frame = json!({"route_id":"telegram","account_id":"telegram:fixture","message":{"schema":"universal.inbox.message.v1","source":"telegram","message_id":"telegram:fixture|88:31","sender":"88","peer_id":"88","body":"","direction":"incoming","attachments":[{"kind":"photo","content_type":"image/jpeg","provider_media_id":"photo:123"},null,{"kind":"doc","filename":"fixture.txt","size":"42","provider_media_id":"document:-456"}]}});
+    let observed = project_passive_incoming(&frame, 1730000000.0).unwrap();
+    assert_eq!(observed.attachments.len(), 2);
+    assert_eq!(observed.attachments[0].filename, "attachment-0");
+    assert_eq!(observed.attachments[1].idx, 2);
+    assert_eq!(observed.attachments[1].size, Some(42));
+    frame["message"]["attachments"][0]["provider_media_id"] = json!("access-hash:123");
+    assert!(project_passive_incoming(&frame, 1730000000.0).is_err());
+    frame["message"]["attachments"][0]["provider_media_id"] = json!("photo:123");
+    frame["message"]["attachments"][0]["src"] = json!("https://example.invalid/fixture");
+    assert!(project_passive_incoming(&frame, 1730000000.0).is_err());
+}
