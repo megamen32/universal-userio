@@ -71,3 +71,117 @@ fn read_disabled_or_unverified_refuses_before_schema_and_corruption_does_not_lea
         Err(WorkspacePolicyReadError::InvalidStoredFacts)
     ));
 }
+
+#[test]
+fn default_setting_proposal_order_gate_and_revision() {
+    use super::proposal::{propose, ObservedDefault, RequestedStep};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let observed = ObservedDefault {
+        owner_id: "a",
+        send_gate: Some(true),
+        revision: Some(0),
+    };
+    let p = propose(
+        &owner,
+        &observed,
+        &json!({"conversation_kind":" group ","enabled":false}),
+        12.0,
+        13.0,
+    )
+    .unwrap();
+    assert_eq!(p.owner_id, "a");
+    assert_eq!(p.conversation_kind, "group");
+    assert!(!p.enabled);
+    assert_eq!(p.next_revision, 1);
+    assert_eq!(
+        p.steps,
+        [
+            RequestedStep::Upsert,
+            RequestedStep::RetireDenied,
+            RequestedStep::BumpRevision
+        ]
+    );
+    let p = propose(
+        &owner,
+        &observed,
+        &json!({"conversation_kind":"telegram_bot","enabled":false}),
+        12.0,
+        13.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [
+            RequestedStep::Upsert,
+            RequestedStep::RetireDenied,
+            RequestedStep::RetireBot,
+            RequestedStep::BumpRevision
+        ]
+    );
+    let p = propose(
+        &owner,
+        &observed,
+        &json!({"conversation_kind":"telegram_bot","enabled":true}),
+        12.0,
+        13.0,
+    )
+    .unwrap();
+    assert_eq!(
+        p.steps,
+        [
+            RequestedStep::Upsert,
+            RequestedStep::RetireDenied,
+            RequestedStep::BumpRevision
+        ]
+    );
+    assert_eq!((p.updated_at, p.revision_updated_at), (12.0, 13.0));
+}
+
+#[test]
+fn default_setting_proposal_refusals() {
+    use super::proposal::{propose, ObservedDefault, ProposalError};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let patch = json!({"conversation_kind":"direct","enabled":true});
+    for (who, gate, rev, error) in [
+        ("b", Some(true), Some(1), ProposalError::ForeignObservation),
+        ("a", Some(false), Some(1), ProposalError::SendDisabled),
+        ("a", None, Some(1), ProposalError::SendUnverified),
+        ("a", Some(true), None, ProposalError::InvalidRevision),
+        ("a", Some(true), Some(-1), ProposalError::InvalidRevision),
+        (
+            "a",
+            Some(true),
+            Some(i64::MAX),
+            ProposalError::InvalidRevision,
+        ),
+    ] {
+        let o = ObservedDefault {
+            owner_id: who,
+            send_gate: gate,
+            revision: rev,
+        };
+        assert_eq!(propose(&owner, &o, &patch, 12.0, 13.0).unwrap_err(), error);
+    }
+    let o = ObservedDefault {
+        owner_id: "a",
+        send_gate: Some(true),
+        revision: Some(2),
+    };
+    for (p, error) in [
+        (json!({"enabled":true}), ProposalError::KindRequired),
+        (
+            json!({"conversation_kind":"bad","enabled":true}),
+            ProposalError::KindUnsupported,
+        ),
+        (
+            json!({"conversation_kind":"group","enabled":1}),
+            ProposalError::Enabled,
+        ),
+    ] {
+        assert_eq!(propose(&owner, &o, &p, 12.0, 13.0).unwrap_err(), error);
+    }
+    assert_eq!(
+        propose(&owner, &o, &patch, f64::INFINITY, 13.0).unwrap_err(),
+        ProposalError::InvalidTime
+    );
+}

@@ -54,3 +54,6 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "workspace_policy_defaults_read_tests.rs"]
 mod tests;
+
+#[path = "workspace_default_setting_proposal.rs"]
+pub(crate) mod proposal;
