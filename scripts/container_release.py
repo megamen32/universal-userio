@@ -349,6 +349,8 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_normalization_custody.rs',
     'rust/userio-read-store/src/search_normalization_custody_tests.rs',
     'rust/userio-read-store/src/search_request_params.rs',
+    'rust/userio-read-store/src/semantic_status_projection.rs',
+    'rust/userio-read-store/src/semantic_status_projection_tests.rs',
     'rust/userio-read-store/src/read_configured_semantic_admission.rs',
     'rust/userio-read-store/src/semantic_backfill_batch_plan.rs',
     'rust/userio-read-store/src/semantic_backfill_batch_plan_tests.rs',

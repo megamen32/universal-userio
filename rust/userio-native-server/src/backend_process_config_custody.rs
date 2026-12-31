@@ -11,6 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "backend_process_topology.rs"]
+mod backend_process_topology;
+
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const COMPONENTS: [&CStr; 3] = [c"etc", c"userio-containers", c"processes.json"];
 
@@ -140,7 +143,7 @@ impl BackendManifestMetadata {
 // No path re-open, raw descriptor export, environment getter, or launch authorization.
 struct RetainedBackendManifest {
     metadata: BackendManifestMetadata,
-    topology: super::backend_process_topology::BackendTopology,
+    topology: backend_process_topology::BackendTopology,
 }
 
 impl BackendManifestMetadata {
@@ -167,7 +170,7 @@ impl BackendManifestMetadata {
         if bytes.len() as u64 != self.identities[3].size {
             return Err(CustodyError::Changed);
         }
-        let decoded = super::backend_process_topology::parse_legacy_backend_topology(&bytes);
+        let decoded = backend_process_topology::parse_legacy_backend_topology(&bytes);
         bytes.fill(0);
         let topology = decoded.map_err(|_| CustodyError::InvalidManifest)?;
         self.check_read_leaf(&file)?;
@@ -186,6 +189,49 @@ impl BackendManifestMetadata {
         }
         Ok(())
     }
+}
+
+// A protected manifest alone does not grant supervisor ownership or permission
+// to call the launcher. Keep the matching spec with its source metadata.
+struct ProtectedTelegramSpec {
+    metadata: BackendManifestMetadata,
+    spec: crate::startup_effects::TelegramProcessSpec,
+}
+
+impl RetainedBackendManifest {
+    fn into_matching_telegram_spec(self) -> Result<Option<ProtectedTelegramSpec>, CustodyError> {
+        self.metadata.recheck()?;
+        let owner = effective_owner();
+        // SAFETY: identity queries only. Refuse differing real/effective credentials.
+        if unsafe { (libc::getuid(), libc::getgid()) } != owner {
+            return Err(CustodyError::UnsupportedOwner);
+        }
+        // SAFETY: null pointer with zero capacity obtains current group count.
+        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+        if !(0..=65536).contains(&count) {
+            return Err(CustodyError::Unavailable);
+        }
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        // SAFETY: buffer has the checked number of gid_t elements.
+        let received = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+        if received != count {
+            return Err(CustodyError::Changed);
+        }
+        let spec = self
+            .topology
+            .take_matching_telegram_spec(owner, &groups)
+            .map_err(|_| CustodyError::UnsupportedOwner)?;
+        self.metadata.recheck()?;
+        Ok(spec.map(|spec| ProtectedTelegramSpec {
+            metadata: self.metadata,
+            spec,
+        }))
+    }
+}
+
+/// Dormant privately selected exact Telegram spec; never invoked by default startup.
+fn select_current_process_telegram_spec() -> Result<Option<ProtectedTelegramSpec>, CustodyError> {
+    select_current_process_backend_manifest()?.into_matching_telegram_spec()
 }
 
 /// Dormant fixed process source. No default startup or worker path calls this.

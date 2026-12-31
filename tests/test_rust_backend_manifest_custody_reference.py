@@ -30,6 +30,12 @@ def test_fixed_metadata_custody_has_no_content_or_launch_effect():
     main = (NATIVE / "main.rs").read_text()
     assert "select_current_process_backend_config_metadata" not in main
     assert "select_current_process_backend_manifest" not in main
+    assert "select_current_process_telegram_spec" not in main
+    assert "libc::getgroups" in source and "libc::getuid()" in source
+    topology = (NATIVE / "backend_process_topology.rs").read_text()
+    assert "TelegramProcessSpec::from_existing_process(&exact_row)" in topology
+    assert "selected_groups != actual_groups" in topology
+    assert ".spawn(" not in source + topology
     assert "take(MAX_MANIFEST_BYTES + 1)" in source
     assert source.count("self.check_read_leaf(&file)?") == 3
     assert "parent.as_raw_fd()" in source and "COMPONENTS[2].as_ptr()" in source

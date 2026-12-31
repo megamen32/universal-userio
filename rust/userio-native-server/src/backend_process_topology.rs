@@ -154,17 +154,17 @@ struct Worker {
     )]
     _environment: RetainedEnvironment,
     #[serde(default, rename = "cwd")]
-    _cwd: Option<IgnoredAny>,
+    cwd: Option<String>,
     #[serde(default, rename = "uid")]
-    _uid: Option<IgnoredAny>,
+    uid: Option<u32>,
     #[serde(default, rename = "gid")]
-    _gid: Option<IgnoredAny>,
+    gid: Option<u32>,
     #[serde(default, rename = "groups")]
-    _groups: Option<IgnoredAny>,
+    groups: Option<Vec<u32>>,
 }
 pub(super) struct BackendTopology {
     roles: Vec<Role>,
-    environments: Vec<RetainedEnvironment>,
+    workers: Vec<Worker>,
 }
 
 /// The exact known generated backend role/argv subset, not generalized legacy command execution.
@@ -181,7 +181,7 @@ pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopol
         return Err(());
     }
     let mut roles = Vec::new();
-    let mut environments = Vec::new();
+    let mut workers = Vec::new();
     for worker in manifest.processes {
         let (_, _, role) = ROLES
             .iter()
@@ -198,7 +198,7 @@ pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopol
             return Err(());
         }
         roles.push(*role);
-        environments.push(worker._environment);
+        workers.push(worker);
     }
     if !roles.contains(&Role::Core) {
         return Err(());
@@ -209,6 +209,53 @@ pub(super) fn parse_legacy_backend_topology(input: &[u8]) -> Result<BackendTopol
     })
 }
 
+#[cfg(target_os = "linux")]
+impl BackendTopology {
+    /// This is a private translation into the existing owned-worker spec only.
+    /// No command is constructed or spawned, and no caller sees raw environment.
+    /// Nonroot execution must already match explicitly generated UID/GID/groups.
+    pub(super) fn take_matching_telegram_spec(
+        self,
+        owner: (u32, u32),
+        groups: &[u32],
+    ) -> Result<Option<crate::startup_effects::TelegramProcessSpec>, ()> {
+        let Some(worker) = self
+            .workers
+            .into_iter()
+            .find(|worker| worker.name == "telegram")
+        else {
+            return Ok(None);
+        };
+        let (uid, gid) = owner;
+        if uid == 0
+            || worker.uid != Some(uid)
+            || worker.gid != Some(gid)
+            || worker.cwd.as_deref() != Some("/opt/universal-userio")
+        {
+            return Err(());
+        }
+        let mut selected_groups = worker.groups.ok_or(())?;
+        let mut actual_groups = groups.to_vec();
+        selected_groups.sort_unstable();
+        actual_groups.sort_unstable();
+        if selected_groups != actual_groups {
+            return Err(());
+        }
+        let exact_row = serde_json::json!({
+            "name": "telegram",
+            "command": ["/usr/local/bin/userio-telegram-grammers"],
+            "cwd": "/opt/universal-userio",
+            "uid": uid,
+            "gid": gid,
+            "groups": selected_groups,
+            "environment": worker._environment.0,
+        });
+        crate::startup_effects::TelegramProcessSpec::from_existing_process(&exact_row)
+            .map(Some)
+            .map_err(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,8 +264,30 @@ mod tests {
         let bytes = br#"{"processes":[{"name":"core","command":["python","-m","universal_userio.runtime"],"environment":{"FICTIONAL":"opaque"}},{"name":"telegram","command":["/usr/local/bin/userio-telegram-grammers"],"uid":123}]}"#;
         let got = parse_legacy_backend_topology(bytes).unwrap();
         assert!(got.roles == [Role::Core, Role::Telegram]);
-        assert_eq!(got.environments[0].0.len(), 1);
-        assert!(got.environments[1].0.is_empty());
+        assert_eq!(got.workers[0]._environment.0.len(), 1);
+        assert!(got.workers[1]._environment.0.is_empty());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exact_existing_telegram_spec_identity_only() {
+        let bytes = br#"{"processes":[{"name":"core","command":["python","-m","universal_userio.runtime"]},{"name":"telegram","command":["/usr/local/bin/userio-telegram-grammers"],"cwd":"/opt/universal-userio","uid":123,"gid":456,"groups":[9,10],"environment":{"FIXTURE":"fictional"}}]}"#;
+        assert!(parse_legacy_backend_topology(bytes)
+            .unwrap()
+            .take_matching_telegram_spec((123, 456), &[10, 9])
+            .unwrap()
+            .is_some());
+        assert!(parse_legacy_backend_topology(bytes)
+            .unwrap()
+            .take_matching_telegram_spec((124, 456), &[10, 9])
+            .is_err());
+        assert!(parse_legacy_backend_topology(bytes)
+            .unwrap()
+            .take_matching_telegram_spec((123, 456), &[9])
+            .is_err());
+        assert!(parse_legacy_backend_topology(bytes)
+            .unwrap()
+            .take_matching_telegram_spec((0, 456), &[10, 9])
+            .is_err());
     }
     #[test]
     fn malformed_unknown_or_duplicate_not_accepted() {
