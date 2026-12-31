@@ -474,6 +474,7 @@ def check_sms_acceptance(binary, root, original, original_intent):
     # The explicit local isolated worker acceptance is separate from the
     # ordinary stage-only listener. No production gateway or secret.
     import http.server
+    import http.client
     import threading
     import urllib.parse
     import time
@@ -486,6 +487,7 @@ def check_sms_acceptance(binary, root, original, original_intent):
     with sqlite3.connect(backup) as db:
         db.execute("DELETE FROM provider_accounts WHERE user_id='fictional-owner'")
         db.execute("INSERT INTO provider_accounts VALUES('fictional-owner','sms','sms','Fictional native SMS',1,1,'sms-native:default',1)")
+        db.execute("INSERT INTO user_preferences VALUES('fictional-owner','auto_read','false',1)")
         db.executescript("CREATE TABLE legacy_default_account_enrollments(user_id TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('sms','chatgpt')),PRIMARY KEY(user_id,provider));INSERT INTO legacy_default_account_enrollments VALUES('fictional-owner','sms');")
     db.close()
     digest=hashlib.sha256(backup.read_bytes()).hexdigest()
@@ -513,6 +515,23 @@ def check_sms_acceptance(binary, root, original, original_intent):
         try:
             assert observed.get(timeout=30)==0
             assert observed.get(timeout=10)==1 # only actual durable cursor can select next page
+            line=process.stdout.readline().decode().strip()
+            assert line.startswith("USERIO_NATIVE_LISTEN=127.0.0.1:")
+            port=int(line.rsplit(":",1)[1])
+            cid="conv_"+hashlib.sha256(b"fictional-owner\0sms:+15550000001").hexdigest()[:24]
+            def read(automatic,message,expected,auth="fictional-stage-service"):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("POST","/v1/conversations/"+cid+"/read",json.dumps({"message_id":message,"automatic":automatic}),{"Content-Type":"application/json","Authorization":"Bearer "+auth})
+                    response=connection.getresponse();result=json.loads(response.read())
+                    assert response.status==expected
+                    return result
+                finally:connection.close()
+            assert read(True,"sms-native:1",200)=={"changed":0,"skipped":"stealth","provider_acknowledged":False}
+            read(False,"foreign",400)
+            read(False,"sms-native:1",403,"fictional-readonly")
+            assert read(False,"sms-native:1",200)=={"changed":1,"provider_acknowledged":False}
+            assert read(False,"sms-native:1",200)=={"changed":0,"provider_acknowledged":False}
         finally:
             process.terminate()
             try: _,err=process.communicate(timeout=10)
@@ -522,7 +541,7 @@ def check_sms_acceptance(binary, root, original, original_intent):
     receipt=json.loads((evidence/"activated-stage-receipt.json").read_text())
     assert receipt["production_ready"] is False
     with sqlite3.connect(stage/"native-writer-restore.sqlite3") as db:
-        assert db.execute("SELECT COUNT(*) FROM messages WHERE user_id='fictional-owner' AND source='sms' AND message_id='sms-native:1' AND body='fictional incoming SMS'").fetchone()==(1,)
+        assert db.execute("SELECT COUNT(*) FROM messages WHERE user_id='fictional-owner' AND source='sms' AND message_id='sms-native:1' AND body='fictional incoming SMS' AND seen_at IS NOT NULL AND COALESCE(provider_read,0)=0").fetchone()==(1,)
         position=db.execute("SELECT value FROM user_preferences WHERE user_id='fictional-owner' AND key='source_cursor:sms-native-history:sms'").fetchone()[0]
         assert json.loads(position)["after_id"]==1
     assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
