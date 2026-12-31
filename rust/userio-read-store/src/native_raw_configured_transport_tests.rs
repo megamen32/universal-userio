@@ -3335,7 +3335,11 @@ fn actual_direct_rest_auto_reply_rules_personal_only_no_read_gate() {
 fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment_success() {
     let f = Fixture::new();
     let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
     let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:download','1',0)
+        ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;").unwrap();
     db.execute_batch("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read';
       CREATE TABLE user_search_settings(user_id TEXT PRIMARY KEY, qdrant_url TEXT NOT NULL DEFAULT '',qdrant_collection TEXT NOT NULL DEFAULT '',embedding_url TEXT NOT NULL DEFAULT '',embedding_model TEXT NOT NULL DEFAULT '',dimensions INTEGER NOT NULL DEFAULT 2048);
       CREATE TABLE search_documents(id INTEGER PRIMARY KEY,user_id TEXT,conversation_id TEXT,kind TEXT,message_rowid INTEGER UNIQUE,text TEXT);
@@ -3378,9 +3382,29 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
         primary_request(&transport, &headers, &unsupported, true).status,
         503
     );
+    // Stored full tokens use their own verified principal, never the configured owner.
+    let stored = "Authorization: Bearer fixture-primary-full\r\n";
+    let same_owner = "Authorization: Bearer fixture-primary-read-disabled\r\n";
+    let restricted = "Authorization: Bearer fixture-primary-readonly\r\n";
+    let direct = primary_request(&transport, stored, &search("alpha beta"), true);
+    assert_eq!(direct.status, 200);
+    let direct = &direct.body["result"]["structuredContent"];
+    assert_eq!(direct["results"].as_array().unwrap().len(), 1);
+    assert_eq!(direct["results"][0]["message_id"], "foreign-hit");
+    assert_eq!(direct["coverage"]["text"]["messages"], 1);
+    let same = primary_request(&transport, same_owner, &search("alpha beta"), true);
+    assert_eq!(same.status, 200);
+    let same = &same.body["result"]["structuredContent"];
+    assert_eq!(same["results"][0]["message_id"],"owned-hit");
+    assert_eq!(same["coverage"]["text"]["messages"],2);
+    assert!(same["coverage"]["text"]["age_seconds"].as_u64().is_some());
+    assert_ne!(primary_request(&transport, restricted, &search("alpha beta"), true).body["result"]["structuredContent"]["ok"],true);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='capability:download'").unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-configured-owner' AND key='capability:download';
+       UPDATE api_tokens SET revoked_at=1 WHERE id='direct';").unwrap();
     drop(db);
     let refusal = primary_request(&transport, &headers, &search("alpha beta"), true);
     assert_ne!(refusal.body["result"]["structuredContent"]["ok"], true);
+    assert_ne!(primary_request(&transport, same_owner, &search("alpha beta"), true).body["result"]["structuredContent"]["ok"], true);
+    assert_ne!(primary_request(&transport, stored, &search("alpha beta"), true).body["result"]["structuredContent"]["ok"], true);
 }
