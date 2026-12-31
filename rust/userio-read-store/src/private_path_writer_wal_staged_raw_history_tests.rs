@@ -409,9 +409,9 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
           ('fictional-owner','sms','outgoing','allowed-chat','Fixture Sender','outgoing text','outgoing',22),
           ('fictional-owner','sms','ignored','ignored-chat','Ignored Sender','ignored text','incoming',23),
           ('fictional-other','sms','foreign','foreign-chat','Foreign Sender','foreign text','incoming',24);
-          INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason) VALUES
-          ('fictional-owner','allowed-chat','allow','fixture allow'),
-          ('fictional-owner','ignored-chat','ignore','fixture ignore');
+          INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason,created_at,updated_at) VALUES
+          ('fictional-owner','allowed-chat','allow','fixture allow',1,1),
+          ('fictional-owner','ignored-chat','ignore','fixture ignore',1,1);
           INSERT INTO workspace_events(user_id,source,message_id,conversation_id,eligible) VALUES
           ('fictional-owner','sms','allowed-msg','allowed-chat',1),
           ('fictional-owner','sms','ineligible','allowed-chat',0),

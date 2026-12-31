@@ -62,7 +62,7 @@ fn actual_selected_matrix_scope_loads_only_selected_row_and_drops_stale_result()
     connection.execute_batch("CREATE TABLE users(id TEXT,username TEXT,role TEXT);
         CREATE TABLE settings(key TEXT,value TEXT);
         CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT);
-        CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+        CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
         INSERT INTO users VALUES('fictional-owner','fixture-display','owner');
         INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
         INSERT INTO provider_accounts VALUES
