@@ -19,6 +19,28 @@ fn reply_from_read(reply: NativeReadReply) -> Reply {
 }
 
 fn raw_response(reply: Reply, allow_get: bool) -> Vec<u8> {
+    raw_response_body(reply, allow_get, None)
+}
+
+fn raw_runtime_response(reply: NativeReadReply) -> Vec<u8> {
+    if reply.status != 200 {
+        // Actual authentication/read refusal is untouched.
+        return raw_response(reply_from_read(reply), false);
+    }
+    match reply.runtime_release_wire_body() {
+        Some(body) => raw_response_body(reply_from_read(reply), false, Some(body)),
+        // Never emit an unproven successful release envelope.
+        None => raw_response(
+            Reply {
+                status: 503,
+                body: serde_json::json!({"error":"read service unavailable"}),
+            },
+            false,
+        ),
+    }
+}
+
+fn raw_response_body(reply: Reply, allow_get: bool, release_wire: Option<Vec<u8>>) -> Vec<u8> {
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
         400 => (400, "Bad Request", reply.body),
@@ -33,7 +55,10 @@ fn raw_response(reply: Reply, allow_get: bool) -> Vec<u8> {
             serde_json::json!({"error":"request_unavailable"}),
         ),
     };
-    let body = body.to_string();
+    let (body, content_type) = match (status, release_wire) {
+        (200, Some(body)) => (body, "application/json; charset=utf-8"),
+        _ => (body.to_string().into_bytes(), "application/json"),
+    };
     let allow = if status == 405 {
         if allow_get {
             "Allow: GET\r\n"
@@ -44,10 +69,10 @@ fn raw_response(reply: Reply, allow_get: bool) -> Vec<u8> {
         ""
     };
     let mut result = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: {}\r\n{allow}\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: {}\r\n{allow}\r\n",
         body.len(),
     ).into_bytes();
-    result.extend_from_slice(body.as_bytes());
+    result.extend_from_slice(&body);
     result
 }
 
@@ -55,20 +80,22 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
     if stream.set_nonblocking(false).is_err() {
         return;
     }
-    let (reply, allow_get) = match runtime.receive_dispatch_request(&mut stream) {
+    let response = match runtime.receive_dispatch_request(&mut stream) {
         Ok(request) => {
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
             let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz");
             let fallback = userio_native_server::route(request.method(), request.raw_target());
-            let reply = runtime
-                .serve_dispatch_received(request)
-                .map(reply_from_read)
-                .unwrap_or(fallback);
-            (reply, allow_get)
+            let is_runtime_get = request.method() == "GET"
+                && request.raw_target().split('?').next() == Some("/v1/runtime");
+            match runtime.serve_dispatch_received(request) {
+                Some(reply) if is_runtime_get => raw_runtime_response(reply),
+                Some(reply) => raw_response(reply_from_read(reply), allow_get),
+                None => raw_response(fallback, allow_get),
+            }
         }
-        Err(reply) => (reply_from_read(reply), false),
+        Err(reply) => raw_response(reply_from_read(reply), false),
     };
     // One bounded raw request and one JSON response; only the private exact
     // primary POST may read its retained body after admission checks. Never
@@ -78,7 +105,7 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
         .set_write_timeout(Some(Duration::from_secs(2)))
         .is_ok()
     {
-        let _ = stream.write_all(&raw_response(reply, allow_get));
+        let _ = stream.write_all(&response);
         let _ = stream.flush();
     }
 }
@@ -137,6 +164,42 @@ pub(super) fn run(port: u16) -> Result<(), Box<dyn std::error::Error + Send + Sy
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_release_wire_is_exact_legacy_body_and_preserves_receiver_guards() {
+        use serde_json::json;
+        let verified = json!({"schema_version":1,"commit":"a".repeat(40),"manifest_sha256":"b".repeat(64),"verified":true});
+        let unverified =
+            json!({"schema_version":1,"commit":null,"manifest_sha256":null,"verified":false});
+        let expected_verified=format!("{{\"schema_version\": 1, \"commit\": \"{}\", \"manifest_sha256\": \"{}\", \"verified\": true}}", "a".repeat(40),"b".repeat(64));
+        for (body,expected) in [(verified,expected_verified),(unverified,"{\"schema_version\": 1, \"commit\": null, \"manifest_sha256\": null, \"verified\": false}".to_owned())] {
+            let response=raw_runtime_response(NativeReadReply{status:200,body});
+            let text=std::str::from_utf8(&response).unwrap();
+            let (head,wire)=text.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 OK"));
+            assert!(head.contains("\r\nContent-Type: application/json; charset=utf-8"));
+            assert!(head.contains("\r\nCache-Control: no-store"));
+            assert!(head.contains("\r\nX-Content-Type-Options: nosniff"));
+            assert!(head.contains(&format!("\r\nContent-Length: {}",wire.len())));
+            assert_eq!(wire,expected);
+        }
+        for reply in [
+            NativeReadReply {
+                status: 200,
+                body: json!({"verified":true,"foreign":"fictional"}),
+            },
+            NativeReadReply {
+                status: 503,
+                body: json!({"error":"read service unavailable"}),
+            },
+        ] {
+            let response = raw_runtime_response(reply);
+            let text = std::str::from_utf8(&response).unwrap();
+            assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
+            assert!(!text.contains("foreign"));
+            assert!(!text.contains("verified"));
+        }
+    }
+
     #[test]
     fn exact_probe_and_method_response_framing_without_socket() {
         for (method, target, status, allow) in [

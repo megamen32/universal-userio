@@ -109,7 +109,7 @@ fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProj
 /// verification report preserves nulls; a true report must carry the
 /// already projected fixed lowercase hex fields. No release file is read,
 /// validated, or guessed here.
-fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
     let OwnerGetReply::Handled { status: 200, body } = reply else {
         return ReadResponseProjection::Unavailable;
     };

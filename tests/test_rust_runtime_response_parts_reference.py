@@ -75,3 +75,16 @@ def test_configured_raw_runtime_release_uses_actual_opened_identity_not_readines
     assert "Some(self.opened.runtime_identity())" in downstream
     startup=(ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
     assert "return unavailable_readiness();" in startup
+
+
+def test_actual_raw_runtime_receiver_reuses_typed_release_wire_encoder():
+    listener=(ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
+    serve=listener.split("fn serve_one",1)[1].split("pub(super) fn run",1)[0]
+    assert '"/v1/runtime"' in serve
+    assert "raw_runtime_response(reply)" in serve
+    assert "serve_dispatch_received(request)" in serve
+    assert "runtime_release_wire_body()" in listener
+    assert "application/json; charset=utf-8" in listener
+    assert "Cache-Control: no-store" in listener and "X-Content-Type-Options: nosniff" in listener
+    typed=(ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert "runtime_parts(" in typed

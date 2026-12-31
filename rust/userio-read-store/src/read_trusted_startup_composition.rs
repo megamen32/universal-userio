@@ -130,6 +130,25 @@ pub struct NativeReadReply {
     pub body: serde_json::Value,
 }
 
+#[cfg(feature = "raw-http-transport")]
+impl NativeReadReply {
+    /// Reuse the proven release-only wire projection after the actual raw
+    /// dispatcher returns its result. This pure serialization does not admit
+    /// anything, read any file or establish release/readiness authority.
+    pub fn runtime_release_wire_body(&self) -> Option<Vec<u8>> {
+        use crate::verified_raw_read::private_read_response_parts::{
+            runtime_parts, ReadResponseProjection,
+        };
+        match runtime_parts(OwnerGetReply::Handled {
+            status: self.status,
+            body: self.body.clone(),
+        }) {
+            ReadResponseProjection::Response(parts) => Some(parts.body),
+            _ => None,
+        }
+    }
+}
+
 impl NativeReadRuntimeHandle {
     /// Bind an existing verified admission decision (including refusals) to
     /// the already custody-checked opened runtime. The real producer of that
