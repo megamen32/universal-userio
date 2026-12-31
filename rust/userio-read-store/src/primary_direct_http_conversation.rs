@@ -228,6 +228,22 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
                 }
             }
         }
+        // Full phone conversation uses the same legacy local detail
+        // projection and archive evidence, with raw page readback outside
+        // the transaction after the owner-wide expiry.
+        let mut phone_detail=None;
+        if let Some(id)=id{
+            if crate::conversation_identity::lookup_conversation_identity(&tx,&owner,id).map_err(|_|unavailable())?.is_some_and(|identity|identity.source=="phone"){
+                let detail=crate::ordinary_stored_history::enrichment::completion::direct_local_created_projection_in_snapshot(&tx,&owner,id).map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+                for(position,message) in detail["messages"].as_array().ok_or_else(unavailable)?.iter().enumerate(){
+                    if crate::call_audio_projection::eligible_message("phone",message){
+                        let audio=crate::phone_archive_read::read_v1_recording(&tx,&owner,id,message).map_err(|_|unavailable())?;
+                        phone_audio.push((position,audio));
+                    }
+                }
+                phone_detail=Some(detail);
+            }
+        }
         let staged_status = status_query
             .as_ref()
             .map(|query| crate::primary_draft_status::read_status_after_expiry(&tx, &owner, query))
@@ -279,6 +295,19 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
                 if messages.get_mut(position).and_then(serde_json::Value::as_object_mut).ok_or_else(unavailable)?.insert("call_audio".into(),audio).is_some(){return Err(unavailable());}
             }
             return Ok(observed);
+        }
+        if let (Some(id),Some(expected_detail))=(id,phone_detail){
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            let mut observed=crate::ordinary_stored_history::enrichment::completion::direct_local_created_projection_in_snapshot(&snapshot,&owner,id).map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+            if observed!=expected_detail{return Err(unavailable());}
+            snapshot.commit().map_err(|_|unavailable())?;
+            if read_expiring_owner_get_credential(store,policy,headers,path,clock()?)?!=expected{return Err(unavailable());}
+            read(&store.connection)?;
+            let messages=observed["messages"].as_array_mut().ok_or_else(unavailable)?;
+            for(position,audio) in phone_audio{
+                if messages.get_mut(position).and_then(serde_json::Value::as_object_mut).ok_or_else(unavailable)?.insert("call_audio".into(),audio).is_some(){return Err(unavailable());}
+            }
+            return Ok(NativeReadReply{status:200,body:observed});
         }
         let body=match id{
             Some(id)=>crate::ordinary_stored_history::enrichment::completion::direct_http_ordinary_projection(store,&owner,id).map_err(|_|unavailable())?,
