@@ -1,0 +1,169 @@
+[
+  {
+    "projection": {
+      "context": {
+        "summary_retention_days": 1,
+        "cache_channels": {
+          "telegram": true
+        },
+        "cache_conversation_kinds": {
+          "direct": true
+        }
+      }
+    },
+    "observed_order": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ],
+    "expected": [
+      "blank",
+      "bot",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ]
+  },
+  {
+    "projection": {
+      "context": {
+        "summary_retention_days": 0,
+        "cache_channels": {
+          "telegram": true
+        },
+        "cache_conversation_kinds": {
+          "direct": true
+        }
+      }
+    },
+    "observed_order": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ],
+    "expected": [
+      "blank",
+      "bot",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "unknown"
+    ]
+  },
+  {
+    "projection": {
+      "context": {
+        "summary_retention_days": 1,
+        "cache_channels": {
+          "telegram": true,
+          "gmail": true,
+          "matrix": true,
+          "chatgpt": true
+        },
+        "cache_conversation_kinds": {
+          "direct": true,
+          "group": true,
+          "unknown": true,
+          "": true
+        }
+      }
+    },
+    "observed_order": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ],
+    "expected": [
+      "gone",
+      "stale"
+    ]
+  },
+  {
+    "projection": {
+      "context": {
+        "summary_retention_days": 0,
+        "cache_channels": {},
+        "cache_conversation_kinds": {
+          "direct": true
+        }
+      }
+    },
+    "observed_order": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ],
+    "expected": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ]
+  },
+  {
+    "projection": {
+      "context": {
+        "summary_retention_days": 3650,
+        "cache_channels": {
+          "telegram": true,
+          "gmail": true
+        },
+        "cache_conversation_kinds": {
+          "direct": true,
+          "unknown": true
+        }
+      }
+    },
+    "observed_order": [
+      "blank",
+      "bot",
+      "boundary",
+      "gone",
+      "group",
+      "mail",
+      "matrix",
+      "stale",
+      "unknown"
+    ],
+    "expected": [
+      "blank",
+      "bot",
+      "gone",
+      "group",
+      "matrix"
+    ]
+  }
+]
