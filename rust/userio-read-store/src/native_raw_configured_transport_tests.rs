@@ -1838,6 +1838,15 @@ fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema() 
         "../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
     ))
     .unwrap();
+    db.execute_batch(
+        "CREATE TABLE message_attachments (
+        user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
+        idx INTEGER NOT NULL,kind TEXT NOT NULL,content_type TEXT NOT NULL,
+        filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,
+        transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,
+        PRIMARY KEY(user_id,source,message_id,idx));",
+    )
+    .unwrap();
     db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
         ('fictional-other-owner','scoped','own','route','telegram','Own scoped',2,'telegram:10','p1'),
         ('fictional-other-owner','orphan','orphan','route','telegram','Own orphan',1,'telegram:10','p2'),
@@ -1885,6 +1894,26 @@ fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema() 
         json!({"status":"denied","reason":"orphan_reply_target"})
     );
     assert!(!messages.to_string().contains("foreign"));
+    let read = |id: &str| {
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.channels.read","arguments":{"message_id":id}}})
+    };
+    for message in messages.as_array().unwrap() {
+        let id = message["message_id"].as_str().unwrap();
+        let reply = primary_request(&transport, good, &read(id), true);
+        assert_eq!(reply.status, 200);
+        let selected = &reply.body["result"]["structuredContent"]["message"];
+        assert_eq!(selected["message_id"], id);
+        assert_eq!(
+            selected["task_reply_association"],
+            message["task_reply_association"]
+        );
+        assert!(!selected.to_string().contains("foreign"));
+    }
+    let unavailable = primary_request(&transport, good, &read("max-reply"), true);
+    assert!(matches!(unavailable.status, 403 | 503));
+    assert!(unavailable.body.get("result").is_none());
+
     let reply = primary_request(&transport, good, &call(json!({"channel":"max"})), true);
     assert_eq!(reply.status, 503);
     assert!(reply.body.get("result").is_none());
@@ -1904,6 +1933,9 @@ fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema() 
     let reply = primary_request(&transport, good, &call(json!({"channel":"telegram"})), true);
     assert_eq!(reply.status, 503);
     assert!(reply.body.get("result").is_none());
+    let refused = primary_request(&transport, good, &read("scoped-reply"), true);
+    assert!(matches!(refused.status, 403 | 503));
+    assert!(refused.body.get("result").is_none());
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
 }

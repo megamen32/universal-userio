@@ -26,6 +26,7 @@ fn strip(value: &str) -> &str {
 }
 
 struct Message {
+    rowid: i64,
     source: String,
     id: String,
     conversation_id: String,
@@ -61,13 +62,14 @@ fn message_rows(
     };
     let sql = format!(
         "SELECT source,message_id,conversation_id,sender,body,direction,received_at,
-        seen_at,edited_at,provider_read,provider_reply_to,provider_thread_id
+        seen_at,edited_at,provider_read,provider_reply_to,provider_thread_id,rowid
         FROM main.messages WHERE user_id=? AND message_id=?{predicate}
         AND deleted_at IS NULL ORDER BY received_at DESC LIMIT 2"
     );
     let mut stmt = db.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(values), |r| {
         Ok(Message {
+            rowid: r.get(12)?,
             source: r.get(0)?,
             id: r.get(1)?,
             conversation_id: r.get(2)?,
@@ -291,11 +293,11 @@ impl ReadStore {
         if args.get("include_images").is_some_and(|v| !v.is_boolean()) {
             return Err(Invalid("include_images must be a boolean"));
         }
+        let mut association = None;
         if row.direction == "incoming" {
             // The real _attach_task_reply_associations re-reads the exact
-            // canonical message; only its proven no-reply branch is handled
-            // here. Refuse aliases, inconsistent provider, or ambiguous
-            // canonical lookup, never fabricate absent reply metadata.
+            // canonical message. Reuse the admitted inbox resolver for real
+            // replies; reject aliases, inconsistent provider and ambiguity.
             let conv: Option<(String, bool)> = snapshot
                 .query_row(
                     "SELECT source,EXISTS(SELECT 1 FROM main.phone_conversation_aliases
@@ -312,12 +314,25 @@ impl ReadStore {
             }
             let canonical = message_rows(snapshot, owner, &row.id, Some(&row.source))?;
             if canonical.len() != 1
+                || canonical[0].rowid != row.rowid
                 || canonical[0].source != row.source
                 || canonical[0].conversation_id != row.conversation_id
                 || canonical[0].direction != "incoming"
-                || !strip(&canonical[0].reply_to).is_empty()
             {
                 return Err(Unsupported);
+            }
+            if !strip(&canonical[0].reply_to).is_empty() {
+                association = Some(
+                    self.owner_primary_message_reply_in_snapshot(
+                        owner,
+                        row.rowid,
+                        &row.source,
+                        &row.id,
+                        &row.conversation_id,
+                        snapshot,
+                    )
+                    .map_err(|_| Unavailable)?,
+                );
             }
         } else if row.direction != "outgoing" {
             return Err(Unavailable);
@@ -340,6 +355,9 @@ impl ReadStore {
             "edited_at":row.edited_at,"provider_read":row.provider_read,
             "provider_reply_to":row.reply_to,"provider_thread_id":row.thread_id,
         });
+        if let Some(association) = association {
+            message["task_reply_association"] = association;
+        }
         if !attachments.is_empty() {
             message["attachments"] = json!(attachments);
         }

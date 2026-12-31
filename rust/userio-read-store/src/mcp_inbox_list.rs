@@ -343,6 +343,45 @@ impl ReadStore {
         }
     }
 
+    /// The stored single-message route shares this exact canonical reply
+    /// resolver. The caller has already selected a unique visible row in this
+    /// same admitted snapshot; require the full row identity again before
+    /// invoking the existing scope/receipt checks.
+    pub(crate) fn owner_primary_message_reply_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        rowid: i64,
+        source: &str,
+        message_id: &str,
+        conversation_id: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::Unavailable;
+        self.verify_inbox_snapshot(snapshot)?;
+        let row = snapshot.query_row(
+            "SELECT m.rowid,m.source,m.message_id,m.sender,m.body,m.received_at,
+             c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM main.phone_conversation_aliases a
+             WHERE a.user_id=c.user_id AND a.old_id=c.id),c.account_ref
+             FROM main.messages m JOIN main.conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id
+             WHERE m.user_id=?1 COLLATE BINARY AND m.rowid=?2 AND m.source=?3 COLLATE BINARY
+             AND m.message_id=?4 COLLATE BINARY AND c.id=?5 COLLATE BINARY
+             AND m.direction='incoming' AND m.deleted_at IS NULL",
+            params![owner.user_id(),rowid,source,message_id,conversation_id],
+            |r| Ok(InboxRow {
+                rowid:r.get(0)?,source:r.get(1)?,message_id:r.get(2)?,sender:r.get(3)?,
+                body:r.get(4)?,received_at:r.get(5)?,conversation_id:r.get(6)?,
+                identity_id:r.get(7)?,conversation_source:r.get(8)?,has_alias:r.get(9)?,account_ref:r.get(10)?,
+            }),
+        ).map_err(|_|Unavailable)?;
+        let mut current = current_rows(snapshot, owner, std::slice::from_ref(&row))?;
+        let matches = current.remove(&rowid).ok_or(Unavailable)?;
+        if !current.is_empty() || matches.len() != 1 {
+            return Err(Unavailable);
+        }
+        nonmax_association::resolve_verified_reply(snapshot, owner, &row, &matches[0])
+            .map_err(|_| Unavailable)
+    }
+
     fn verify_inbox_snapshot(
         &self,
         snapshot: &rusqlite::Transaction<'_>,
