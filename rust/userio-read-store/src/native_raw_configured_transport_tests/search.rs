@@ -197,6 +197,64 @@ fn raw_primary_literal_contact_resolution_uses_exact_owned_enabled_account() {
 }
 
 #[test]
+fn raw_primary_gmail_literal_contact_resolution_preserves_read_scope() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+        ('fictional-other-owner','capability:read','1',0),('fictional-other-owner','capability:send','0',0)
+        ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+        INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+          ('fictional-other-owner','gmail:fixture','gmail','Fixture gmail',1,0,'himalaya:gmail',1),
+          ('fictional-other-owner','gmail:named','gmail','Fixture named',1,0,'himalaya:fictional-mail',1),
+          ('fictional-other-owner','gmail:opaque','gmail','Fixture unsupported',1,0,'fixture-only-reference',1),
+          ('fictional-other-owner','gmail:disabled','gmail','Fixture disabled',1,1,'himalaya:gmail',0),
+          ('fictional-configured-owner','gmail:foreign','gmail','Fixture foreign',1,1,'himalaya:gmail',1);").unwrap();
+    drop(db);
+    let full = "Authorization: Bearer fixture-primary-full\r\n";
+    let resolve = |account: &str, identifier: &str, headers: &str| {
+        let body = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{
+            "name":"userio.contacts.resolve","arguments":{"account_ref":account,"identifier":identifier}}});
+        primary_request(&transport, headers, &body, true)
+    };
+    for (account, identifier, label) in [
+        ("gmail:fixture", "MiXeD@Example.invalid", "gmail"),
+        ("gmail:named", "Fixture Person <MiXeD@Example.invalid>", "gmail:fictional-mail"),
+    ] {
+        let reply = resolve(account, identifier, full);
+        assert_eq!(reply.status, 200);
+        let body = &reply.body["result"]["structuredContent"];
+        assert_eq!(body, &json!({"ok":true,"peer":{"provider":"gmail","account_ref":account,
+            "channel":label,"peer_id":"mixed@example.invalid","display_name":"mixed@example.invalid",
+            "route_id":"gmail-read-only","peer_kind":"direct","identifier":identifier}}));
+        assert!(!body.to_string().contains("himalaya:"));
+    }
+    for (account, identifier, reason) in [
+        ("gmail:fixture", "not-mail", "contact_mail_address_required"),
+        ("gmail:fixture", "missing-domain@example", "contact_mail_address_required"),
+        ("gmail:fixture", "one@example.invalid, two@example.invalid", "contact_mail_address_required"),
+        ("gmail:foreign", "mixed@example.invalid", "contact_account_not_found"),
+        ("gmail:disabled", "mixed@example.invalid", "contact_account_disabled"),
+    ] {
+        let reply = resolve(account, identifier, full);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["result"]["structuredContent"],
+            json!({"ok":false,"error":reason,"code":reason}));
+    }
+    let unknown = resolve("gmail:opaque", "mixed@example.invalid", full);
+    assert_eq!(unknown.status, 503);
+    assert!(!unknown.body.to_string().contains("fixture-only-reference"));
+    let denied = resolve("gmail:fixture", "mixed@example.invalid", "Authorization: Bearer fixture-primary-readonly\r\n");
+    assert_ne!(denied.body["result"]["structuredContent"]["ok"], true);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-other-owner' AND key='capability:read'").unwrap();
+    drop(db);
+    let denied = resolve("gmail:fixture", "mixed@example.invalid", full);
+    assert_eq!(denied.body["result"]["structuredContent"]["error"], "read_capability_disabled");
+}
+
+#[test]
 fn actual_spa_exact_conversation_search_prioritizes_contact_and_keeps_scope(){
     let f=Fixture::new();
     let (transport,path)=fixture(&f);
