@@ -497,3 +497,7 @@ mod semantic_checkpoint_frontier;
 // Private pure legacy semantic index counter projection; no effects.
 #[allow(dead_code)]
 mod semantic_index_result_reduction;
+
+// Private pure semantic resume ranges; never skips without observed ACK.
+#[allow(dead_code)]
+mod semantic_chunk_resume_plan;
