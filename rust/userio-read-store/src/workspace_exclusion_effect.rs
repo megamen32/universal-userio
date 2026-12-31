@@ -10,12 +10,19 @@ use serde_json::{json, Value};
 #[derive(Debug)]
 pub(crate) enum ExclusionEffectError {
     Proposal(ProposalError),
+    Admission(crate::primary_write_transaction::PrimaryWriteError),
+    InvalidRequest,
     SendDisabled,
     StaleObservation,
     UnexpectedReadback,
     Storage(rusqlite::Error),
 }
 
+impl From<crate::primary_write_transaction::PrimaryWriteError> for ExclusionEffectError {
+    fn from(error: crate::primary_write_transaction::PrimaryWriteError) -> Self {
+        Self::Admission(error)
+    }
+}
 impl From<rusqlite::Error> for ExclusionEffectError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Storage(error)
@@ -96,9 +103,23 @@ pub(crate) fn apply_exclusion(
     now: f64,
     revision_now: f64,
 ) -> Result<Value, ExclusionEffectError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result =
+        apply_exclusion_in_transaction(&tx, owner, observed, operation, args, now, revision_now)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn apply_exclusion_in_transaction(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    observed: &ObservedExclusion<'_>,
+    operation: Operation,
+    args: &Value,
+    now: f64,
+    revision_now: f64,
+) -> Result<Value, ExclusionEffectError> {
     use ExclusionEffectError::*;
     let plan = propose(owner, observed, operation, args, now, revision_now)?;
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let user = owner.user_id();
     let gate: Option<String> = tx
         .query_row(
@@ -110,13 +131,13 @@ pub(crate) fn apply_exclusion(
     if !project_capability_status(gate.as_deref()) {
         return Err(SendDisabled);
     }
-    let canonical = alias(&tx, user, observed.requested_id)?
-        .unwrap_or_else(|| observed.requested_id.to_owned());
+    let canonical =
+        alias(tx, user, observed.requested_id)?.unwrap_or_else(|| observed.requested_id.to_owned());
     if canonical != plan.resolved_id {
         return Err(StaleObservation);
     }
     let chat = canonical.as_str();
-    if operation == Operation::Add && alias(&tx, user, chat)?.is_some() {
+    if operation == Operation::Add && alias(tx, user, chat)?.is_some() {
         return Err(StaleObservation);
     }
     let conversation: Option<(String, Option<String>)> = tx
@@ -129,14 +150,14 @@ pub(crate) fn apply_exclusion(
     if conversation.as_ref().map(|(s, _)| s.as_str()) != observed.source {
         return Err(StaleObservation);
     }
-    let previous_revision = revision(&tx, user)?;
+    let previous_revision = revision(tx, user)?;
     if observed.revision != Some(revision_number(previous_revision.as_ref())?) {
         return Err(StaleObservation);
     }
     let target_sql = include_str!("workspace_exclusion_effect_target.sql");
     let rule_sql = include_str!("workspace_exclusion_effect_rule.sql");
-    let prior = metadata(&tx, target_sql, user, chat)?;
-    let previous_rule = metadata(&tx, rule_sql, user, chat)?;
+    let prior = metadata(tx, target_sql, user, chat)?;
+    let previous_rule = metadata(tx, rule_sql, user, chat)?;
     if observed
         .exclusion_present
         .is_some_and(|present| present != prior.is_some())
@@ -185,9 +206,9 @@ pub(crate) fn apply_exclusion(
             {
                 return Err(UnexpectedReadback);
             }
-            if metadata(&tx, target_sql, user, chat)?
+            if metadata(tx, target_sql, user, chat)?
                 != Some((source.clone(), plan.reason.clone(), created, now))
-                || metadata(&tx, rule_sql, user, chat)?
+                || metadata(tx, rule_sql, user, chat)?
                     != Some(("ignore".to_owned(), plan.reason.clone(), rule_created, now))
             {
                 return Err(UnexpectedReadback);
@@ -207,8 +228,8 @@ pub(crate) fn apply_exclusion(
             if removed != prior.is_some() as usize
                 || rule_removed != ignored as usize
                 || plan.expected_removal != Some(removed == 1)
-                || metadata(&tx, target_sql, user, chat)?.is_some()
-                || metadata(&tx, rule_sql, user, chat)? != expected_rule
+                || metadata(tx, target_sql, user, chat)?.is_some()
+                || metadata(tx, rule_sql, user, chat)? != expected_rule
             {
                 return Err(UnexpectedReadback);
             }
@@ -223,18 +244,157 @@ pub(crate) fn apply_exclusion(
         )
         .optional()?;
     if final_conversation != conversation
-        || alias(&tx, user, observed.requested_id)?
+        || alias(tx, user, observed.requested_id)?
             .unwrap_or_else(|| observed.requested_id.to_owned())
             != canonical
-        || revision(&tx, user)? != expected_revision
+        || revision(tx, user)? != expected_revision
     {
         return Err(UnexpectedReadback);
     }
     // Keep removal/readback, and all add policy effects in this transaction;
     // a failed confirmation never leaves partly updated workspace policy.
-    tx.commit()?;
     Ok(result)
 }
+
+pub(crate) fn parse_exclusion(
+    args: &Value,
+    operation: Operation,
+) -> Result<&str, ExclusionEffectError> {
+    let fields = args
+        .as_object()
+        .ok_or(ExclusionEffectError::InvalidRequest)?;
+    if fields
+        .keys()
+        .any(|key| key != "conversation_id" && !(operation == Operation::Add && key == "reason"))
+    {
+        return Err(ExclusionEffectError::InvalidRequest);
+    }
+    let id = fields
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.trim_matches(|c: char| c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c))
+        })
+        .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+        .ok_or(ExclusionEffectError::InvalidRequest)?;
+    match fields.get("reason") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s))
+            if s.trim_matches(|c: char| {
+                c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c)
+            })
+            .chars()
+            .count()
+                <= 500 => {}
+        _ => return Err(ExclusionEffectError::InvalidRequest),
+    }
+    Ok(id)
+}
+fn primary_exclusion_effect(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    operation: Operation,
+    args: &Value,
+    now: f64,
+) -> Result<Value, ExclusionEffectError> {
+    let request = parse_exclusion(args, operation)?;
+    let user = owner.user_id();
+    let canonical = alias(tx, user, request)?.unwrap_or_else(|| request.to_owned());
+    let terminal = alias(tx, user, &canonical)?.is_none();
+    if operation == Operation::Add && !terminal {
+        return Err(ExclusionEffectError::StaleObservation);
+    }
+    let conversation: Option<(String, Option<String>)> = tx
+        .query_row(
+            include_str!("workspace_exclusion_effect_conversation.sql"),
+            params![user, canonical],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let present = metadata(
+        tx,
+        include_str!("workspace_exclusion_effect_target.sql"),
+        user,
+        &canonical,
+    )?
+    .is_some();
+    let prior_revision = revision_number(revision(tx, user)?.as_ref())?;
+    // The effect only receives facts observed from the exact selected writer
+    // transaction after the enclosing shared real send admission.
+    let observed = ObservedExclusion {
+        owner_id: user,
+        send_gate: Some(true),
+        requested_id: request,
+        resolved_id: &canonical,
+        terminal_alias_verified: terminal,
+        source: conversation.as_ref().map(|(s, _)| s.as_str()),
+        exclusion_present: Some(present),
+        revision: Some(prior_revision),
+    };
+    apply_exclusion_in_transaction(tx, owner, &observed, operation, args, now, now)
+}
+macro_rules! primary_exclusion {
+    ($stored:ident,$configured:ident,$operation:ident,$primary:ident) => {
+        pub(crate) fn $stored(
+            connection: &mut Connection,
+            bearer: &str,
+            outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+            inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+            args: &Value,
+            clock: impl FnMut() -> f64,
+        ) -> Result<Value, ExclusionEffectError> {
+            parse_exclusion(args, Operation::$operation)?;
+            crate::primary_write_transaction::execute_stored_write(
+                connection,
+                bearer,
+                outer,
+                inner,
+                crate::primary_write_transaction::PrimaryWriteOperation::$primary,
+                clock,
+                |tx, owner, now| {
+                    primary_exclusion_effect(tx, owner, Operation::$operation, args, now)
+                },
+            )
+        }
+        pub(crate) fn $configured(
+            connection: &mut Connection,
+            policy: &crate::auth_startup_config::SelectedAuthStartup,
+            authorization: &str,
+            store: &crate::ReadStore,
+            outer: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+            inner: &crate::configured_owner_principal::VerifiedConfiguredOwner<'_>,
+            args: &Value,
+            clock: impl FnMut() -> f64,
+        ) -> Result<Value, ExclusionEffectError> {
+            parse_exclusion(args, Operation::$operation)?;
+            crate::primary_write_transaction::execute_configured_write(
+                connection,
+                policy,
+                authorization,
+                store,
+                outer,
+                inner,
+                crate::primary_write_transaction::PrimaryWriteOperation::$primary,
+                clock,
+                |tx, owner, now| {
+                    primary_exclusion_effect(tx, owner, Operation::$operation, args, now)
+                },
+            )
+        }
+    };
+}
+primary_exclusion!(
+    apply_primary_stored_exclusion_add,
+    apply_primary_configured_exclusion_add,
+    Add,
+    ExclusionAdd
+);
+primary_exclusion!(
+    apply_primary_stored_exclusion_remove,
+    apply_primary_configured_exclusion_remove,
+    Remove,
+    ExclusionRemove
+);
 
 #[cfg(test)]
 mod tests {

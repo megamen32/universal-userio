@@ -21,6 +21,8 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
         "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
         "userio.workspace.policy.chats.set" => Some(PrimaryWriteOperation::PolicyChatSet),
+        "userio.workspace.exclusions.add" => Some(PrimaryWriteOperation::ExclusionAdd),
+        "userio.workspace.exclusions.remove" => Some(PrimaryWriteOperation::ExclusionRemove),
         "userio.messages.prepare" => Some(PrimaryWriteOperation::MessagesPrepare),
         "userio.draft.status" => Some(PrimaryWriteOperation::DraftStatus),
         "userio.draft.update" => Some(PrimaryWriteOperation::DraftUpdate),
@@ -123,6 +125,32 @@ pub(super) fn serve_write(
                 .ok_or_else(invalid_frame)?;
             crate::workspace_chat_policy_reader::mcp_evaluate::proposal::effect::parse_chat_setting(args).map_err(|_| invalid_frame())?;
             (args.clone(), "conversation_id, action, reason")
+        }
+        PrimaryWriteOperation::ExclusionAdd | PrimaryWriteOperation::ExclusionRemove => {
+            use crate::workspace_chat_policy_reader::exclusions::proposal::{
+                effect::parse_exclusion, Operation,
+            };
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            let add = operation == PrimaryWriteOperation::ExclusionAdd;
+            parse_exclusion(
+                args,
+                if add {
+                    Operation::Add
+                } else {
+                    Operation::Remove
+                },
+            )
+            .map_err(|_| invalid_frame())?;
+            (
+                args.clone(),
+                if add {
+                    "conversation_id, reason"
+                } else {
+                    "conversation_id"
+                },
+            )
         }
         PrimaryWriteOperation::MessagesPrepare => {
             let args = request

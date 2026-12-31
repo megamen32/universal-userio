@@ -25,6 +25,11 @@ use crate::{
         apply_primary_configured_default_request, apply_primary_stored_default_request,
         DefaultEffectError,
     },
+    workspace_chat_policy_reader::exclusions::proposal::effect::{
+        apply_primary_configured_exclusion_add, apply_primary_configured_exclusion_remove,
+        apply_primary_stored_exclusion_add, apply_primary_stored_exclusion_remove,
+        ExclusionEffectError,
+    },
     workspace_chat_policy_reader::mcp_evaluate::proposal::effect::{
         apply_primary_configured_chat_setting, apply_primary_stored_chat_setting, ChatEffectError,
     },
@@ -59,6 +64,13 @@ fn chat_error(error: ChatEffectError) -> WriteRefusal {
     match error {
         ChatEffectError::Admission(PrimaryWriteError::SendDisabled)
         | ChatEffectError::SendDisabled => Disabled,
+        _ => Unavailable,
+    }
+}
+fn exclusion_error(error: ExclusionEffectError) -> WriteRefusal {
+    match error {
+        ExclusionEffectError::Admission(PrimaryWriteError::SendDisabled)
+        | ExclusionEffectError::SendDisabled => Disabled,
         _ => Unavailable,
     }
 }
@@ -130,6 +142,16 @@ pub(super) fn execute(
             apply_primary_stored_chat_setting,
             apply_primary_configured_chat_setting,
             chat_error
+        ),
+        PrimaryWriteOperation::ExclusionAdd => invoke!(
+            apply_primary_stored_exclusion_add,
+            apply_primary_configured_exclusion_add,
+            exclusion_error
+        ),
+        PrimaryWriteOperation::ExclusionRemove => invoke!(
+            apply_primary_stored_exclusion_remove,
+            apply_primary_configured_exclusion_remove,
+            exclusion_error
         ),
         PrimaryWriteOperation::MessagesPrepare => invoke!(
             apply_primary_stored_prepare_request,
