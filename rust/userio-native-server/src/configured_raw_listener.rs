@@ -40,7 +40,24 @@ fn raw_runtime_response(reply: NativeReadReply) -> Vec<u8> {
     }
 }
 
-fn raw_response_body(reply: Reply, allow_get: bool, release_wire: Option<Vec<u8>>) -> Vec<u8> {
+fn raw_analysis_policy_response(reply: NativeReadReply) -> Vec<u8> {
+    match reply.analysis_policy_wire_body() {
+        Some(body) => raw_response_body(reply_from_read(reply), false, Some(body)),
+        // Missing/unsupported typed success is not a valid legacy response.
+        None if reply.status == 200 => raw_response(
+            Reply {
+                status: 503,
+                body: serde_json::json!({"error":"read service unavailable"}),
+            },
+            false,
+        ),
+        // This is an actual authorization or other existing refusal, not a
+        // recognized route-local legacy error. Preserve the original reply.
+        None => raw_response(reply_from_read(reply), false),
+    }
+}
+
+fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>) -> Vec<u8> {
     let (status, reason, body) = match reply.status {
         200 => (200, "OK", reply.body),
         400 => (400, "Bad Request", reply.body),
@@ -55,8 +72,8 @@ fn raw_response_body(reply: Reply, allow_get: bool, release_wire: Option<Vec<u8>
             serde_json::json!({"error":"request_unavailable"}),
         ),
     };
-    let (body, content_type) = match (status, release_wire) {
-        (200, Some(body)) => (body, "application/json; charset=utf-8"),
+    let (body, content_type) = match (status, typed_wire) {
+        (200 | 403 | 404, Some(body)) => (body, "application/json; charset=utf-8"),
         _ => (body.to_string().into_bytes(), "application/json"),
     };
     let allow = if status == 405 {
@@ -89,8 +106,13 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             let fallback = userio_native_server::route(request.method(), request.raw_target());
             let is_runtime_get = request.method() == "GET"
                 && request.raw_target().split('?').next() == Some("/v1/runtime");
+            let is_analysis_policy_get = request.method() == "GET"
+                && request.raw_target().split('?').next().is_some_and(|path| {
+                    path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
+                });
             match runtime.serve_dispatch_received(request) {
                 Some(reply) if is_runtime_get => raw_runtime_response(reply),
+                Some(reply) if is_analysis_policy_get => raw_analysis_policy_response(reply),
                 Some(reply) => raw_response(reply_from_read(reply), allow_get),
                 None => raw_response(fallback, allow_get),
             }
@@ -198,6 +220,61 @@ mod tests {
             assert!(!text.contains("foreign"));
             assert!(!text.contains("verified"));
         }
+    }
+
+    #[test]
+    fn actual_analysis_policy_wire_preserves_dynamic_legacy_bytes_and_local_errors() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../userio-read-store/tests/fixtures/owner_analysis_policy_wire.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let wire = &case["wire"];
+            let status = wire["status"].as_u64().unwrap() as u16;
+            let expected = wire["body"].as_str().unwrap();
+            let body = serde_json::from_str(expected).unwrap();
+            let response = raw_analysis_policy_response(NativeReadReply { status, body });
+            let text = std::str::from_utf8(&response).unwrap();
+            let (head, actual) = text.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with(&format!("HTTP/1.1 {status} ")));
+            assert!(head.contains("\r\nContent-Type: application/json; charset=utf-8"));
+            assert!(head.contains("\r\nCache-Control: no-store"));
+            assert!(head.contains("\r\nX-Content-Type-Options: nosniff"));
+            assert!(head.contains(&format!("\r\nContent-Length: {}", actual.len())));
+            assert_eq!(actual, expected, "{}", case["name"]);
+        }
+        let reply = NativeReadReply {
+            status: 403,
+            body: serde_json::json!({"error":"forbidden"}),
+        };
+        let generic = raw_response(
+            Reply {
+                status: 403,
+                body: reply.body.clone(),
+            },
+            false,
+        );
+        assert_eq!(raw_analysis_policy_response(reply), generic);
+        let reply = NativeReadReply {
+            status: 503,
+            body: serde_json::json!({"error":"read service unavailable"}),
+        };
+        let generic = raw_response(
+            Reply {
+                status: 503,
+                body: reply.body.clone(),
+            },
+            false,
+        );
+        assert_eq!(raw_analysis_policy_response(reply), generic);
+        let invalid = NativeReadReply {
+            status: 200,
+            body: serde_json::json!({"analysis_policy":{"foreign":"fictional"}}),
+        };
+        let response = raw_analysis_policy_response(invalid);
+        let text = std::str::from_utf8(&response).unwrap();
+        assert!(text.starts_with("HTTP/1.1 503 Service Unavailable"));
+        assert!(!text.contains("foreign"));
     }
 
     #[test]

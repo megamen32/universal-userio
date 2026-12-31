@@ -156,7 +156,7 @@ pub(crate) fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
 /// supported shape; refuse both rather than invent Python float formatting.
 /// Explicit Python SQL/assignment order, UTF-8 scalar strings with the
 /// standard JSON string escapes. No general map or value encoder.
-fn analysis_policy_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn analysis_policy_parts(reply: OwnerGetReply) -> ReadResponseProjection {
     let OwnerGetReply::Handled { status, body } = reply else {
         return ReadResponseProjection::NoResponseProjected;
     };

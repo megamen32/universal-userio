@@ -147,6 +147,22 @@ impl NativeReadReply {
             _ => None,
         }
     }
+
+    /// Apply the existing exact analysis-policy wire projection to the
+    /// already dispatched reply. Only its proven success/local error shapes
+    /// are encoded. Generic authorization refusals remain unchanged.
+    pub fn analysis_policy_wire_body(&self) -> Option<Vec<u8>> {
+        use crate::verified_raw_read::private_read_response_parts::{
+            analysis_policy_parts, ReadResponseProjection,
+        };
+        match analysis_policy_parts(OwnerGetReply::Handled {
+            status: self.status,
+            body: self.body.clone(),
+        }) {
+            ReadResponseProjection::Response(parts) => Some(parts.body),
+            _ => None,
+        }
+    }
 }
 
 impl NativeReadRuntimeHandle {
