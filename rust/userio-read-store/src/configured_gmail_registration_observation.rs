@@ -36,6 +36,9 @@ fn observed_account(
 ) -> Result<String, ConfiguredGmailRegistrationError> {
     use ConfiguredGmailRegistrationError::*;
     let facts = owner.current_identity(store).map_err(Owner)?;
+    if !userio_core::gmail_role_aliases::is_literal_named_himalaya_alias(alias.as_str()) {
+        return Err(Incompatible);
+    }
     let mut statement = store
         .connection
         .prepare(REGISTERED_GMAIL_QUERY)
@@ -99,7 +102,7 @@ mod tests {
             CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT);
             INSERT INTO users VALUES('fictional-owner','fixture-display','owner');
             INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
-            INSERT INTO provider_accounts VALUES('fictional-owner','account','gmail',1,1,'himalaya:fixture'),('other','foreign','gmail',1,1,'himalaya:fixture'),('fictional-owner','fallback','gmail',1,1,'other');
+            INSERT INTO provider_accounts VALUES('fictional-owner','account','gmail',1,1,'himalaya:fixture'),('other','foreign','gmail',1,1,'himalaya:fixture'),('fictional-owner','fallback','gmail',1,1,'other'),('fictional-owner','reserved','gmail',1,1,'himalaya:default'),('fictional-owner','uppercase','gmail',1,1,'himalaya:Default');
             PRAGMA query_only=ON;").unwrap();
         let store = ReadStore { connection };
         let verified = store
@@ -109,7 +112,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        let aliases = parse_alias_file(b"fixture\nmissing\n").ok().unwrap();
+        let aliases = parse_alias_file(b"fixture\nmissing\ndefault\nDefault\n").ok().unwrap();
         let receipt = verified
             .observe_configured_gmail_registration(&store, &aliases.ordered()[0])
             .ok()
@@ -120,6 +123,13 @@ mod tests {
         assert!(verified
             .observe_configured_gmail_registration(&store, &aliases.ordered()[1])
             .is_err());
+        assert!(matches!(
+            verified.observe_configured_gmail_registration(&store, &aliases.ordered()[2]),
+            Err(ConfiguredGmailRegistrationError::Incompatible)
+        ));
+        assert!(verified
+            .observe_configured_gmail_registration(&store, &aliases.ordered()[3])
+            .is_ok());
         store.connection.execute_batch("PRAGMA query_only=OFF; INSERT INTO provider_accounts VALUES('fictional-owner','duplicate','gmail',1,1,'himalaya:fixture'); PRAGMA query_only=ON;").unwrap();
         assert!(matches!(
             receipt.recheck_same_registration(),

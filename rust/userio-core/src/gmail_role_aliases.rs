@@ -37,6 +37,23 @@ fn splitline(c: char) -> bool {
             | '\u{2029}'
     )
 }
+fn valid_alias(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+/// Exact named-account selection for pinned Himalaya 2.0.0. Its
+/// pimalaya-config 0.1.1 TomlConfig::take_account(Some("default")) selects
+/// the marked default account rather than the literal alias. Keep the
+/// lexical list parser unchanged; refuse only that reserved child selector
+/// at actual named-account binding boundaries.
+pub fn is_literal_named_himalaya_alias(value: &str) -> bool {
+    valid_alias(value) && value != "default"
+}
+
 pub fn parse_alias_file(bytes: &[u8]) -> Result<GmailAliases, ()> {
     if bytes.len() > 64 * 1024 {
         return Err(());
@@ -49,13 +66,7 @@ pub fn parse_alias_file(bytes: &[u8]) -> Result<GmailAliases, ()> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !(1..=64).contains(&line.len())
-            || !line.as_bytes()[0].is_ascii_alphanumeric()
-            || !line
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            || !seen.insert(line)
-        {
+        if !valid_alias(line) || !seen.insert(line) {
             return Err(());
         }
         aliases.push(GmailAlias(line.to_owned()));

@@ -140,11 +140,10 @@ impl GmailAccountListCustody {
         alias: &userio_core::gmail_role_aliases::GmailAlias,
     ) -> Result<bool, CustodyError> {
         self.recheck()?;
-        Ok(self
-            .aliases
-            .ordered()
-            .iter()
-            .any(|selected| selected == alias))
+        Ok(
+            userio_core::gmail_role_aliases::is_literal_named_himalaya_alias(alias.as_str())
+                && self.aliases.ordered().iter().any(|selected| selected == alias),
+        )
     }
     pub(super) fn select_fixed() -> Result<Self, CustodyError> {
         let root =
@@ -187,13 +186,20 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let file = dir.join("gmail-accounts.txt");
-        fs::write(&file, b"# fixture\nother\ngmail\n").unwrap();
+        fs::write(&file, b"# fixture\nother\ngmail\ndefault\nDefault\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let path = CString::new(root.as_os_str().as_bytes()).unwrap();
         let fd = open_path_at(libc::AT_FDCWD, &path, true).unwrap();
         let observed = read_leaf(fd, &root).unwrap();
-        assert_eq!(observed.aliases.ordered().len(), 2);
+        assert_eq!(observed.aliases.ordered().len(), 4);
         assert!(observed.recheck().is_ok());
+        // Lexical list retains its order, but the pinned child reserves the
+        // exact lowercase selector. It must not be bound as a named mailbox.
+        let aliases = observed.aliases.ordered();
+        assert!(!observed.contains_selected_alias(&aliases[2]).unwrap());
+        for index in [0, 1, 3] {
+            assert!(observed.contains_selected_alias(&aliases[index]).unwrap());
+        }
         fs::write(&file, b"gmail\ngmail\n").unwrap();
         assert!(observed.recheck().is_err());
         let fd = open_path_at(libc::AT_FDCWD, &path, true).unwrap();

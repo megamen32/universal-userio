@@ -26,11 +26,9 @@ pub struct ConfiguredHimalayaProcess {
 
 impl ConfiguredHimalayaProcess {
     pub fn from_existing_config(account: &str, mailbox: &str) -> Result<Self, &'static str> {
-        // Exact existing Python [A-Za-z0-9][A-Za-z0-9_-]{0,63}.
-        if !(1..=64).contains(&account.len())
-            || !account.as_bytes()[0].is_ascii_alphanumeric()
-            || !account.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        {
+        // Exact legacy lexical form plus the pinned child's reserved
+        // default selector. This boundary cannot prove the marked default.
+        if !userio_core::gmail_role_aliases::is_literal_named_himalaya_alias(account) {
             return Err("invalid Himalaya account");
         }
         Ok(Self { account: account.to_owned(), mailbox: mailbox.to_owned() })
@@ -228,6 +226,14 @@ mod tests {
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].message_id, "fixture-1");
         assert_eq!(result.messages[1].message_id, "fixture-9");
+    }
+
+    #[test]
+    fn pinned_default_selector_cannot_be_a_literal_configured_account() {
+        assert!(ConfiguredHimalayaProcess::from_existing_config("default", "Inbox").is_err());
+        for alias in ["Default", "DEFAULT", "default-1", "fixture"] {
+            assert!(ConfiguredHimalayaProcess::from_existing_config(alias, "Inbox").is_ok());
+        }
     }
 
     #[test]
