@@ -159,3 +159,62 @@ def test_real_fictional_restore_drill_is_exclusive_durable_and_retry_refusal(tmp
     with pytest.raises(RuntimeError): mod.restore_drill(backup,restore_dir)
     assert backup.read_bytes()==before and target.read_bytes()==before
     with pytest.raises(RuntimeError): mod.restore_drill(backup,backup_dir)
+
+
+def test_operator_stage_rehearsal_requires_real_closed_backup_binary_and_receipt(tmp_path, monkeypatch):
+    import hashlib
+    mod = load_module()
+    for name in ("source", "stage", "evidence", "binary"):
+        (tmp_path / name).mkdir(mode=0o700)
+    backup = tmp_path / "source" / "fictional.sqlite"
+    with sqlite3.connect(backup) as db:
+        db.execute("CREATE TABLE fixture_only(id INTEGER PRIMARY KEY)")
+        db.execute("PRAGMA user_version=7")
+    db.close()
+    backup.chmod(0o600)
+    digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+    binary = tmp_path / "binary" / "native"
+    binary.write_bytes(b"\x7fELFfictional")
+    binary.chmod(0o755)
+    binary_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    manifest = tmp_path / "binary" / "manifest.txt"
+    manifest.write_text("sqlite_binding=libsqlite3-sys@0.35.0\nsqlite_linkage=static\nsqlite_runtime_metadata=compatible\nnative_server_sha256=" + binary_digest + "\n")
+    manifest.chmod(0o600)
+    plan = mod.plan_from_baseline(baseline(), expected_container=BACKEND, target_revision=REVISION)
+    called = []
+
+    def fixture_run(args, **kw):
+        called.append(args)
+        assert args[1] == "--rehearse-staged-writer"
+        assert not kw["env"].get("USERIO_DB_PATH")
+        stage = tmp_path / "stage" / "native-writer-restore.sqlite3"
+        checked = tmp_path / "evidence" / "backup-1.sqlite3"
+        for target in (stage, checked):
+            shutil.copyfile(backup, target)
+            target.chmod(0o600)
+        with sqlite3.connect(checked) as db:
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        receipt = tmp_path / "evidence" / "receipt-1.json"
+        receipt.write_text(json.dumps({"version": 1, "backup": checked.name, "backup_sha256": digest,
+                                       "bytes": checked.stat().st_size, "page_count": pages, "page_size": page_size,
+                                       "quick_check": ["ok"]}))
+        receipt.chmod(0o600)
+        return subprocess.CompletedProcess(args, 0, json.dumps({"status":"incomplete","writer_activated":False,
+            "schema_marker":7, "missing":["WritableCustody"]}), "")
+
+    monkeypatch.setattr(subprocess, "run", fixture_run)
+    kwargs = dict(binary=binary, binary_manifest=manifest, binary_sha256=binary_digest, backup=backup,
+                  backup_sha256=digest, stage_directory=tmp_path / "stage", evidence_directory=tmp_path / "evidence")
+    with pytest.raises(RuntimeError):
+        mod.run_staged_writer_rehearsal(plan, **{**kwargs, "backup_sha256": "0"*64})
+    assert not called
+    result = mod.run_staged_writer_rehearsal(plan, **kwargs)
+    assert result["runtime_activation"] == "unavailable"
+    assert result["revision"] == REVISION and result["schema_marker"] == 7
+    receipt = tmp_path / "evidence" / "rehearsal-receipt.json"
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert json.loads(receipt.read_text())["binary_sha256"] == binary_digest
+    with pytest.raises(RuntimeError):
+        mod.run_staged_writer_rehearsal(plan, **kwargs)
+    assert len(called) == 1
