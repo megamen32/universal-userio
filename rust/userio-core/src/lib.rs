@@ -62,6 +62,7 @@ mod live_history_header;
 mod archive_wav;
 mod archive_timeline;
 mod connector_capabilities;
+mod connector_registry_config_metadata;
 // Shared pure comparison only; never a verifier or permission.
 pub mod ascii_compare;
 // Unactivated inbound configured-credential match and route contract.
