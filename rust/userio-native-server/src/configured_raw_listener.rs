@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use userio_native_server::{InFlightRequests, Reply};
-use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply};
+use userio_read_store::{NativeConfiguredMetadataTransport, NativeReadReply, NativeWebSessionReply};
 
 #[path = "receiver_finally.rs"]
 mod receiver_finally;
@@ -138,6 +138,19 @@ fn frame_raw_response(
     result
 }
 
+fn raw_web_session_response(reply:NativeWebSessionReply)->Vec<u8> {
+    match reply {
+        NativeWebSessionReply::Redirect{location,cookie} if location.starts_with('/') && !location.starts_with("//")
+            && location.is_ascii() && !location.chars().any(char::is_control)
+            && cookie.is_ascii() && !cookie.chars().any(char::is_control) => {
+            format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nSet-Cookie: {cookie}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").into_bytes()
+        }
+        NativeWebSessionReply::InvalidHtml(body)=>frame_raw_response(401,"Unauthorized","text/html; charset=utf-8",body,false),
+        NativeWebSessionReply::Json(reply)=>raw_response(reply_from_read(reply),false),
+        _=>raw_response(Reply{status:503,body:serde_json::json!({"error":"login service unavailable"})},false),
+    }
+}
+
 fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream) {
     if stream.set_nonblocking(false).is_err() {
         return;
@@ -147,7 +160,9 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             if STOP.load(Ordering::Relaxed) {
                 return;
             }
-            if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
+            if request.method()=="POST" && request.raw_target()=="/auth/session" {
+                raw_web_session_response(runtime.serve_web_session_received(request))
+            } else if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
                 raw_context_wire_response(runtime.serve_context_wire_received(request))
             } else {
                 let allow_get = matches!(request.raw_target(), "/healthz" | "/readyz");

@@ -27,6 +27,14 @@ use raw_http_head::{
 pub struct NativeConfiguredMetadataTransport {
     runtime: TransportRuntime,
 }
+/// Exact one-response browser session result. No Debug: the redirect cookie
+/// carries the newly issued authenticated session credential.
+pub enum NativeWebSessionReply {
+    Redirect { location:String, cookie:String },
+    InvalidHtml(Vec<u8>),
+    Json(NativeReadReply),
+}
+
 enum TransportRuntime {
     Read(PrivateCombinedReadRuntime),
     #[cfg(all(
@@ -85,14 +93,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -229,6 +237,22 @@ impl NativeConfiguredMetadataTransport {
     /// always receives the private admission outcome (including refusal),
     /// never falls back to another method/principal/route. Bodyless requests
     /// delegate to the unchanged configured metadata dispatch.
+    pub fn serve_web_session_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
+        let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"login service unavailable"})});
+        if !std::ptr::eq(self,request.transport) {
+            return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
+        }
+        let RawDispatch::WebSessionLogin(pending)=request.request else {return unavailable();};
+        match &self.runtime {
+            TransportRuntime::Read(_)=>unavailable(),
+            #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+            TransportRuntime::Staged{primary,..}=>match primary.try_borrow_mut() {
+                Ok(mut stage)=>stage.with_primary(|store,writer|password_login::serve_web_session(pending,store,writer)).unwrap_or_else(|_|unavailable()),
+                Err(_)=>unavailable(),
+            },
+        }
+    }
+
     pub fn serve_dispatch_received(
         &self,
         request: NativeConfiguredDispatchRequest<'_, '_>,
@@ -244,6 +268,7 @@ impl NativeConfiguredMetadataTransport {
                 transport: request.transport,
                 head,
             }),
+            RawDispatch::WebSessionLogin(_) => Some(NativeReadReply{status:503,body:json!({"error":"web session response required"})}),
             RawDispatch::PasswordLogin(pending) => Some(match &self.runtime {
                 TransportRuntime::Read(_) => NativeReadReply {status:503,body:json!({"error":"login service unavailable"})},
                 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]

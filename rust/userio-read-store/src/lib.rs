@@ -332,7 +332,7 @@ pub fn audited_writer_sqlite_compiled_check() -> bool {
 pub use read_process_startup::{read_current_process_startup, ProcessSelectedReadStartup};
 #[cfg(all(unix, feature = "raw-http-transport"))]
 pub use read_process_startup::raw_configured_transport::{
-    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest,
+    NativeConfiguredDispatchRequest, NativeConfiguredMetadataTransport, NativeConfiguredRequest, NativeWebSessionReply,
 };
 // Pure reported read-core prerequisites; never a readiness transition.
 #[allow(dead_code)]

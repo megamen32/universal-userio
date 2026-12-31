@@ -35,6 +35,7 @@ enum BodyPolicy {
     Empty,
     PrimaryMcp,
     PasswordLogin,
+    WebSessionLogin,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -156,6 +157,7 @@ fn parse_head_for(
         match policy {
             BodyPolicy::PrimaryMcp if method!="POST" || target!="/mcp" => return Err(UnsupportedRoute),
             BodyPolicy::PasswordLogin if method!="POST" || target!="/auth/login" => return Err(UnsupportedRoute),
+            BodyPolicy::WebSessionLogin if method!="POST" || target!="/auth/session" => return Err(UnsupportedRoute),
             _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
@@ -200,14 +202,14 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
                         normalized
                             .parse::<usize>()
                             .ok()
-                            .filter(|length| (1..=if policy==BodyPolicy::PasswordLogin {MAX_PASSWORD_LOGIN_BODY} else {MAX_PRIMARY_MCP_BODY}).contains(length))
+                            .filter(|length| (1..=if policy==BodyPolicy::PrimaryMcp {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
                             .ok_or(UnsupportedBody)?
                     }
                     _ => return Err(UnsupportedBody),
@@ -239,7 +241,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -472,6 +474,7 @@ pub(super) enum RawDispatch<'s> {
     Metadata(RawRequestHead),
     Primary(PendingPrimaryMcp<'s>),
     PasswordLogin(PendingPrimaryMcp<'s>),
+    WebSessionLogin(PendingPrimaryMcp<'s>),
 }
 
 pub(super) fn receive_dispatch_raw(
@@ -495,6 +498,11 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PasswordLogin)?;
         if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
         Ok(RawDispatch::PasswordLogin(PendingPrimaryMcp {stream,deadline,pending}))
+    } else if head.starts_with(b"POST /auth/session HTTP/1.1\r\n") ||
+        head.starts_with(b"POST /auth/session HTTP/1.0\r\n") {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WebSessionLogin)?;
+        if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
+        Ok(RawDispatch::WebSessionLogin(PendingPrimaryMcp {stream,deadline,pending}))
     } else {
         let bytes = bodyless_head(head, prefix)?;
         if Instant::now() >= deadline {
