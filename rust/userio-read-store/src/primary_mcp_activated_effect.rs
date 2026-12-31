@@ -14,8 +14,8 @@ use crate::{
         apply_primary_configured_mark_seen, apply_primary_stored_mark_seen, PrimaryMarkSeenError,
     },
     ordinary_stored_history::enrichment::completion::{
-        apply_primary_configured_conversation_get, apply_primary_stored_conversation_get,
-        ConversationGetError,
+        apply_primary_configured_conversation_get, apply_primary_stored_channels_read_chat,
+        apply_primary_stored_conversation_get, ConversationGetError,
     },
     primary_approved_replay::{
         apply_primary_configured_approved_replay, apply_primary_stored_approved_replay,
@@ -214,6 +214,17 @@ pub(super) fn execute(
             apply_primary_configured_draft_delete,
             draft_mutation_error
         ),
+        PrimaryWriteOperation::ChannelsReadChat => match pair {
+            PrimaryPrincipalPair::Stored(outer, inner) => {
+                let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                    .ok_or(Unavailable)?;
+                apply_primary_stored_channels_read_chat(
+                    writer, store, bearer, outer, inner, args, clock,
+                )
+                .map_err(conversation_get_error)
+            }
+            PrimaryPrincipalPair::Configured(..) => Err(Unavailable),
+        },
         PrimaryWriteOperation::ConversationGet => match pair {
             PrimaryPrincipalPair::Stored(outer, inner) => {
                 let bearer = crate::bearer_header_text::stored_bearer_text(authorization)

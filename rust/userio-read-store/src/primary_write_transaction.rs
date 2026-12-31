@@ -35,13 +35,24 @@ pub(crate) enum PrimaryWriteOperation {
     WorkspaceFail,
     DeleteLocalConversation,
     ConversationGet,
+    ChannelsReadChat,
     MessagesApprovedReplay,
 }
 impl PrimaryWriteOperation {
     // Legacy mark_seen and local conversation deletion are read-capability mutations; the stored
     // restriction tail still excludes all read-only/delegated tokens.
     pub(crate) fn requires_send(self) -> bool {
-        !matches!(self, Self::MarkSeen | Self::WorkspaceClaim | Self::WorkspaceRenew | Self::WorkspaceComplete | Self::WorkspaceFail | Self::DeleteLocalConversation | Self::ConversationGet)
+        !matches!(
+            self,
+            Self::MarkSeen
+                | Self::WorkspaceClaim
+                | Self::WorkspaceRenew
+                | Self::WorkspaceComplete
+                | Self::WorkspaceFail
+                | Self::DeleteLocalConversation
+                | Self::ConversationGet
+                | Self::ChannelsReadChat
+        )
     }
     pub(crate) fn tool(self) -> &'static str {
         match self {
@@ -64,6 +75,7 @@ impl PrimaryWriteOperation {
             Self::WorkspaceFail => "userio.workspace.fail",
             Self::DeleteLocalConversation => "userio.conversation.delete_local",
             Self::ConversationGet => "userio.conversation.get",
+            Self::ChannelsReadChat => "userio.channels.read",
             Self::MessagesApprovedReplay => "userio.messages.send",
         }
     }
@@ -121,6 +133,7 @@ fn stage_primary_draft_lifecycle(
             | PrimaryWriteOperation::DraftStatus
             | PrimaryWriteOperation::DraftReconcile
             | PrimaryWriteOperation::ConversationGet
+            | PrimaryWriteOperation::ChannelsReadChat
             | PrimaryWriteOperation::MessagesApprovedReplay
             | PrimaryWriteOperation::DraftUpdate
     ) {

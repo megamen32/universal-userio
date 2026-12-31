@@ -37,6 +37,21 @@ pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
         "userio.workspace.fail" => Some(PrimaryWriteOperation::WorkspaceFail),
         "userio.conversation.delete_local" => Some(PrimaryWriteOperation::DeleteLocalConversation),
         "userio.conversation.get" => Some(PrimaryWriteOperation::ConversationGet),
+        "userio.channels.read"
+            if request
+                .pointer("/params/arguments/chat_id")
+                .is_some_and(|v| {
+                    !v.is_null()
+                        && v.as_str().is_none_or(|s| {
+                            !s.trim_matches(|c: char| {
+                                c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+                            })
+                            .is_empty()
+                        })
+                }) =>
+        {
+            Some(PrimaryWriteOperation::ChannelsReadChat)
+        }
         "userio.messages.send" => Some(PrimaryWriteOperation::MessagesApprovedReplay),
         _ => None,
     }
@@ -121,6 +136,10 @@ pub(super) fn serve_write(
 ) -> Result<NativeReadReply, NativeReadReply> {
     if select_write(request) != Some(operation) {
         return Err(invalid_frame());
+    }
+    let mut ignored_fields = Vec::new();
+    if operation == PrimaryWriteOperation::ChannelsReadChat && pair.is_configured() {
+        return Err(super::forbidden());
     }
     let (normalized_patch, searched_fields) = match operation {
         PrimaryWriteOperation::TriageSet => (
@@ -228,6 +247,23 @@ pub(super) fn serve_write(
             crate::primary_draft_mutation::parse_delete(args).map_err(|_| invalid_frame())?;
             (args.clone(), "draft_id")
         }
+        PrimaryWriteOperation::ChannelsReadChat => {
+            use crate::mcp_channels_read_plain::{parse_stored_chat_read, PlainReadError};
+            let (args, ignored) = userio_core::primary_mcp_arguments::normalize_tool_call(
+                request,
+                userio_core::StoredRestrictionScope::PersonalFull,
+            )
+            .map_err(|_| invalid_frame())?;
+            ignored_fields = ignored;
+            match parse_stored_chat_read(&args) {
+                Ok(_)=>(),
+                Err(PlainReadError::Invalid(reason))=>return tool_response(
+                    request,operation.tool(),"channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
+                    json!({"ok":false,"error":reason}),&ignored_fields,compact),
+                Err(PlainReadError::Unsupported)|Err(PlainReadError::Unavailable)=>return Err(unavailable()),
+            }
+            (args,"channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images")
+        }
         PrimaryWriteOperation::ConversationGet => {
             let args = request
                 .pointer("/params/arguments")
@@ -253,9 +289,14 @@ pub(super) fn serve_write(
             (args.clone(), "source, message_id")
         }
         PrimaryWriteOperation::WorkspaceClaim => {
-            let args=request.pointer("/params/arguments").ok_or_else(invalid_frame)?;
-            workspace_claim::parse_claim(args).map_err(|_|invalid_frame())?;
-            (args.clone(),"worker_id, lease_seconds, after, telegram_direct_only")
+            let args = request
+                .pointer("/params/arguments")
+                .ok_or_else(invalid_frame)?;
+            workspace_claim::parse_claim(args).map_err(|_| invalid_frame())?;
+            (
+                args.clone(),
+                "worker_id, lease_seconds, after, telegram_direct_only",
+            )
         }
         PrimaryWriteOperation::WorkspaceRenew | PrimaryWriteOperation::WorkspaceComplete | PrimaryWriteOperation::WorkspaceFail => {
             let args=request.pointer("/params/arguments").ok_or_else(invalid_frame)?;
@@ -338,7 +379,7 @@ pub(super) fn serve_write(
             operation.tool(),
             searched_fields,
             json!({"ok":false,"error":if operation.requires_send() {"send_capability_disabled"} else {"read_capability_disabled"}}),
-            &[],
+            &ignored_fields,
             compact,
         );
     }
@@ -353,7 +394,7 @@ pub(super) fn serve_write(
             operation.tool(),
             searched_fields,
             json!({"ok":false,"error":"exact_confirmation_required"}),
-            &[],
+            &ignored_fields,
             compact,
         );
     }
@@ -369,7 +410,7 @@ pub(super) fn serve_write(
             operation.tool(),
             searched_fields,
             json!({"ok":true,"conversation":null}),
-            &[],
+            &ignored_fields,
             compact,
         );
     }
@@ -405,7 +446,7 @@ pub(super) fn serve_write(
         operation.tool(),
         searched_fields,
         body,
-        &[],
+        &ignored_fields,
         compact,
     )
 }

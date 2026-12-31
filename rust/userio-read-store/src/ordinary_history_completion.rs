@@ -258,6 +258,7 @@ fn ordinary_projection(
     store: &ReadStore,
     owner: &crate::AdmittedOwner<'_>,
     id: &str,
+    operation: crate::primary_write_transaction::PrimaryWriteOperation,
 ) -> Result<Value, ConversationGetError> {
     use crate::workspace_chat_policy::ReadCapabilityFact;
     let snapshot = store.connection.unchecked_transaction()?;
@@ -328,7 +329,7 @@ fn ordinary_projection(
     if !crate::primary_write_transaction::operation_capability_enabled(
         &snapshot,
         owner.user_id(),
-        crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet,
+        operation,
     )? {
         return Err(crate::primary_write_transaction::PrimaryWriteError::ReadDisabled.into());
     }
@@ -351,13 +352,108 @@ pub(crate) fn apply_primary_stored_conversation_get(
     outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
     inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
     args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, ConversationGetError> {
+    let (id, ignored) = parse_conversation_get(args)?;
+    apply_stored_conversation_detail(
+        connection,
+        store,
+        bearer,
+        outer,
+        inner,
+        id,
+        ignored,
+        crate::primary_write_transaction::PrimaryWriteOperation::ConversationGet,
+        clock,
+    )
+}
+
+/// Actual stored chat read uses the legacy channels.read tail, not a
+/// substituted conversation.get grant. The owner expiry/readback is identical.
+pub(crate) fn apply_primary_stored_channels_read_chat(
+    connection: &mut Connection,
+    store: &ReadStore,
+    bearer: &str,
+    outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    args: &Value,
+    clock: impl FnMut() -> f64,
+) -> Result<Value, ConversationGetError> {
+    use crate::mcp_channels_read_plain::{
+        parse_stored_chat_read, stored_adapter_source_matches, stored_read_media_delivery,
+    };
+    use crate::primary_write_transaction::PrimaryWriteOperation::ChannelsReadChat;
+    let input = parse_stored_chat_read(args).map_err(|_| ConversationGetError::Invalid)?;
+    // Legacy StoredChannelAdapter invokes conversation() (and owner expiry)
+    // before checking its source and canonical ignored chat.
+    let mut result = apply_stored_conversation_detail(
+        connection,
+        store,
+        bearer,
+        outer,
+        inner,
+        input.id,
+        false,
+        ChannelsReadChat,
+        clock,
+    )?;
+    let chat = result
+        .get_mut("conversation")
+        .ok_or(ConversationGetError::Unavailable)?;
+    if chat.is_null() {
+        return Ok(json!({"ok":false,"error":"chat not found"}));
+    }
+    let source = chat["source"]
+        .as_str()
+        .ok_or(ConversationGetError::Unavailable)?;
+    let canonical = chat["id"]
+        .as_str()
+        .ok_or(ConversationGetError::Unavailable)?;
+    if !stored_adapter_source_matches(input.channel, source) || input.ignored.contains(&canonical) {
+        return Ok(json!({"ok":false,"error":"chat not found"}));
+    }
+    let messages = chat["messages"]
+        .as_array_mut()
+        .ok_or(ConversationGetError::Unavailable)?;
+    let mut delivery = Vec::new();
+    for message in messages.iter_mut().rev() {
+        let source = message["source"]
+            .as_str()
+            .ok_or(ConversationGetError::Unavailable)?;
+        let message_id = message["message_id"]
+            .as_str()
+            .ok_or(ConversationGetError::Unavailable)?;
+        if let Some(attachments) = message.get("attachments") {
+            let metadata = attachments
+                .as_array()
+                .ok_or(ConversationGetError::Unavailable)?;
+            delivery.extend(
+                stored_read_media_delivery(source, message_id, metadata, input.include_images)
+                    .map_err(|_| ConversationGetError::Unavailable)?,
+            );
+        }
+        let body = message["body"]
+            .as_str()
+            .ok_or(ConversationGetError::Unavailable)?;
+        message["body"] = json!(body.chars().take(65_536).collect::<String>());
+    }
+    Ok(json!({"ok":true,"chat":chat,"media_delivery":delivery}))
+}
+
+fn apply_stored_conversation_detail(
+    connection: &mut Connection,
+    store: &ReadStore,
+    bearer: &str,
+    outer: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    inner: &crate::private_stored_token::VerifiedStoredToken<'_>,
+    id: &str,
+    skip_expiry: bool,
+    operation: crate::primary_write_transaction::PrimaryWriteOperation,
     mut clock: impl FnMut() -> f64,
 ) -> Result<Value, ConversationGetError> {
     use crate::primary_write_transaction::{
         check_stored_token, execute_stored_write, PrimaryWriteError,
-        PrimaryWriteOperation::ConversationGet,
     };
-    let (id, ignored) = parse_conversation_get(args)?;
     let verify = |now| -> Result<String, ConversationGetError> {
         if outer.metadata() != inner.metadata()
             || !outer.matches_presented_bearer(bearer)
@@ -365,19 +461,19 @@ pub(crate) fn apply_primary_stored_conversation_get(
         {
             return Err(PrimaryWriteError::StoredAdmission.into());
         }
-        check_stored_token(&store.connection, outer, now, ConversationGet)?;
-        check_stored_token(&store.connection, inner, now, ConversationGet)?;
+        check_stored_token(&store.connection, outer, now, operation)?;
+        check_stored_token(&store.connection, inner, now, operation)?;
         if !crate::primary_write_transaction::operation_capability_enabled(
             &store.connection,
             outer.metadata().owner_id(),
-            ConversationGet,
+            operation,
         )? {
             return Err(PrimaryWriteError::ReadDisabled.into());
         }
         Ok(outer.metadata().owner_id().to_owned())
     };
     let expected = verify(clock())?;
-    if ignored {
+    if skip_expiry {
         return Ok(empty_conversation());
     }
     let actual = execute_stored_write(
@@ -385,7 +481,7 @@ pub(crate) fn apply_primary_stored_conversation_get(
         bearer,
         outer,
         inner,
-        ConversationGet,
+        operation,
         &mut clock,
         |tx, owner, _| selected_owner_for_get(tx, owner, id),
     )?;
@@ -394,7 +490,7 @@ pub(crate) fn apply_primary_stored_conversation_get(
     }
     let owner =
         crate::AdmittedOwner::from_admission(&actual).ok_or(ConversationGetError::Unavailable)?;
-    let result = ordinary_projection(store, &owner, id)?;
+    let result = ordinary_projection(store, &owner, id, operation)?;
     if verify(clock())? != actual {
         return Err(ConversationGetError::Unavailable);
     }
@@ -458,7 +554,7 @@ pub(crate) fn apply_primary_configured_conversation_get(
     }
     let owner =
         crate::AdmittedOwner::from_admission(&actual).ok_or(ConversationGetError::Unavailable)?;
-    let result = ordinary_projection(store, &owner, id)?;
+    let result = ordinary_projection(store, &owner, id, ConversationGet)?;
     if verify()? != actual {
         return Err(ConversationGetError::Unavailable);
     }
