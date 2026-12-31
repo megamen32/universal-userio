@@ -101,7 +101,7 @@ native_configured_primary_read() {
     response=$(timeout 5 docker exec "$name" /bin/bash -euc '
         exec 3<>/dev/tcp/127.0.0.1/"$1"
         export LC_ALL=C
-        printf "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer fictional-native-raw\r\nSec-Fetch-Site: same-origin\r\nContent-Length: %s\r\n\r\n%s" "$1" "${#2}" "$2" >&3
+        printf "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer fictional-service\r\nSec-Fetch-Site: same-origin\r\nContent-Length: %s\r\n\r\n%s" "$1" "${#2}" "$2" >&3
         cat <&3
     ' _ "$port" "$payload")
     printf '%s\n' "$response" | python3 -c '
@@ -141,7 +141,7 @@ PYTHON
         --security-opt no-new-privileges \
         --mount "type=bind,src=$fixture,dst=/fixture.sqlite,readonly" \
         -e USERIO_DB_PATH=/fixture.sqlite -e USERIO_HOST=127.0.0.1 -e USERIO_PORT="$port" \
-        -e USERIO_API_TOKEN=fictional-native-raw -e 'USERIO_INBOUND_CONNECTORS=[]' \
+        -e USERIO_API_TOKEN=fictional-service -e 'USERIO_INBOUND_CONNECTORS=[]' \
         "$image" >/dev/null
     found=''
     for _ in $(seq 30); do
@@ -157,7 +157,7 @@ PYTHON
     '
     native_request 200 /healthz '{"status":"ok","service":"userio-native-server"}'
     native_request 503 /readyz '{"status":"unavailable","error":"dependencies_unavailable"}'
-    native_request 200 /v1/connection-principal '{"user_id":"fictional-configured-owner","username":"fictional-owner","can_manage":false}' 'Bearer fictional-native-raw'
+    native_request 200 /v1/connection-principal '{"user_id":"fictional-configured-owner","username":"fictional-owner","can_manage":false}' 'Bearer fictional-service'
     native_request 503 /v1/connection-principal '{"error":"read service unavailable"}' 'Bearer fictional-wrong'
     native_configured_primary_read
     docker stop --time 5 "$name" >/dev/null
