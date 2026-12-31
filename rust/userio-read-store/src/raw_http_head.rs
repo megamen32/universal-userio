@@ -19,6 +19,7 @@ const HEAD_DEADLINE: Duration = Duration::from_secs(2);
 // Private ordinary MCP read/control frames only; this deliberately does not
 // claim the legacy large-upload body ceiling or a public upload receiver.
 const MAX_PRIMARY_MCP_BODY: usize = 1_048_576;
+const MAX_PASSWORD_LOGIN_BODY: usize = 16_384;
 const MCP_SINGLETON_HEADERS: &[&str] = &[
     "origin",
     "content-type",
@@ -33,6 +34,7 @@ const MCP_SINGLETON_HEADERS: &[&str] = &[
 enum BodyPolicy {
     Empty,
     PrimaryMcp,
+    PasswordLogin,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -151,8 +153,10 @@ fn parse_head_for(
         {
             return Err(Malformed);
         }
-        if policy == BodyPolicy::PrimaryMcp && (method != "POST" || target != "/mcp") {
-            return Err(UnsupportedRoute);
+        match policy {
+            BodyPolicy::PrimaryMcp if method!="POST" || target!="/mcp" => return Err(UnsupportedRoute),
+            BodyPolicy::PasswordLogin if method!="POST" || target!="/auth/login" => return Err(UnsupportedRoute),
+            _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
         let mut host = None;
@@ -196,14 +200,14 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
                         normalized
                             .parse::<usize>()
                             .ok()
-                            .filter(|length| (1..=MAX_PRIMARY_MCP_BODY).contains(length))
+                            .filter(|length| (1..=if policy==BodyPolicy::PasswordLogin {MAX_PASSWORD_LOGIN_BODY} else {MAX_PRIMARY_MCP_BODY}).contains(length))
                             .ok_or(UnsupportedBody)?
                     }
                     _ => return Err(UnsupportedBody),
@@ -214,7 +218,7 @@ fn parse_head_for(
             {
                 return Err(UnsupportedBody);
             }
-            if policy == BodyPolicy::PrimaryMcp {
+            if policy != BodyPolicy::Empty {
                 if let Some(index) = MCP_SINGLETON_HEADERS
                     .iter()
                     .position(|known| name.eq_ignore_ascii_case(known))
@@ -235,7 +239,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -368,7 +372,12 @@ fn parse_primary_mcp_head(
     prefix: Vec<u8>,
     host: &str,
 ) -> Result<PrimaryMcpHeadAndPrefix, RawHeadError> {
-    let (head, declared_len) = parse_head_for(head, host, BodyPolicy::PrimaryMcp)?;
+    parse_pending_body_head(head,prefix,host,BodyPolicy::PrimaryMcp)
+}
+
+fn parse_pending_body_head(head:Vec<u8>,prefix:Vec<u8>,host:&str,policy:BodyPolicy)
+    -> Result<PrimaryMcpHeadAndPrefix,RawHeadError> {
+    let (head, declared_len) = parse_head_for(head, host, policy)?;
     if prefix.len() > declared_len {
         return Err(RawHeadError::TrailingBytes);
     }
@@ -462,6 +471,7 @@ impl PendingPrimaryMcp<'_> {
 pub(super) enum RawDispatch<'s> {
     Metadata(RawRequestHead),
     Primary(PendingPrimaryMcp<'s>),
+    PasswordLogin(PendingPrimaryMcp<'s>),
 }
 
 pub(super) fn receive_dispatch_raw(
@@ -480,6 +490,11 @@ pub(super) fn receive_dispatch_raw(
             deadline,
             pending,
         }))
+    } else if head.starts_with(b"POST /auth/login HTTP/1.1\r\n") ||
+        head.starts_with(b"POST /auth/login HTTP/1.0\r\n") {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::PasswordLogin)?;
+        if Instant::now() >= deadline { return Err(RawHeadError::Deadline); }
+        Ok(RawDispatch::PasswordLogin(PendingPrimaryMcp {stream,deadline,pending}))
     } else {
         let bytes = bodyless_head(head, prefix)?;
         if Instant::now() >= deadline {
