@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_secretary_call_readback_binding;
+use voice_secretary_call_readback_binding::voice_secretary_call_readback;
 mod voice_engine_plan_binding;
 use voice_engine_plan_binding::voice_engine_plan;
 mod voice_worker_boot_route_binding;
@@ -1189,6 +1191,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_secretary_call_readback, module)?)?;
     module.add_function(wrap_pyfunction!(voice_engine_plan, module)?)?;
     module.add_class::<NativeVoiceWorkerBootRoute>()?;
     module.add_function(wrap_pyfunction!(voice_worker_boot_route, module)?)?;
