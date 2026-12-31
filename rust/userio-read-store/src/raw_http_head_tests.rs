@@ -284,7 +284,7 @@ fn actual_dispatch_keeps_primary_head_and_body_or_old_bodyless_metadata() {
     let (mut stream, _) = listener.accept().unwrap();
     match receive_dispatch_raw(&mut stream).unwrap() {
         RawDispatch::Primary(pending) => assert_eq!(pending.read_body().unwrap().body(), body),
-        RawDispatch::Metadata(_) => panic!("exact primary POST was classified as metadata"),
+        _ => panic!("exact primary POST was not classified as primary"),
     }
     drop(stream);
     drop(client);
