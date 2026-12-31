@@ -107,3 +107,27 @@ def test_actual_max_messenger_history_page_reference():
         assert [m["source"]["provider_message_id"] for m in page["messages"]]==case["expected"]["ids"]
         assert page["next_cursor"]==case["expected"]["next_cursor"]
         assert page["page_limit"]==case["expected"]["page_limit"] and page["partial"] and not page["more_stored"]
+
+def test_actual_max_messenger_history_canonical_projection():
+    import json
+    from types import SimpleNamespace
+    from universal_userio.messenger_max import MaxMessengerProvider
+    root=Path(__file__).resolve().parents[1]
+    fixture=json.loads((root/"rust/userio-max-adapter/tests/fixtures/max_messenger_history_projection.json").read_text())
+    for case in fixture["cases"]:
+        class Client:
+            profile={"profile":{"contact":{"id":"fixture-self"}}}
+            def __init__(self):self.calls=[]
+            def history(self,peer,*,backward,before):
+                self.calls.append([peer,backward,before])
+                return case["rows"]
+        client=Client()
+        p=MaxMessengerProvider(SimpleNamespace(max_client=client,max_user_id="fixture-owner"))
+        scope=case["scope"]
+        p.account_ref=scope["account_ref"]
+        call=lambda:p.history(peer_id=scope["peer_id"],conversation_id=scope["conversation_id"],limit=case["limit"])
+        if case["legacy_valid"]:
+            assert call()==case["expected"],case["name"]
+        else:
+            with pytest.raises(ValueError):call()
+        assert client.calls==[case["request"]]

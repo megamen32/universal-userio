@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use std::cell::Cell;
 use userio_max_adapter::bound_history::{
-    read_bound_messenger_page, BoundHistoryError, BoundRefreshError, ExistingHistoryScope,
-    ExistingMaxHistoryClient, FixedHistoryRead, RefreshPageError,
+    read_bound_messenger_history, read_bound_messenger_page, BoundHistoryError, BoundRefreshError,
+    ExistingHistoryScope, ExistingMaxHistoryClient, FixedHistoryRead, RefreshPageError,
 };
 
 struct Fake {
@@ -202,5 +202,81 @@ fn refuse_invalid_request_page_overrun_foreign_raw_peer_and_transport_error() {
             "fixture transport"
         )))
     );
+    assert_eq!(client.calls.len(), 1);
+}
+
+#[test]
+fn actual_bound_max_messenger_history_response_is_canonical_and_safe() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "fixtures/max_messenger_history_projection.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let input = &case["scope"];
+        let scope = ExistingHistoryScope {
+            account_ref: input["account_ref"].as_str().unwrap().into(),
+            peer: input["peer_id"].as_str().unwrap().into(),
+            own_sender: "fixture-self".into(),
+        };
+        let mut client = fake(&scope, case["rows"].as_array().unwrap().clone());
+        let result = read_bound_messenger_history(
+            Some(&mut client),
+            &scope,
+            input["conversation_id"].as_str().unwrap(),
+            case["limit"].as_i64().unwrap(),
+            "",
+        );
+        assert_eq!(client.calls.len(), 1, "{}", case["name"]);
+        let r = &client.calls[0];
+        assert_eq!(
+            json!([r.peer(), r.backward(), r.before()]),
+            case["request"],
+            "{}",
+            case["name"]
+        );
+        if case["native_valid"] == true {
+            let value = result.unwrap();
+            assert_eq!(value, case["expected"], "{}", case["name"]);
+            let text = value.to_string();
+            assert!(!text.contains("synthetic-not-for-output"));
+            assert!(!text.contains("fixture.max.invalid"));
+            assert!(!text.contains("token=synthetic"));
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(BoundRefreshError::Projection(_) | BoundRefreshError::Page(_))
+                ),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn canonical_history_refuses_wrong_scope_and_strips_ambiguous_sticker_url() {
+    let scope = scope();
+    let mut client = fake(&scope, vec![]);
+    let wrong = ExistingHistoryScope {
+        own_sender: "other-fixture-owner".into(),
+        ..scope.clone()
+    };
+    assert_eq!(
+        read_bound_messenger_history(Some(&mut client), &wrong, "fixture-chat", 1, ""),
+        Err(BoundRefreshError::Bound(BoundHistoryError::ScopeMismatch))
+    );
+    assert!(client.calls.is_empty());
+
+    let mut client = fake(
+        &scope,
+        vec![json!({"id":"fixture-sticker","time":1000,
+        "text":"","attaches":[{"_type":"STICKER","stickerId":123,
+        "url":"https://i.oneme.ru/getSmile?smileId=123&smileId=124"}]})],
+    );
+    let value =
+        read_bound_messenger_history(Some(&mut client), &scope, "fixture-chat", 1, "").unwrap();
+    assert!(value["messages"][0]["media"][0].get("src").is_none());
+    assert_eq!(value["messages"][0]["media"][0]["attachment_id"], "123");
     assert_eq!(client.calls.len(), 1);
 }

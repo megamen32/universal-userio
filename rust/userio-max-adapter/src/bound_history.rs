@@ -5,6 +5,8 @@ use crate::{read_chat, read_message, truthy, ReadError, ReadTransport};
 use serde_json::Value;
 #[path = "messenger_history_page.rs"]
 mod messenger_history_page;
+#[path = "messenger_history_projection.rs"]
+mod messenger_history_projection;
 use messenger_history_page::RefreshPagePlan;
 pub use messenger_history_page::{RawMaxRefreshPage, RefreshPageError};
 
@@ -153,6 +155,7 @@ pub fn read_bound_message<C: ExistingMaxHistoryClient>(
 pub enum BoundRefreshError<E> {
     Bound(BoundHistoryError<E>),
     Page(RefreshPageError),
+    Projection(ReadError),
 }
 
 /// One existing client read for Messenger.history.refresh. The expected
@@ -178,4 +181,20 @@ pub fn read_bound_messenger_page<C: ExistingMaxHistoryClient>(
         .read_fixed(&expected_scope.peer, plan.backward(), plan.before())
         .map_err(BoundRefreshError::Bound)?;
     plan.finish(rows).map_err(BoundRefreshError::Page)
+}
+
+/// Ordinary MAX Messenger.history response over the same already-admitted
+/// client route. One bounded read, then canonical DTO projection of every
+/// selected raw row; failure returns no page or continuation cursor. This
+/// does not create connector admission, an account factory or a live route.
+pub fn read_bound_messenger_history<C: ExistingMaxHistoryClient>(
+    client: Option<&mut C>,
+    expected_scope: &ExistingHistoryScope,
+    conversation: &str,
+    limit: i64,
+    cursor: &str,
+) -> Result<Value, BoundRefreshError<C::Error>> {
+    let page = read_bound_messenger_page(client, expected_scope, conversation, limit, cursor)?;
+    messenger_history_projection::project_page(expected_scope, conversation, page)
+        .map_err(BoundRefreshError::Projection)
 }
