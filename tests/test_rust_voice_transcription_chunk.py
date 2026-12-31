@@ -1,5 +1,7 @@
 """Actual manifest worker with injected PCM chunks; no real audio or provider."""
 import importlib
+import json
+import os
 import struct
 import sys
 import types
@@ -32,12 +34,38 @@ def fixture(monkeypatch,tmp_path):
 
 
 def install_selected(monkeypatch,factory,silence=None):
-    evaluate=lambda _:None
+    def evaluate(raw):
+        request=json.loads(raw)
+        # Both cursor fixtures return text-only or refused speech, never
+        # provider-timed intervals. The timeline core receives no intervals.
+        assert request["operation"]=="archive.timeline_rows"
+        assert request["input"]=={"caller":[],"assistant":[]}
+        return json.dumps({"version":1,"request_id":request["request_id"],
+                           "ok":True,"result":{"rows":[]}}).encode()
+    def recognized_segments(value,offset,duration):
+        assert value=={"text":"fixture segment"}
+        assert duration==4/8000 and offset in (0,4/8000)
+        return [{"start":offset,"end":offset+duration,"text":"fixture segment",
+                 "timingSource":"chunk"}]
+    def artifact_write(stream,payload):
+        # The production caller owns the synthetic archive and readback;
+        # satisfy only the required native already-open stream ABI.
+        assert os.fstat(stream.fileno()).st_size==0
+        written=stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        return written
     monkeypatch.setitem(sys.modules,"_userio_core",types.SimpleNamespace(evaluate=evaluate,
-        voice_transcription_cursor=factory,voice_digital_silence=silence))
+        voice_transcription_cursor=factory,voice_digital_silence=silence,
+        archive_artifact_write=artifact_write,voice_recognized_segments=recognized_segments))
     try:gate=importlib.import_module("universal_userio.voice.agentcall_transcription_chunk")
     except ModuleNotFoundError:return
     monkeypatch.setattr(gate,"configured_read_evaluator",lambda:evaluate)
+    publication=importlib.import_module("universal_userio.voice.agentcall_transcription_publication")
+    monkeypatch.setattr(publication,"configured_read_evaluator",lambda:evaluate)
+    segments=importlib.import_module("universal_userio.voice.agentcall_transcription_segments")
+    monkeypatch.setattr(segments,"configured_read_evaluator",lambda:evaluate)
+    monkeypatch.setattr(original.transcribe,"_timeline_read_evaluator",lambda:evaluate)
 
 
 def test_actual_worker_track_cursor_preserves_independent_offsets(monkeypatch,tmp_path):
@@ -60,6 +88,7 @@ def test_actual_worker_track_cursor_preserves_independent_offsets(monkeypatch,tm
     assert [entry["start"] for entry in result["tracks"]["assistant"]["segments"]]==[0]
     assert result["status"]=="COMPLETE" and result["timelineStatus"]=="UNAVAILABLE"
     assert len(states)==2 and [state.position for state in states]==[8,4]
+    assert json.loads((manifest.parent/"transcript.json").read_text())==result
 
 
 def test_native_cursor_refusal_precedes_provider(monkeypatch,tmp_path):
@@ -71,6 +100,7 @@ def test_native_cursor_refusal_precedes_provider(monkeypatch,tmp_path):
     result=original.transcribe.transcribe_manifest(manifest,transcribe=provider)
     assert result["status"]=="INCOMPLETE" and result["error"]=="ValueError"
     provider.assert_not_called()
+    assert json.loads((manifest.parent/"transcript.json").read_text())==result
 
 
 def test_shared_native_silence_predicate_used_by_actual_live_and_archive(monkeypatch):
