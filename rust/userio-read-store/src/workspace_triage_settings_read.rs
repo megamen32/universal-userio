@@ -63,3 +63,6 @@ impl ReadStore {
 #[cfg(test)]
 #[path = "workspace_triage_settings_read_tests.rs"]
 mod tests;
+
+#[path = "workspace_triage_setting_proposal.rs"]
+pub(crate) mod proposal;

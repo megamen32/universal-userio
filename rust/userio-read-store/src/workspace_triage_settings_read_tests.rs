@@ -78,3 +78,99 @@ fn denied_before_schema_and_malformed_owner_only_refused() {
         );
     }
 }
+
+#[test]
+fn legacy_setting_proposal_preserves_missing_and_existing_revision() {
+    use super::proposal::{propose, ObservedTriage};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let default = ObservedTriage {
+        owner_id: "a",
+        send_gate: Some(true),
+        current: None,
+    };
+    let p = propose(&owner, &default, &json!({"threshold":0.5}), 123.5).unwrap();
+    assert_eq!(p.owner_id, "a");
+    assert_eq!(p.prior_revision, None);
+    assert_eq!(
+        (
+            p.enabled,
+            p.threshold,
+            p.min_confidence,
+            p.revision,
+            p.updated_at
+        ),
+        (true, 0.5, 0.65, 2, 123.5)
+    );
+    let current = json!({"enabled":false,"threshold":0.2,"min_confidence":0.9,"revision":7,"updated_at":11.25,"policy_version":"workspace-triage-v1:r7"});
+    let observed = ObservedTriage {
+        owner_id: "a",
+        send_gate: Some(true),
+        current: Some(&current),
+    };
+    let p = propose(&owner, &observed, &json!({"enabled":false}), 123.5).unwrap();
+    assert_eq!(p.owner_id, "a");
+    assert_eq!(p.prior_revision, Some(7));
+    assert_eq!(
+        (
+            p.enabled,
+            p.threshold,
+            p.min_confidence,
+            p.revision,
+            p.updated_at
+        ),
+        (false, 0.2, 0.9, 8, 123.5)
+    );
+}
+
+#[test]
+fn legacy_setting_proposal_refuses_missing_foreign_disabled_and_invalid() {
+    use super::proposal::{propose, ObservedTriage, ProposalError};
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let good = json!({"enabled":false,"threshold":0.2,"min_confidence":0.9,"revision":7,"updated_at":11.25,"policy_version":"workspace-triage-v1:r7"});
+    for (who, gate, err) in [
+        ("b", Some(true), ProposalError::ForeignObservation),
+        ("a", Some(false), ProposalError::SendDisabled),
+        ("a", None, ProposalError::SendUnverified),
+    ] {
+        let o = ObservedTriage {
+            owner_id: who,
+            send_gate: gate,
+            current: Some(&good),
+        };
+        assert_eq!(
+            propose(&owner, &o, &json!({"threshold":0.5}), 123.5).unwrap_err(),
+            err
+        );
+    }
+    let o = ObservedTriage {
+        owner_id: "a",
+        send_gate: Some(true),
+        current: Some(&good),
+    };
+    for (patch, err) in [
+        (json!({}), ProposalError::NoSettings),
+        (json!({"enabled":1}), ProposalError::Enabled),
+        (json!({"threshold":true}), ProposalError::Threshold),
+        (json!({"min_confidence":-0.1}), ProposalError::MinConfidence),
+    ] {
+        assert_eq!(propose(&owner, &o, &patch, 123.5).unwrap_err(), err);
+    }
+    assert_eq!(
+        propose(&owner, &o, &json!({"enabled":null}), 123.5).unwrap_err(),
+        ProposalError::NoSettings
+    );
+    assert_eq!(
+        propose(&owner, &o, &json!({"enabled":true}), f64::INFINITY).unwrap_err(),
+        ProposalError::InvalidTime
+    );
+    let bad = json!({"enabled":true,"threshold":1.1,"min_confidence":0.6,"revision":7,"updated_at":11.25,"policy_version":"workspace-triage-v1:r7"});
+    let o = ObservedTriage {
+        owner_id: "a",
+        send_gate: Some(true),
+        current: Some(&bad),
+    };
+    assert_eq!(
+        propose(&owner, &o, &json!({"threshold":0.5}), 123.5).unwrap_err(),
+        ProposalError::InvalidCurrent
+    );
+}
