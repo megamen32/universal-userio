@@ -805,8 +805,14 @@ pub(in super::super) fn serve_staged_primary_pending(
     policy: &SelectedAuthStartup,
     pending: PendingPrimaryMcp<'_>,
 ) -> NativeReadReply {
-    match writer.with_primary(|store, connection| {
-        finish_private_primary_mcp_pending(store, Some(connection), None, policy, pending)
+    match writer.with_primary_runtime(|runtime, connection| {
+        finish_private_primary_mcp_pending(
+            runtime.service().store(),
+            Some(connection),
+            Some(&runtime.search_text_coverage_cache),
+            policy,
+            pending,
+        )
     }) {
         Ok(Ok(reply) | Err(reply)) => reply,
         Err(_) => unavailable(),

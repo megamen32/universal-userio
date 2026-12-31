@@ -311,8 +311,17 @@ impl ActivatedPrimaryStage {
         &mut self,
         call: impl FnOnce(&ReadStore, &mut Connection) -> R,
     ) -> Result<R, StagedRehearsalError> {
+        self.with_primary_runtime(|runtime, writer| call(runtime.retained_stage_store(), writer))
+    }
+
+    /// The same activated read runtime owns the existing search coverage cache.
+    /// No secondary reader or per-request replacement is opened.
+    pub(crate) fn with_primary_runtime<R>(
+        &mut self,
+        call: impl FnOnce(&NativeReadRuntimeHandle, &mut Connection) -> R,
+    ) -> Result<R, StagedRehearsalError> {
         self.writer.recheck(Some(&self.read), false)?;
-        let result = call(self.read.runtime.retained_stage_store(), &mut self.writer.stage.connection);
+        let result = call(&self.read.runtime, &mut self.writer.stage.connection);
         self.writer.recheck(Some(&self.read), false)?;
         Ok(result)
     }
