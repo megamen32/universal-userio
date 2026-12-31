@@ -335,6 +335,23 @@ fn compatible_exists(db: &Connection, object: &Object) -> Result<bool, AuthBaseS
     Ok(true)
 }
 
+/// Read only the exact existing ordinary users/settings catalogue. Missing
+/// tables and unknown shapes are refusals, not a reason to initialize them.
+pub(crate) fn validate_existing_owner_catalogue(
+    db: &Connection,
+) -> Result<(), AuthBaseSchemaError> {
+    for name in ["users", "settings"] {
+        let object = OBJECTS
+            .iter()
+            .find(|object| object.name == name)
+            .ok_or(AuthBaseSchemaError::IncompatibleObject(name))?;
+        if !compatible_exists(db, object)? {
+            return Err(AuthBaseSchemaError::IncompatibleObject(name));
+        }
+    }
+    Ok(())
+}
+
 fn preflight_auth_base(db: &Connection) -> Result<Vec<bool>, AuthBaseSchemaError> {
     OBJECTS
         .iter()

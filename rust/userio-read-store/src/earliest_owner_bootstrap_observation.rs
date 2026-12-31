@@ -10,7 +10,7 @@ use crate::ReadStore;
 // most two earliest candidates to detect a tie instead of guessing its winner.
 // The configured setting, retained identity fields and earliest comparison
 // are all observed within this one SQLite statement snapshot.
-const EARLIEST_CONFIGURED_QUERY: &str = r#"
+pub(crate) const EARLIEST_CONFIGURED_QUERY: &str = r#"
 WITH earliest AS (
   SELECT id, created_at FROM main.users
   WHERE role='owner' COLLATE BINARY ORDER BY created_at LIMIT 2

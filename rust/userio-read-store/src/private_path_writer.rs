@@ -69,8 +69,8 @@ struct PrivatePathFacts {
     file_links: u32,
 }
 
-/// Opaque path-scoped connection; no accessor, data query, migration or
-/// effect method. Actual SQLite journaling and owner/writer admission remain
+/// Opaque path-scoped connection; no accessor, migration or effect method.
+/// A private child may retain existing-owner metadata, never a principal. Actual SQLite journaling and owner/writer admission remain
 /// separate. Dropping closes only the SQLite-owned connection.
 pub(super) struct PrivateDeploymentPathWriter {
     connection: Connection,
@@ -424,6 +424,10 @@ impl PrivateDeploymentPathWriter {
         ]
     }
 }
+
+#[path = "private_path_writer_owner.rs"]
+#[allow(dead_code)]
+mod owner_preflight;
 
 #[cfg(test)]
 #[path = "private_path_writer_tests.rs"]
