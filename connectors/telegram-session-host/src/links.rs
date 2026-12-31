@@ -22,7 +22,7 @@ const REQUESTS: usize = 256;
 const REQUESTS_PER_LINK: usize = 16;
 
 struct Running {
-    app: Arc<App>,
+    app: Arc<AccountApp>,
     reader: JoinHandle<()>,
     failing: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
@@ -66,7 +66,7 @@ impl Drop for Place {
     }
 }
 
-impl App {
+impl AccountApp {
     /// The grant goes back at once, so that the host can let the account go.
     fn stop(&self) {
         self.stopped.store(true, SeqCst);
@@ -78,7 +78,7 @@ impl App {
     }
 }
 
-fn read(app: &App, link: &str, failing: &AtomicBool) {
+fn read(app: &AccountApp, link: &str, failing: &AtomicBool) {
     let mut pause = 1;
     while !app.stopped.load(SeqCst) {
         let failed = app.poll().is_err();
@@ -125,7 +125,7 @@ impl Links {
     fn start(&self, link: &str, row: &V) -> Result<Running> {
         let text = |key: &str| Ok::<_, anyhow::Error>(row[key].as_str().context("link")?.into());
         let (claims, notices) = database(&self.file(link))?;
-        let app = Arc::new(App {
+        let app = Arc::new(AccountApp {
             client: self.client.clone(),
             host: self.host.clone(),
             host_token: self.host_token.clone(),

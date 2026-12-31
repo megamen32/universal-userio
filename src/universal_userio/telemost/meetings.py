@@ -11,6 +11,7 @@ import uuid
 
 from . import meeting_url
 from ..recording import SharedRecorder
+from ..rust_core_binding import configured_read_evaluator, evaluate_result
 from ..telemost_recorder_config import recorder_mode
 
 ROOT = Path("/var/lib/universal-userio/telemost")
@@ -121,7 +122,21 @@ class Meetings(SharedRecorder):
             record = json.loads(path.read_text())
             if record["owner"] == owner:
                 records.append(record)
-        return sorted(records, key=lambda item: item["started_at"], reverse=True)[:50]
+        # The existing loader/owner boundary above remains authoritative.
+        # Only the admitted numeric ordering keys cross the pure core ABI;
+        # original records (including all opaque fields) remain in Python.
+        evaluator=configured_read_evaluator()
+        if evaluator is None:
+            return sorted(records, key=lambda item: item["started_at"], reverse=True)[:50]
+        result=evaluate_result(evaluator,'telemost.order_metadata_times',
+                               {'started_at':[r['started_at'] for r in records]})
+        indices=result.get('indices') if type(result) is dict else None
+        if (type(result) is not dict or set(result)!={'indices'} or type(indices) is not list
+                or len(indices)!=min(len(records),50)
+                or any(type(i) is not int or i<0 or i>=len(records) for i in indices)
+                or len(set(indices))!=len(indices)):
+            raise ValueError('invalid_core_response')
+        return [records[i] for i in indices]
 
     def start(self, *, user_id, url, request_id, max_seconds=3600, confirm=None):
         # The explicit MCP call authorizes entry; ignore a stale client flag.
