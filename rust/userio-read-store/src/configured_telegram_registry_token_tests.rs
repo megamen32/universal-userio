@@ -247,3 +247,86 @@ fn strict_absolute_path_and_process_identity() {
         ));
     }
 }
+
+#[cfg(feature = "telegram-native-registry-http")]
+#[test]
+fn retained_http_constructor_accepts_only_the_fixed_same_entry() {
+    use super::http_constructor::HttpConstructorError;
+    let store = store();
+    let owner = owner(&store);
+    let account = store
+        .observe_configured_telegram_read_account(&owner, &row())
+        .unwrap();
+    let valid = json!([{"user_id":"fictional-owner","account_ref":"fictional-account",
+        "url":"https://fixture.invalid/connector/","token_file":"/fictional/not-opened"}])
+    .to_string();
+    let selected =
+        super::super::snapshot::select_process(|_| Ok(Some(OsString::from(valid.as_str()))), &[])
+            .ok()
+            .unwrap();
+    let entry = account
+        .retain_unique_registry_entry(&selected)
+        .ok()
+        .unwrap();
+    assert!(matches!(
+        entry.prepare_fixed_http_config(),
+        Err(HttpConstructorError::Custody(
+            TokenCustodyError::MissingBinding
+        ))
+    ));
+    // No protected file is opened for an invalid endpoint.
+    for endpoint in [
+        "https://fixture.invalid?query",
+        "https://u@fixture.invalid",
+        "https:///fixture.invalid",
+        "file:///fictional",
+        "http://fixture.invalid#fragment",
+    ] {
+        let raw = json!([{"user_id":"fictional-owner","account_ref":"fictional-account",
+            "url":endpoint,"token_file":"/fictional/not-opened"}])
+        .to_string();
+        let selected = super::super::snapshot::select_fictional_process_fixture(
+            |_| Ok(Some(OsString::from(raw.as_str()))),
+            &[],
+        )
+        .ok()
+        .unwrap();
+        let entry = account
+            .retain_unique_registry_entry(&selected)
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            entry.prepare_fixed_http_config(),
+            Err(HttpConstructorError::InvalidEndpoint)
+        ));
+    }
+    if current_process().uid != 0 {
+        let fixture = Fixture::new();
+        let path = fixture.write("fictional-token", b"fixture-token", 0o600);
+        let raw = json!([{"user_id":"fictional-owner","account_ref":"fictional-account",
+            "url":"https://fixture.invalid/connector/","token_file":path.to_str().unwrap()}])
+        .to_string();
+        let selected = super::super::snapshot::select_fictional_process_fixture(
+            |_| Ok(Some(OsString::from(raw.as_str()))),
+            &[],
+        )
+        .ok()
+        .unwrap();
+        let entry = account
+            .retain_unique_registry_entry(&selected)
+            .ok()
+            .unwrap();
+        assert!(entry.prepare_fixed_http_config().is_ok());
+        store
+            .connection
+            .execute_batch(
+                "PRAGMA query_only=OFF;
+            UPDATE provider_accounts SET enabled=0; PRAGMA query_only=ON;",
+            )
+            .unwrap();
+        assert!(matches!(
+            entry.prepare_fixed_http_config(),
+            Err(HttpConstructorError::Custody(TokenCustodyError::Entry(_)))
+        ));
+    }
+}

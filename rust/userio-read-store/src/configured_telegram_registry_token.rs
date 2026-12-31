@@ -324,6 +324,10 @@ impl<'account, 'store, 'owner, 'snapshot>
     }
 }
 
+#[cfg(feature = "telegram-native-registry-http")]
+#[path = "configured_telegram_registry_http.rs"]
+mod http_constructor;
+
 #[cfg(test)]
 #[path = "configured_telegram_registry_token_tests.rs"]
 mod tests;

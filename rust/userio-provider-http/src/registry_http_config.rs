@@ -4,9 +4,8 @@
 //! The existing registry config plan and independent scoped producer remain
 //! required. Endpoint and token-file reference are retained only privately,
 //! never formatted, returned, logged, or treated as an opened credential.
-use crate::http_endpoint_shape::valid_read_endpoint;
+use crate::http_endpoint_shape::registry_endpoint_shape;
 use serde_json::Value;
-use url::Url;
 
 const DEFAULT_HTTP_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_HTTP_BYTES: u64 = 20 * 1024 * 1024;
@@ -66,22 +65,7 @@ pub(crate) enum ConfigError {
 /// refuses WHATWG-only ambiguous forms that urlsplit would not identify as
 /// the same host, and preserves the exact ordinary rstrip('/') path base.
 fn endpoint_shape(raw: &str) -> Result<&str, ConfigError> {
-    let (scheme, rest) = raw.split_once("://").ok_or(ConfigError::InvalidEndpoint)?;
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-        || raw.contains('\\')
-    {
-        return Err(ConfigError::InvalidEndpoint);
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(ConfigError::InvalidEndpoint);
-    }
-    let parsed = Url::parse(raw).map_err(|_| ConfigError::InvalidEndpoint)?;
-    if !valid_read_endpoint(&parsed) {
-        return Err(ConfigError::InvalidEndpoint);
-    }
-    Ok(raw.trim_end_matches('/'))
+    registry_endpoint_shape(raw).ok_or(ConfigError::InvalidEndpoint)
 }
 
 pub(crate) fn check<'a>(
