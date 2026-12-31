@@ -25,15 +25,15 @@ pub struct ExistingMatrixReadConfig {
     pub token: String,
 }
 
-struct MatrixHttpRequest {
-    url: String,
-    timeout: Duration,
+pub(super) struct MatrixHttpRequest {
+    pub(super) url: String,
+    pub(super) timeout: Duration,
 }
-struct MatrixHttpResponse {
-    status: u16,
-    body: Vec<u8>,
+pub(super) struct MatrixHttpResponse {
+    pub(super) status: u16,
+    pub(super) body: Vec<u8>,
 }
-trait MatrixGapRunner {
+pub(super) trait MatrixGapRunner {
     fn fetch(
         &mut self,
         req: &MatrixHttpRequest,
@@ -118,7 +118,7 @@ impl MatrixGapHttpClient {
     ) -> Result<Self, MatrixHttpError> {
         let origin =
             url::Url::parse(&config.homeserver).map_err(|_| MatrixHttpError::InvalidConfig)?;
-        if !crate::http_endpoint_shape::valid_read_endpoint(&origin)
+        if !super::http_endpoint_shape::valid_read_endpoint(&origin)
             || config.token.is_empty()
             || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
             || admitted.account_ref.is_empty()
@@ -427,14 +427,14 @@ impl MatrixSyncHttpClient {
     ) -> Result<Self, MatrixHttpError> {
         Self::with_runner(config, scope, Box::new(UreqGapRunner))
     }
-    fn with_runner(
+    pub(super) fn with_runner(
         config: ExistingMatrixReadConfig,
         scope: ExistingMatrixSyncScope,
         runner: Box<dyn MatrixGapRunner>,
     ) -> Result<Self, MatrixHttpError> {
         let origin =
             url::Url::parse(&config.homeserver).map_err(|_| MatrixHttpError::InvalidConfig)?;
-        if !crate::http_endpoint_shape::valid_read_endpoint(&origin)
+        if !super::http_endpoint_shape::valid_read_endpoint(&origin)
             || config.token.is_empty()
             || config.token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
             || scope.room_ids.is_empty()

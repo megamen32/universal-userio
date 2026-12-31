@@ -898,6 +898,7 @@ dependencies = [
  "toml",
  "unicode-general-category",
  "ureq",
+ "url",
  "userio-core",
  "userio-provider-http",
 ]

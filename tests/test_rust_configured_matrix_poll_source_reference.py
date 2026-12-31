@@ -67,3 +67,40 @@ def test_actual_legacy_connector_reference_and_registered_matrix_source(tmp_path
     assert "ExistingMatrixReadConfig" in rust and "ExistingMatrixSyncScope" in rust and "MatrixSyncHttpClient::" not in rust
     assert "include_own: true" in rust and "limit: 1000" in rust
     assert "prior_sync: Some(row.cursor.clone().unwrap_or_default())" in rust and "reconciliation: row.cursor.is_none()" in rust
+
+
+def test_actual_matrix_https_and_admin_split_dns_source_fake_only():
+    import ipaddress, urllib.parse
+    tree=legacy_tree()
+    functions=[next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
+               for name in ("public_hostname","matrix_homeserver")]
+    host_re=next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="_HOST_RE" for t in n.targets))
+    calls=[];answers=["8.8.8.8"]
+    def fake_dns(host,*args,**kwargs):
+        calls.append(host)
+        return [(None,None,None,None,(ip,0)) for ip in answers]
+    env={}
+    ns={"re":re,"socket":SimpleNamespace(getaddrinfo=fake_dns,SOCK_STREAM=1),"ipaddress":ipaddress,
+        "urllib":SimpleNamespace(parse=urllib.parse),"os":SimpleNamespace(environ=env)}
+    ns["_HOST_RE"]=eval(compile(ast.Expression(host_re),"<legacy host>","eval"),ns)
+    exec(compile(ast.Module(body=functions,type_ignores=[]),"<legacy matrix endpoint>","exec"),ns)
+    assert ns["matrix_homeserver"](" https://Fixture.Invalid/ ")=="https://fixture.invalid"
+    assert calls==["fixture.invalid"]
+    answers[:]=["8.8.8.8","127.0.0.1"]
+    for raw in ("https://fixture.invalid","http://fixture.invalid","https://fixture.invalid/path","https://user@fixture.invalid"):
+        try:ns["matrix_homeserver"](raw)
+        except ValueError:pass
+        else:raise AssertionError("untrusted endpoint accepted")
+    env["USERIO_MATRIX_TRUSTED_HOSTS"]=" other, FIXTURE.LOCAL "
+    assert ns["matrix_homeserver"]("https://fixture.local")=="https://fixture.local"
+    assert "fixture.local" not in calls
+    rust=(ROOT/"rust/userio-read-store/src/configured_matrix_endpoint_binding.rs").read_text()
+    assert "USERIO_MATRIX_TRUSTED_HOSTS" in rust and "to_lowercase()" in rust
+    assert "public_address(ip)" in rust and "same_address_set" in rust
+    assert "to_socket_addrs()" in rust and "RetainedMatrixEndpoint" in rust
+    assert 'strip_prefix("https://")' in rust
+    assert "netloc != self.netloc" in rust and "self.addresses.clone()" in rust
+    assert all(term in rust for term in (".redirects(0)",".try_proxy_from_env(false)",".https_only(true)",".max_idle_connections(0)",".resolver(resolver)"))
+    assert "MAX_SYNC_BYTES + 1" in rust and "MatrixSyncHttpClient::with_runner" in rust
+    assert "../../userio-provider-http/src/matrix_gap.rs" in rust
+    assert "MissingVerifiedIngressReceipt" in rust

@@ -352,6 +352,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/search_request_params.rs',
     'rust/userio-read-store/src/configured_matrix_vault_source_tests.rs',
     'rust/userio-read-store/src/configured_matrix_vault_source.rs',
+    'rust/userio-read-store/src/configured_matrix_endpoint_binding.rs',
     'rust/userio-read-store/src/configured_matrix_poll_source_tests.rs',
     'rust/userio-read-store/src/configured_matrix_poll_source.rs',
     'rust/userio-read-store/src/bounded_context_metadata_window.rs',

@@ -340,6 +340,9 @@ impl PreparedMatrixPollRead<'_, '_, '_> {
     }
 }
 
+#[path = "configured_matrix_endpoint_binding.rs"]
+mod endpoint_binding;
+
 #[cfg(test)]
 #[path = "configured_matrix_vault_source_tests.rs"]
 mod tests;
