@@ -106,6 +106,10 @@ pub(crate) enum OrdinaryBaseObservationError {
     Storage(rusqlite::Error),
     StageFailed(OrdinaryBaseStage),
     AdditiveStageFailed(OrdinaryAdditiveStage),
+    PostBaseStageFailed(postbase::PostBaseStage),
+    PostBaseLexicalFailed(
+        crate::search_relational_base_schema::search_structure_prefix::SearchStructureError,
+    ),
     MarkerChanged,
     RollbackFailed(rusqlite::Error),
 }
@@ -389,3 +393,6 @@ impl PendingOrdinaryAdditives<'_> {
 #[cfg(test)]
 #[path = "ordinary_base_order_observation_tests.rs"]
 mod tests;
+
+#[path = "ordinary_postbase_fixed_constructor.rs"]
+pub(crate) mod postbase;

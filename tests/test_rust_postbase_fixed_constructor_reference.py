@@ -1,0 +1,40 @@
+"""Source linkage and exact legacy order; no native execution is implied."""
+from pathlib import Path
+import re
+ROOT=Path(__file__).resolve().parents[1]
+RUST=ROOT/"rust/userio-read-store/src"
+ORDER=[
+ ("IndexCleanup","stage_index_overhead_cleanup"),
+ ("ContactNames","migrate_contact_names_schema"),
+ ("SecretaryCurrentMetadata","stage_current_secretary_metadata"),
+ ("WorkspaceFlags","stage_workspace_event_flags"),
+ ("MessageReadColumns","stage_message_read_columns"),
+ ("MessageOutboxReceipt","stage_message_outbox_receipt"),
+ ("UnreadIndex","stage_message_unread_index"),
+ ("TelegramState","stage_telegram_state_schema"),
+ ("WorkspaceBatches","stage_workspace_batches_base"),
+ ("LexicalStructure","stage_search_structure_without_scalar"),
+ ("SemanticV1","stage_semantic_v1_base"),
+ ("SemanticV2","stage_semantic_v2_base"),
+ ("SemanticTriggers","stage_semantic_triggers"),
+]
+
+def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
+    parent=(RUST/"ordinary_base_order_observation.rs").read_text()
+    assert 'mod postbase;' in parent
+    text=(RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    body=text.split("fn stage_fixed_subset(",1)[1].split("pub(crate) struct PendingPostBase",1)[0]
+    assert re.findall(r"fixed!\s*\(\s*(\w+)\s*,\s*(\w+)\s*\(",body)==ORDER
+    assert "impl<'a> PendingOrdinaryAdditives<'a>" in text
+    assert "self.base.transaction" in text
+    assert ".rollback()" in text
+    assert "transaction.commit()" not in text
+    for gap in ("OwnerBootstrapAndLegacyConversion","AccountRefRecovery","IndexVersionMarker","SecretaryLegacyRowRebuild","WorkspacePolicyRowsAndMarker","WorkspaceEventBackfillAndQueueTime","ConversationSummariesMaintenance","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
+        assert "MissingPostBasePhase::"+gap in text
+
+def test_real_legacy_relative_order():
+    text=(ROOT/"src/universal_userio/store.py").read_text()
+    body=text.split("            self._data_schema()",1)[1].split("            attach_triggers(self)",1)[0]
+    phrases=["self._sqlite_index_overhead_migration()", "self._contact_names_migration()", "self._conversation_secretary_jobs_migration()", "self._workspace_policy_migration()", "ADD COLUMN direction", "ADD COLUMN sender_is_bot", '("provider_read", "INTEGER")', '("deleted_at", "REAL")', '("outbox_receipt",', "messages_unread_conversation_idx", "CREATE TABLE IF NOT EXISTS telegram_read_state", "CREATE TABLE IF NOT EXISTS telegram_history_state", "self._backfill_workspace_events()", "ADD COLUMN queued_at", "CREATE TABLE IF NOT EXISTS workspace_batches", "self.maintain_conversation_summaries()", "initialize_search(self)", "initialize_semantic_index(self)"]
+    offsets=[body.index(p) for p in phrases]
+    assert offsets==sorted(offsets)

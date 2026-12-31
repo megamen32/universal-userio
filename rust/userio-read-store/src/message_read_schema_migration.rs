@@ -1,7 +1,7 @@
 //! Private, post-base migration for ordinary message read schema only.
 //! A future existing writable initializer must own the connection. No path,
 //! production opening, data backfill, provider, send or authorization logic.
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Debug)]
 pub(crate) enum MessageReadSchemaError {
@@ -210,19 +210,34 @@ pub(crate) fn migrate_existing_message_read_schema(
     connection: &mut Connection,
 ) -> Result<MessageReadSchemaOutcome, MessageReadSchemaError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    base_shape(&transaction)?;
-    let mut added_columns = 0;
-    for &spec in READ_COLUMNS {
-        if ensure_read_column(&transaction, spec)? {
-            added_columns += 1;
-        }
-    }
-    let index_created = ensure_unread_index(&transaction)?;
+    let added_columns = stage_message_read_columns(&transaction)?;
+    let index_created = stage_message_unread_index(&transaction)?;
     transaction.commit()?;
     Ok(MessageReadSchemaOutcome {
         added_columns,
         index_created,
     })
+}
+
+/// Existing four fixed DDLs; the separate legacy outbox field belongs
+/// between these columns and the unread index in the enclosing constructor.
+pub(crate) fn stage_message_read_columns(
+    transaction: &Transaction<'_>,
+) -> Result<usize, MessageReadSchemaError> {
+    base_shape(transaction)?;
+    let mut added_columns = 0;
+    for &spec in READ_COLUMNS {
+        if ensure_read_column(transaction, spec)? {
+            added_columns += 1;
+        }
+    }
+    Ok(added_columns)
+}
+
+pub(crate) fn stage_message_unread_index(
+    transaction: &Transaction<'_>,
+) -> Result<bool, MessageReadSchemaError> {
+    ensure_unread_index(transaction)
 }
 
 // Separate earlier _data_schema metadata phase; no later read-column/index migration.

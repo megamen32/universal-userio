@@ -467,12 +467,7 @@ pub(crate) fn migrate_secretary_schema(
     Ok(result)
 }
 
-/// Stage only this exact ordinary migration in the caller's existing
-/// isolated synthetic transaction. The caller must roll back on every
-/// error and must not commit an incomplete startup prefix.
-pub(crate) fn stage_secretary_schema(
-    tx: &Transaction<'_>,
-) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
+fn require_isolated_transaction(tx: &Transaction<'_>) -> Result<(), SecretaryMigrationError> {
     if tx.is_autocommit() {
         return Err(SecretaryMigrationError::NotIsolatedTransaction);
     }
@@ -489,6 +484,28 @@ pub(crate) fn stage_secretary_schema(
             return Err(SecretaryMigrationError::NotIsolatedTransaction);
         }
     }
+    Ok(())
+}
+
+/// Only the current metadata branch: old row-copy migrations are explicitly
+/// outside the fixed-structure composition. No job rows are read or copied.
+pub(crate) fn stage_current_secretary_metadata(
+    tx: &Transaction<'_>,
+) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
+    require_isolated_transaction(tx)?;
+    if inspect(tx)?.0 != Shape::Current {
+        return Err(SecretaryMigrationError::UnsupportedSchema);
+    }
+    stage_secretary_schema(tx)
+}
+
+/// Stage only this exact ordinary migration in the caller's existing
+/// isolated synthetic transaction. The caller must roll back on every
+/// error and must not commit an incomplete startup prefix.
+pub(crate) fn stage_secretary_schema(
+    tx: &Transaction<'_>,
+) -> Result<SecretaryMigrationOutcome, SecretaryMigrationError> {
+    require_isolated_transaction(tx)?;
     let (shape, indexes) = inspect(tx)?;
     let outcome = if shape == Shape::Current {
         if !indexes.status {

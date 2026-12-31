@@ -86,6 +86,22 @@ fn stage_structure(
     Ok(())
 }
 
+/// Stage only the exact fresh structure inside a larger pending transaction.
+/// No scalar remains installed on success; on failure the enclosing caller
+/// must roll back. Never replace/remove a pre-existing registration.
+pub(crate) fn stage_search_structure_without_scalar(
+    transaction: &mut Transaction<'_>,
+) -> Result<(), SearchStructureError> {
+    let mut registered = false;
+    let staged = stage_structure(transaction, &mut registered);
+    if registered {
+        transaction
+            .remove_function("userio_search_text", 1)
+            .map_err(SearchStructureError::ScalarCleanup)?;
+    }
+    staged
+}
+
 /// Consume the caller-owned fictional transaction, always roll it back and
 /// remove only the scalar registered here. No success-as-ready variant exists.
 pub(crate) fn observe_search_structure_prefix(
