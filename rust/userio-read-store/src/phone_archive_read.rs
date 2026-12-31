@@ -355,6 +355,14 @@ mod tests {
     use serde_json::json;
     use std::{fs, os::unix::fs::PermissionsExt};
     #[test]
+    fn exact_legacy_audio_range_and_bounded_stream(){
+        assert_eq!(parse_range(None,46),Some((0,45,200)));
+        assert_eq!(parse_range(Some("bytes=1-3"),46),Some((1,3,206)));
+        assert_eq!(parse_range(Some("bytes=-2"),46),Some((44,45,206)));
+        assert_eq!(parse_range(Some("bytes=44-100"),46),Some((44,45,206)));
+        for range in ["bytes=46-","bytes=-0","bytes=4-1","bytes=1-2,3-4","bytes=-","items=1-2"]{assert_eq!(parse_range(Some(range),46),None);}
+    }
+    #[test]
     fn exact_v1_archive_claim_and_descriptor_receipt_only_current_owner() {
         let call = "01234567-89ab-cdef-0123-456789abcdef";
         let root =
@@ -423,6 +431,9 @@ mod tests {
         assert_eq!(result["complete"], true);
         assert_eq!(result["tracks"][0]["transcript"], "final one\nfinal two");
         assert_eq!(result["tracks"][1]["transcript"], "fixture assistant");
+        let archive=observe_v1_from_root(&tx,&owner,"chat",&msg,&root_file,"server-44").unwrap();
+        let mut track=NativePhoneAudioStream::from_observation(root_file.try_clone().unwrap(),archive,"caller",Some("bytes=0-3"),false).unwrap();
+        let mut data=[0u8;65536];assert_eq!(track.read_next(&mut data).unwrap(),4);assert_eq!(&data[..4],b"RIFF");assert_eq!(track.read_next(&mut data).unwrap(),0);
         let foreign = crate::AdmittedOwner::from_admission("other").unwrap();
         assert!(read_v1_from_root(&tx, &foreign, "chat", &msg, &root_file, "server-44").is_err());
         fs::remove_file(folder.join("assistant.wav")).unwrap();
