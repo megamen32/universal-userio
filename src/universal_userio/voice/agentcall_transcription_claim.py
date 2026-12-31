@@ -2,6 +2,7 @@
 import uuid
 from universal_userio.rust_core_binding import (
     CoreBindingError,configured_read_evaluator,native_voice_transcription_claim_for,
+    native_voice_transcription_complete_for,native_archive_manifest_writer_for,
 )
 
 
@@ -47,3 +48,32 @@ def transcription_claim_operations():
     operations=native_voice_transcription_claim_for(evaluate)
     if operations is None:raise CoreBindingError()
     return operations
+
+def _legacy_complete(call,current,result):
+    if (str(uuid.UUID(call))!=call or type(current) is not dict
+            or current.get("callId")!=call or result.get("callId")!=call
+            or result.get("status") not in {"COMPLETE","INCOMPLETE"}):
+        raise ValueError("transcription terminal identity or status mismatch")
+    job=dict(current)
+    previous_error=job.pop("error",None)
+    if previous_error and job.get("status") in {"SUBMIT_FAILED","COMPLETE"}:
+        job.setdefault("submissionError",previous_error)
+    job["status"]=result["status"]
+    if result.get("error"):job["error"]=result["error"]
+    return job
+
+
+def transcription_complete_operation():
+    evaluate=configured_read_evaluator()
+    if evaluate is None:return _legacy_complete
+    complete=native_voice_transcription_complete_for(evaluate)
+    if complete is None:raise CoreBindingError()
+    return complete
+
+
+def transcription_job_writer():
+    evaluate=configured_read_evaluator()
+    if evaluate is None:return None
+    writer=native_archive_manifest_writer_for(evaluate)
+    if writer is None:raise CoreBindingError()
+    return writer

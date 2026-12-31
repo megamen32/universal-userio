@@ -269,6 +269,12 @@ def native_voice_gateway_lifecycle_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_transcription_complete_for(evaluate):
+    """Fixed worker terminal transcription reconciliation."""
+    selected = _native_companion_for(evaluate, "voice_transcription_complete")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_transcription_claim_for(evaluate):
     """Fixed durable transcription submission decision companions."""
     reserve = _native_companion_for(evaluate, "voice_transcription_reserve")

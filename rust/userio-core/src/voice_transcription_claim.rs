@@ -78,6 +78,44 @@ pub fn fail_voice_transcription(
     Some(current)
 }
 
+/// Reconcile the worker's already persisted terminal result, never submit STT.
+pub fn complete_voice_transcription(
+    call: &str,
+    mut job: Value,
+    result: &Value,
+) -> Result<Value, &'static str> {
+    if !canonical_call(call)
+        || !job.is_object()
+        || job.get("callId").and_then(Value::as_str) != Some(call)
+        || result.get("callId").and_then(Value::as_str) != Some(call)
+        || !matches!(
+            result.get("status").and_then(Value::as_str),
+            Some("COMPLETE" | "INCOMPLETE")
+        )
+    {
+        return Err("transcription terminal identity or status mismatch");
+    }
+    let status = job.get("status").and_then(Value::as_str).unwrap_or("");
+    let retain_error = matches!(status, "SUBMIT_FAILED" | "COMPLETE");
+    let previous_error = job.as_object_mut().unwrap().remove("error");
+    if retain_error {
+        if let Some(error) = previous_error.filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+            job.as_object_mut()
+                .unwrap()
+                .entry("submissionError")
+                .or_insert(error);
+        }
+    }
+    job["status"] = result["status"].clone();
+    if let Some(error) = result
+        .get("error")
+        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+    {
+        job["error"] = error.clone();
+    }
+    Ok(job)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +139,17 @@ mod tests {
         let mut foreign = job;
         foreign["unit"] = json!("foreign");
         assert!(reserve_voice_transcription(CALL, Some(foreign)).is_err());
+    }
+    #[test]
+    fn actual_terminal_job_preserves_submission_error_and_rejects_foreign_result() {
+        let job = json!({"callId":CALL,"unit":unit(CALL),"status":"SUBMIT_FAILED","error":"OldSubmitError","submitAttempts":2});
+        let result = json!({"callId":CALL,"status":"INCOMPLETE","error":"InterruptedJob"});
+        let completed = complete_voice_transcription(CALL, job.clone(), &result).unwrap();
+        assert_eq!(completed["submissionError"], "OldSubmitError");
+        assert_eq!(completed["error"], "InterruptedJob");
+        assert_eq!(completed["submitAttempts"], 2);
+        let mut foreign = result;
+        foreign["callId"] = json!("foreign");
+        assert!(complete_voice_transcription(CALL, job, &foreign).is_err());
     }
 }

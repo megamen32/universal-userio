@@ -1,6 +1,7 @@
 """Original durable submission claim and worker callback; synthetic files only."""
 import importlib
 import json
+import os
 import sys
 import types
 from unittest.mock import Mock
@@ -20,8 +21,10 @@ def fixture(monkeypatch,tmp_path):
 
 def install_selected(monkeypatch,reserve,fail):
     evaluate=lambda _:None
+    def writer(fd,payload):
+        fd.write(payload);fd.flush();os.fsync(fd.fileno());return len(payload)
     monkeypatch.setitem(sys.modules,"_userio_core",types.SimpleNamespace(evaluate=evaluate,
-        voice_transcription_reserve=reserve,voice_transcription_fail=fail))
+        voice_transcription_reserve=reserve,voice_transcription_fail=fail,archive_manifest_write=writer))
     try:
         gate=importlib.import_module("universal_userio.voice.agentcall_transcription_claim")
     except ModuleNotFoundError:

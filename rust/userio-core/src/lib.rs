@@ -106,7 +106,7 @@ mod matrix_connected_metadata;
 mod named_dot_route;
 mod voice_incoming_frame;
 mod voice_transcription_claim;
-pub use voice_transcription_claim::{reserve_voice_transcription, fail_voice_transcription};
+pub use voice_transcription_claim::{reserve_voice_transcription, fail_voice_transcription, complete_voice_transcription};
 mod voice_recording_close;
 pub use voice_recording_close::VoiceRecordingClose;
 mod voice_turn_playback_gate;

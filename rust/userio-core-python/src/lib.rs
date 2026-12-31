@@ -1072,6 +1072,14 @@ fn voice_transcription_fail<'py>(py:Python<'py>,call:&str,current:&Bound<'_,PyAn
         .map(|job|to_python(py,job)).transpose()
 }
 
+#[pyfunction]
+fn voice_transcription_complete<'py>(py:Python<'py>,call:&str,current:&Bound<'_,PyAny>,result:&Bound<'_,PyAny>)
+    ->PyResult<Bound<'py,PyAny>> {
+    let job=userio_core::complete_voice_transcription(call,from_python(current,0)?,&from_python(result,0)?)
+        .map_err(PyValueError::new_err)?;
+    to_python(py,job)
+}
+
 /// Existing consumed prepared-session policy; no independent authority.
 #[pyfunction]
 #[pyo3(signature=(mode,prepared,qa,host,matrix,provider,dot))]
@@ -1106,6 +1114,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transcription_reserve, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transcription_fail, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_transcription_complete, module)?)?;
     module.add_class::<NativeVoiceRecordingClose>()?;
     module.add_function(wrap_pyfunction!(voice_recording_close, module)?)?;
     module.add_class::<NativeVoiceTurnPlaybackGate>()?;

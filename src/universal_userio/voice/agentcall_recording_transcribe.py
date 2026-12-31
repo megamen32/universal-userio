@@ -80,18 +80,36 @@ def _start_transcription(job):
                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
 
 
-def _write_json_locked(path, data):
+def _write_json_locked(path, data, reserve):
+    from universal_userio.voice.agentcall_transcription_claim import transcription_job_writer
+    writer=transcription_job_writer()
+    payload=json.dumps(data,ensure_ascii=False,indent=2).encode()
+    reserve(len(payload))
     temporary=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    fd=os.open(temporary,os.O_RDWR|os.O_CREAT|os.O_EXCL,0o600)
     try:
-        with os.fdopen(fd,'wb') as f:
-            f.write(json.dumps(data,ensure_ascii=False,indent=2).encode())
-            f.flush();os.fsync(f.fileno())
-        owner=path.parent.stat()
-        if os.geteuid()==0:os.chown(temporary,owner.st_uid,owner.st_gid)
-        os.replace(temporary,path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        with os.fdopen(fd,'w+b',buffering=0 if writer else 65536) as f:
+            owner=path.parent.stat()
+            if os.geteuid()==0:os.fchown(f.fileno(),owner.st_uid,owner.st_gid)
+            if writer is None:
+                f.write(payload);f.flush();os.fsync(f.fileno())
+            else:
+                got=writer(f,payload)
+                if type(got) is not int or got!=len(payload):raise ValueError('invalid transcription job write readback')
+            observed=os.fstat(f.fileno())
+            if observed.st_size!=len(payload) or os.pread(f.fileno(),len(payload),0)!=payload:
+                raise ValueError('invalid transcription job write readback')
+            candidate=temporary.stat(follow_symlinks=False)
+            if (candidate.st_dev,candidate.st_ino)!=(observed.st_dev,observed.st_ino):
+                raise ValueError('invalid transcription job temporary identity')
+            os.replace(temporary,path)
+            retained=path.stat(follow_symlinks=False)
+            if (retained.st_dev,retained.st_ino)!=(observed.st_dev,observed.st_ino) or path.read_bytes()!=payload:
+                raise ValueError('invalid transcription job retained readback')
+            directory_fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(directory_fd)
+            finally:os.close(directory_fd)
+    finally:temporary.unlink(missing_ok=True)
 
 
 # REMOVE_AFTER 2027-02-14: replace the Python transcription-job owner/spawn path with the Rust durable job runner;
@@ -104,20 +122,20 @@ def submit_transcription(value):
     claim=path.parent/'transcription-job.json'
     call=data['callId']
     if call!=path.parent.name:raise ValueError('recording call mismatch')
-    with archive_guard(path.parent.parent,0):
+    with archive_guard(path.parent.parent,0) as reserve_bytes:
         previous=json.loads(claim.read_text()) if claim.exists() else None
         if claim.exists() and type(previous) is not dict:raise ValueError('invalid transcription claim')
         dispatch,job=reserve(call,previous)
         if not dispatch:return job
-        _write_json_locked(claim,job)
+        _write_json_locked(claim,job,reserve_bytes)
     reserved_attempt=job['submitAttempts']
     try:
         _start_transcription(job)
     except Exception as error:
-        with archive_guard(path.parent.parent,0):
+        with archive_guard(path.parent.parent,0) as reserve_bytes:
             current=json.loads(claim.read_text())
             updated=fail(call,current,reserved_attempt,type(error).__name__)
-            if updated is not None:_write_json_locked(claim,updated)
+            if updated is not None:_write_json_locked(claim,updated,reserve_bytes)
         raise RuntimeError('post-call transcription could not be queued') from None
     return job
 
@@ -275,16 +293,28 @@ def write_timeline(directory,result,suffix):
 
 
 def finish_job(claim, result):
-    if not claim.exists():return
-    job=json.loads(claim.read_text())
-    # A recovered systemd submission error is history, not a failed result.
-    # Reconcile cached results without submitting audio to the provider again.
-    previous_error=job.pop('error',None)
-    if previous_error and job.get('status') in ('SUBMIT_FAILED','COMPLETE'):
-        job.setdefault('submissionError',previous_error)
-    job['status']=result['status']
-    if result.get('error'):job['error']=result['error']
-    write_json(claim,job)
+    from agentcall_recording import archive_guard
+    from universal_userio.voice.agentcall_transcription_claim import transcription_complete_operation
+    with archive_guard(claim.parent.parent,0) as reserve_bytes:
+        if not claim.exists():return
+        call=claim.parent.name
+        job=json.loads(claim.read_text())
+        if claim.name=='transcription-job.json':
+            if job.get('unit')!='agentcall-transcribe@'+call+'.service':
+                raise ValueError('transcription job unit mismatch')
+            output=claim.parent/'transcript.json'
+        elif claim.name in ('timeline-job-v2.json','timeline-job-v3.json'):
+            version=claim.name[-6:-5]
+            if job.get('purpose')!='parallel speech timelines '+version:
+                raise ValueError('transcription timeline job purpose mismatch')
+            output=claim.parent/('transcript-v'+version+'.json')
+        else:raise ValueError('unknown transcription job name')
+        if json.loads(output.read_text())!=result:
+            raise ValueError('transcription terminal receipt changed')
+        complete=transcription_complete_operation()
+        terminal={key:result[key] for key in ("callId","status","error") if key in result}
+        updated=complete(call,job,terminal)
+        _write_json_locked(claim,updated,reserve_bytes)
 
 
 # REMOVE_AFTER 2027-02-14: retire Python transcription/timeline orchestration after native output and interruption parity;
