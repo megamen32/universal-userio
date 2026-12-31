@@ -76,12 +76,12 @@ def test_pending_older_chunk_waits_during_collection_and_stt(monkeypatch, transc
             assert stt_release.wait(2)
             return transcript
         monkeypatch.setattr(recognition, 'retain_unrecognized_audio', lambda *_: 'private-test-evidence')
-        recognition = asyncio.create_task(bridge.recognize_remote_audio(
+        recognition_task = asyncio.create_task(bridge.recognize_remote_audio(
             utterances, recognized, SimpleNamespace(transcribe=transcribe), Broker(), 'offline', {}, gate))
         assert await asyncio.to_thread(stt_ready.wait, 2)
         assert frames == [], 'old answer began while STT was still pending'
         stt_release.set()
-        await recognition
+        await recognition_task
         await asyncio.wait_for(reply, 2)
         assert gate.pending == 0
         assert len(frames) == (0 if transcript else 2)

@@ -141,7 +141,7 @@ async def capture_remote_audio(audio_queue, utterances, detector, *, turn_gate=N
                 await bounded_put(utterances,CapturedPCM(b''.join(detector.frames),last_voice_at), 'caller utterance', 1)
             await bounded_put(utterances, None, 'caller utterance', 1)
             return
-        if audioop.rms(payload,2) >= detector.soft_threshold:
+        if pcm16_levels(payload)[0] >= detector.soft_threshold:
             last_voice_at=getattr(payload,'at',time.monotonic())
         started = detector.started
         pcm = detector.push(payload)
