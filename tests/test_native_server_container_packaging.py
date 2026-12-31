@@ -248,11 +248,26 @@ header = 'HTTP/1.1 %d fixture\\r\\nContent-Type: application/json\\r\\nCache-Con
 sys.stdout.buffer.write(header.encode()+raw)
 """)
     fake.chmod(0o755)
+    # The separate hosted stage check uses real Docker and UID ownership.
+    # This CLI-controller unit test must never invoke host sudo or Docker.
+    stage_marker = tmp_path / "stage-check"
+    sudo = tmp_path / "sudo"
+    sudo.write_text("""#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:] == ['python3', 'scripts/check_native_stage_image.py', 'fictional-image']
+open(os.environ['FIXTURE_STAGE_CHECK'], 'w').close()
+sys.exit(1 if os.environ.get('FIXTURE_STAGE_FAILED') else 0)
+""")
+    sudo.chmod(0o755)
     stop_marker = tmp_path / "stopped"
-    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], FIXTURE_STOPPED=str(stop_marker))
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], FIXTURE_STOPPED=str(stop_marker),
+               FIXTURE_STAGE_CHECK=str(stage_marker))
     cmd = ["sh", str(ROOT / "tests/public_image_smoke.sh"), "native-server", "fictional-image"]
     subprocess.run(cmd, check=True, env=env, capture_output=True, timeout=15)
     assert stop_marker.is_file(), "native smoke must check graceful stop"
+    assert stage_marker.is_file(), "native smoke must run the separate staged writer check"
+    failed_stage = subprocess.run(cmd, env=dict(env, FIXTURE_STAGE_FAILED="1"), capture_output=True, timeout=15)
+    assert failed_stage.returncode != 0, "native smoke must refuse failed staged writer acceptance"
     killed = subprocess.run(cmd, env=dict(env, FIXTURE_FORCED_STOP="1"), capture_output=True, timeout=15)
     assert killed.returncode != 0, "forced termination is not graceful"
     failed = subprocess.run(cmd, env=dict(env, FIXTURE_WRONG_READY="1"), capture_output=True, timeout=15)
