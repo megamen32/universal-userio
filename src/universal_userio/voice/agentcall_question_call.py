@@ -287,13 +287,21 @@ class QuestionCalls:
         if hung.is_set():
             return {'event': 'hangup'}
         try:
+            from universal_userio.voice.agentcall_playback_transport import create_playback_packetizer
+            packetizer = create_playback_packetizer(8000, AUDIO, FRAME_BYTES, frame, pad_final=False)
             pcm = await asyncio.wait_for(self.deps.synthesize(text), self.settings.say_seconds)
+            packetizer.push(pcm)
         except Exception:
             return {'event': 'error', 'reason': 'speech_output_failed'}
         for start in range(0, len(pcm), FRAME_BYTES):
             if hung.is_set():
                 return {'event': 'hangup'}
-            audio.write(frame(AUDIO, bytes(pcm[start:start + FRAME_BYTES])))
+            packet = packetizer.next_packet()
+            if packet is None and len(pcm) - start < FRAME_BYTES:
+                packet = packetizer.finish_packet()
+            if packet is None:
+                raise ValueError('question playback packet missing')
+            audio.write(packet)
             await audio.drain()
             await asyncio.sleep(self.settings.frame_seconds)
         return {'event': 'said'}
