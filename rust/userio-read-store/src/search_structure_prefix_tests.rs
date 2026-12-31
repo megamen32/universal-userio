@@ -145,3 +145,90 @@ fn actual_existing_catalogue_preserves_marker_and_rejects_tamper() {
     assert!(!scalar_exists(&tx));
     tx.rollback().unwrap();
 }
+
+#[test]
+fn actual_existing_lexical_repairs_missing_attachment_triggers_and_keeps_rows() {
+    let mut db = fixture();
+    let mut tx = db.transaction().unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    tx.execute("UPDATE search_index_state SET value='1'", [])
+        .unwrap();
+    tx.execute(
+        "INSERT INTO attachment_search_text VALUES('a','fixture','m',0,'existing text')",
+        [],
+    )
+    .unwrap();
+    tx.execute_batch(
+        "DROP TRIGGER attachment_text_delete; DROP TRIGGER attachment_revision_messages_update",
+    )
+    .unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT value FROM search_index_state", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(tx.query_row("SELECT COUNT(*) FROM attachment_search_fts WHERE attachment_search_fts MATCH 'existing'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    tx.execute("DELETE FROM attachment_search_text", [])
+        .unwrap();
+    assert_eq!(tx.query_row("SELECT COUNT(*) FROM attachment_search_fts WHERE attachment_search_fts MATCH 'existing'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_missing_attachment_index_refuses_to_claim_existing_text_indexed() {
+    let mut db = fixture();
+    let mut tx = db.transaction().unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    tx.execute(
+        "INSERT INTO attachment_search_text VALUES('a','fixture','m',0,'existing text')",
+        [],
+    )
+    .unwrap();
+    tx.execute_batch("DROP TABLE attachment_search_fts")
+        .unwrap();
+    assert!(matches!(
+        stage_lexical_initialization(&mut tx),
+        Err(SearchStructureError::AttachmentFts(_))
+    ));
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM attachment_search_text", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_older_lexical_catalogue_initializes_missing_attachment_block() {
+    let mut db = fixture();
+    let mut tx = db.transaction().unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    let names: Vec<String> = {
+        let mut stmt=tx.prepare("SELECT name FROM main.sqlite_schema WHERE type='trigger' AND (name GLOB 'attachment_text_*' OR name GLOB 'attachment_revision_*')").unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    for name in names {
+        tx.execute_batch(&format!("DROP TRIGGER {}", name)).unwrap();
+    }
+    tx.execute_batch("DROP TABLE attachment_search_fts; DROP TABLE attachment_search_text; DROP TABLE attachment_search_revision").unwrap();
+    tx.execute("UPDATE search_index_state SET value='1'", [])
+        .unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT value FROM search_index_state", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM attachment_search_text", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    tx.rollback().unwrap();
+}

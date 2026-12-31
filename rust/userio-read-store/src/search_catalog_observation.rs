@@ -47,15 +47,26 @@ fn schema_version(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
     tx.query_row("PRAGMA main.schema_version", [], |row| row.get(0))
 }
 
-fn verify_metadata(tx: &Transaction<'_>) -> Result<(), SearchCatalogueError> {
+pub(super) fn validate_existing_lexical_base(
+    tx: &Transaction<'_>,
+) -> Result<(), SearchCatalogueError> {
     use SearchCatalogueError::*;
     require_isolated(tx).map_err(Relational)?;
-    for &(name, ddl, columns) in TABLES {
+    for &(name, ddl, columns) in &TABLES[..2] {
         validate(tx, name, ddl, columns).map_err(Relational)?;
     }
     search_document_base_schema::validate(tx).map_err(Document)?;
     validate_existing_contact_catalogue(tx).map_err(Contact)?;
     validate_existing_message_catalogue(tx).map_err(Message)?;
+    Ok(())
+}
+
+fn verify_metadata(tx: &Transaction<'_>) -> Result<(), SearchCatalogueError> {
+    use SearchCatalogueError::*;
+    validate_existing_lexical_base(tx)?;
+    for &(name, ddl, columns) in &TABLES[2..] {
+        validate(tx, name, ddl, columns).map_err(Relational)?;
+    }
     validate_fts(tx).map_err(AttachmentFts)?;
     validate_existing_cleanup_catalogue(tx).map_err(AttachmentTriggers)?;
     Ok(())

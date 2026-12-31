@@ -3,12 +3,16 @@
 use super::{
     attachment_fts_base_schema::{
         attachment_cleanup_revision_structure::{
-            stage_attachment_cleanup_revision_structure, AttachmentCleanupRevisionError,
+            repair_missing_attachment_cleanup_objects, stage_attachment_cleanup_revision_structure,
+            AttachmentCleanupRevisionError,
         },
-        stage_attachment_fts_base_schema, AttachmentFtsBaseError,
+        repair_missing_attachment_fts_objects, stage_attachment_fts_base_schema,
+        AttachmentFtsBaseError,
     },
     require_isolated,
-    search_catalog_observation::{observe_search_catalogue, SearchCatalogueError},
+    search_catalog_observation::{
+        observe_search_catalogue, validate_existing_lexical_base, SearchCatalogueError,
+    },
     stage_relational_tables, SearchRelationalBaseError, TABLES,
 };
 use crate::{
@@ -127,28 +131,71 @@ fn observed_marker(tx: &Transaction<'_>) -> Result<Option<u8>, SearchStructureEr
     Ok(Some(marker))
 }
 
+fn repair_missing_attachment_structure(
+    tx: &mut Transaction<'_>,
+) -> Result<(), SearchStructureError> {
+    // Missing old attachment blocks can be created as in legacy initialize.
+    // A lost relational table with surviving dependent state is corruption,
+    // not migration; don't replace it with an empty artificial table.
+    let orphaned:bool=tx.query_row("SELECT
+        (NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='attachment_search_text') AND
+         EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='attachment_search_fts' OR name GLOB 'attachment_text_*'))
+        OR
+        (NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='attachment_search_revision') AND
+         EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'attachment_revision_*'))",[],|r|r.get(0))?;
+    if orphaned {
+        return Err(SearchStructureError::ExistingStructureUnproved);
+    }
+    stage_relational_tables(tx, &TABLES[2..]).map_err(SearchStructureError::Relational)?;
+    repair_missing_attachment_fts_objects(tx).map_err(SearchStructureError::AttachmentFts)?;
+    repair_missing_attachment_cleanup_objects(tx)
+        .map_err(SearchStructureError::AttachmentTriggers)?;
+    Ok(())
+}
+
 fn actual_initialize(tx: &mut Transaction<'_>) -> Result<(), SearchStructureError> {
     let existing: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='search_documents' COLLATE BINARY)",[],|r|r.get(0))?;
-    if !existing {
+    let expected_marker = if !existing {
         install_fresh_structure(tx, true)?;
+        0
     } else {
-        // Existing legacy early return is accepted only with the exact full
-        // catalogue. Missing attachment/schema repair stays refused, not
-        // inferred from a table name or a persisted corpus marker.
-        observe_search_catalogue(tx).map_err(SearchStructureError::ExistingCatalogue)?;
-        if observed_marker(tx)?.is_none() {
-            if tx.execute(include_str!("search_initial_marker.sql"), [])? != 1 {
-                return Err(SearchStructureError::InvalidMarker);
+        // A missing attachment block follows the actual legacy writer
+        // branch; keep the exact lexical base and preserve existing marker.
+        validate_existing_lexical_base(tx).map_err(SearchStructureError::ExistingCatalogue)?;
+        let marker = match observed_marker(tx)? {
+            Some(value) => value,
+            None => {
+                if tx.execute(include_str!("search_initial_marker.sql"), [])? != 1 {
+                    return Err(SearchStructureError::InvalidMarker);
+                }
+                0
             }
+        };
+        match observe_search_catalogue(tx).map(|_| ()) {
+            Ok(_) => {}
+            Err(SearchCatalogueError::Relational(
+                SearchRelationalBaseError::IncompatibleTable(
+                    "attachment_search_text" | "attachment_search_revision",
+                ),
+            ))
+            | Err(SearchCatalogueError::AttachmentFts(AttachmentFtsBaseError::Incompatible))
+            | Err(SearchCatalogueError::AttachmentTriggers(
+                AttachmentCleanupRevisionError::IncompatibleTrigger(
+                    AttachmentFtsBaseError::Incompatible,
+                ),
+            )) => {
+                repair_missing_attachment_structure(tx)?;
+            }
+            Err(error) => return Err(SearchStructureError::ExistingCatalogue(error)),
         }
-    }
-    let marker = observed_marker(tx)?.ok_or(SearchStructureError::InvalidMarker)?;
+        marker
+    };
     let catalogue =
         observe_search_catalogue(tx).map_err(SearchStructureError::ExistingCatalogue)?;
     catalogue
         .recheck_for(tx)
         .map_err(SearchStructureError::ExistingCatalogue)?;
-    if observed_marker(tx)? != Some(marker) || (!existing && marker != 0) {
+    if observed_marker(tx)? != Some(expected_marker) {
         return Err(SearchStructureError::InvalidMarker);
     }
     Ok(())

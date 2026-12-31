@@ -146,6 +146,43 @@ pub(crate) fn stage_attachment_fts_base_schema(
     Ok(())
 }
 
+/// Legacy existing-schema initializer may add missing exact attachment
+/// triggers. Never fabricate a populated FTS index from existing text.
+pub(super) fn repair_missing_attachment_fts_objects(
+    transaction: &mut Transaction<'_>,
+) -> Result<(), AttachmentFtsBaseError> {
+    require_isolated(transaction).map_err(AttachmentFtsBaseError::Prerequisite)?;
+    let phase = transaction.savepoint()?;
+    validate(
+        &phase,
+        "attachment_search_text",
+        ATTACHMENT_TEXT,
+        TEXT_COLUMNS,
+    )
+    .map_err(AttachmentFtsBaseError::Prerequisite)?;
+    if !exists(&phase, "attachment_search_fts")? {
+        for &(name, _) in SHADOWS {
+            if exists(&phase, name)? {
+                return Err(AttachmentFtsBaseError::Incompatible);
+            }
+        }
+        let has_text: bool = phase.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.attachment_search_text)",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_text {
+            return Err(AttachmentFtsBaseError::Incompatible);
+        }
+    }
+    for &(_, _, ddl) in OBJECTS {
+        phase.execute_batch(ddl)?;
+    }
+    validate_fts(&phase)?;
+    phase.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "attachment_fts_base_schema_tests.rs"]
 mod tests;

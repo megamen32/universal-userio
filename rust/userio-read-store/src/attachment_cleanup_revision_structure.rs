@@ -210,6 +210,21 @@ pub(in crate::search_relational_base_schema) fn validate_existing_cleanup_catalo
 pub(crate) fn stage_attachment_cleanup_revision_structure(
     transaction: &mut Transaction<'_>,
 ) -> Result<(), AttachmentCleanupRevisionError> {
+    stage_cleanup_revision(transaction, false)
+}
+
+/// Existing legacy initialization adds missing exact cleanup/revision triggers;
+/// conflicting definitions are never replaced.
+pub(in crate::search_relational_base_schema) fn repair_missing_attachment_cleanup_objects(
+    transaction: &mut Transaction<'_>,
+) -> Result<(), AttachmentCleanupRevisionError> {
+    stage_cleanup_revision(transaction, true)
+}
+
+fn stage_cleanup_revision(
+    transaction: &mut Transaction<'_>,
+    repair_missing: bool,
+) -> Result<(), AttachmentCleanupRevisionError> {
     use AttachmentCleanupRevisionError::*;
     require_isolated(transaction).map_err(RelationalPrerequisite)?;
     let phase = transaction.savepoint()?;
@@ -251,7 +266,7 @@ pub(crate) fn stage_attachment_cleanup_revision_structure(
     for &(name, _) in TRIGGERS {
         any |= exists(&phase, name)?;
     }
-    if !any {
+    if !any || repair_missing {
         for &(_, ddl) in TRIGGERS {
             phase.execute_batch(ddl)?;
         }
