@@ -80,6 +80,16 @@ class MatrixReader:
             chunk=page.get('chunk');end=page.get('end')
             if not isinstance(chunk,list) or (end is not None and not isinstance(end,str)):
                 raise RuntimeError('invalid Matrix history page')
+            if self.projection_evaluator is not None:
+                from ..matrix_yandex_projection import matrix_accept_gap_page
+                complete=matrix_accept_gap_page(self.projection_evaluator,limit=limit,
+                    received_count=len(events),chunk_count=len(chunk),end=end,stop=stop)
+                events.extend(chunk)
+                if complete:break
+                start=end
+                continue
+            # REMOVE_AFTER 2027-03-31: keep the exact Python rollback
+            # transition until selected native gap-page acceptance is proven.
             events.extend(chunk)
             if len(events)>limit:raise RuntimeError('Matrix history batch exceeds limit')
             if end==stop:break

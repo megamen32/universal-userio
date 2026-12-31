@@ -256,3 +256,21 @@ fn registered_telegram_event_timestamp_v1() {
     request["input"]["body"]=json!("fictional");
     assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
 }
+
+#[test]
+fn matrix_gap_page_metadata_v1() {
+    let mut request=json!({"version":1,"request_id":"gap-fixture","operation":"matrix.accept_gap_page",
+        "input":{"limit":4,"received_count":1,"chunk_count":1,"end_kind":"next"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"complete":false}));
+    for kind in ["stop","missing"] {
+        request["input"]["end_kind"]=json!(kind);
+        assert_eq!(command::execute_pure(&request)["result"],json!({"complete":true}));
+    }
+    request["input"]["chunk_count"]=json!(4);
+    assert_eq!(command::execute_pure(&request)["result"],json!({"error":"history_batch_limit"}));
+    request["input"]["chunk_count"]=json!(true);
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_input");
+    request["input"]["chunk_count"]=json!(0);
+    request["input"]["token"]=json!("fictional-cursor");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_input");
+}

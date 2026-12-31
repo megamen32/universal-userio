@@ -178,6 +178,64 @@ pub(crate) enum GapError {
     UnexpectedPage,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GapEnd {
+    MissingOrEmpty,
+    ExactStop,
+    Next,
+}
+
+/// One already received page's pure continuation decision. Counts include
+/// raw omitted slots; the caller retains cursor bytes, room/account scope,
+/// current call budget and all provider/storage effects.
+fn gap_page_complete(
+    raw_limit: usize,
+    received_count: usize,
+    chunk_count: usize,
+    end: GapEnd,
+) -> Result<bool, GapError> {
+    if received_count
+        .checked_add(chunk_count)
+        .is_none_or(|total| total > raw_limit)
+    {
+        return Err(GapError::HistoryBatchLimit);
+    }
+    Ok(end != GapEnd::Next)
+}
+
+pub(crate) fn evaluate_gap_page(
+    input: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    if !crate::command::keys(
+        input,
+        &["limit", "received_count", "chunk_count", "end_kind"],
+    ) {
+        return Err("invalid_input");
+    }
+    let count = |key: &str| {
+        input[key]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("invalid_input")
+    };
+    let end = match input["end_kind"].as_str() {
+        Some("missing") => GapEnd::MissingOrEmpty,
+        Some("stop") => GapEnd::ExactStop,
+        Some("next") => GapEnd::Next,
+        _ => return Err("invalid_input"),
+    };
+    match gap_page_complete(
+        count("limit")?,
+        count("received_count")?,
+        count("chunk_count")?,
+        end,
+    ) {
+        Ok(complete) => Ok(serde_json::json!({"complete": complete})),
+        Err(GapError::HistoryBatchLimit) => Ok(serde_json::json!({"error": "history_batch_limit"})),
+        Err(_) => Err("invalid_input"),
+    }
+}
+
 pub(crate) struct Gap<T> {
     next: Option<String>,
     stop: String,
@@ -242,18 +300,28 @@ impl<T> Gap<T> {
             self.failed = true;
             return Err(GapError::UnexpectedPage);
         }
-        if page.chunk.len() > self.raw_limit.saturating_sub(self.events.len()) {
-            self.failed = true;
-            return Err(GapError::HistoryBatchLimit);
-        }
+        let end = match page.end {
+            None | Some("") => GapEnd::MissingOrEmpty,
+            Some(end) if end == self.stop.as_str() => GapEnd::ExactStop,
+            Some(_) => GapEnd::Next,
+        };
+        let complete =
+            match gap_page_complete(self.raw_limit, self.events.len(), page.chunk.len(), end) {
+                Ok(complete) => complete,
+                Err(error) => {
+                    self.failed = true;
+                    return Err(error);
+                }
+            };
         self.events.extend(page.chunk);
         self.awaiting = false;
         // A filtered empty chunk can still have another page. Stop only at
         // the exact prior sync bound or a missing/empty provider end.
-        self.next = page
-            .end
-            .filter(|end| !end.is_empty() && *end != self.stop.as_str())
-            .map(str::to_owned);
+        self.next = if complete {
+            None
+        } else {
+            page.end.map(str::to_owned)
+        };
         Ok(())
     }
 

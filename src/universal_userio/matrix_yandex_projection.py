@@ -65,6 +65,26 @@ def _matrix_decoded(event):
     return row
 
 
+def matrix_accept_gap_page(evaluate, *, limit, received_count, chunk_count, end, stop):
+    # The existing MatrixReader owns the exact decoded page and provider
+    # continuation token. Only count and terminal-kind evidence passes the
+    # pure local ABI. Neither room, cursor nor raw events are sent.
+    end_kind = 'stop' if end == stop else 'missing' if not end else 'next'
+    result = evaluate_result(evaluate, 'matrix.accept_gap_page', {
+        'limit':limit, 'received_count':received_count, 'chunk_count':chunk_count,
+        'end_kind':end_kind})
+    if result == {'error':'history_batch_limit'}:
+        raise RuntimeError('Matrix history batch exceeds limit')
+    # A bad local answer cannot skip an unresolved provider gap, admit a
+    # foreign termination, exceed the raw allowance or advance a cursor.
+    if (type(result) is not dict or set(result) != {'complete'}
+            or type(result['complete']) is not bool
+            or result['complete'] != (end_kind != 'next')
+            or received_count + chunk_count > limit):
+        raise CoreBindingError()
+    return result['complete']
+
+
 def matrix_project_room(evaluate, *, room_id, events, own_sender, include_own, limit):
     decoded = [_matrix_decoded(event) for event in events if isinstance(event, dict)]
     result = evaluate_result(evaluate, 'matrix.project_room', {
