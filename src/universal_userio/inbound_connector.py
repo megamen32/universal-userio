@@ -253,6 +253,8 @@ def ingest(service, entry, payload, now):
                 and isinstance(payload["event"].get("message"), dict)
                 and isinstance(payload["event"]["message"].get("media"), dict)
                 and payload["event"]["message"]["media"].get("kind") == "voice"
+                and isinstance(payload["event"]["message"]["media"].get("media_handle"), str)
+                and bool(payload["event"]["message"]["media"]["media_handle"])
                 and not payload["event"]["message"].get("outgoing"))
     prepared = _voice_placeholder_event(payload) if is_voice else payload
     with service._store._lock:
@@ -262,7 +264,7 @@ def ingest(service, entry, payload, now):
             result = _ingest_locked(service, entry, prepared, now)
     if is_voice:
         msg = payload["event"]["message"]
-        key = f"{entry['account_ref']}|{msg.get('peer_id')}:{msg.get('id')}"
+        key = f"{entry['user_id']}|{entry['account_ref']}|{msg.get('peer_id')}:{msg.get('id')}"
         _voice_retry_queue(service).add(
             key, lambda: False, record={"entry": entry, "payload": payload})
     return result
@@ -302,6 +304,9 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
             raise PermissionError('inbound_scope_denied')
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
+        if (message.body == '[Voice message]' and prior['body'] != '[Voice message]'):
+            return {'conversation_id': cid, 'accepted': False, 'draft': None,
+                    'account_id': account, 'message_id': prior['message_id']}
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
             # A newer version of this exact owned message is durable.
             # Acknowledge the queued older delivery without rewriting the edit,
@@ -354,7 +359,8 @@ def enrich_voice_message(message, *, download, transcribe):
         attachment["content_type"] = mime
         if file.get("filename"):
             attachment["filename"] = str(file["filename"])
-        transcript = str(transcribe(data, mime) or "").strip()
+        result = transcribe(data, mime)
+        transcript = str(result.get("transcript") or "").strip() if isinstance(result, dict) else str(result or "").strip()
         if not transcript:
             raise ValueError("voice transcription returned no text")
         attachment.update(transcript=transcript[:32000], transcription_status="completed")
