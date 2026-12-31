@@ -1,0 +1,72 @@
+use super::*;
+
+#[test]
+fn raw_profile_shares_rest_verifies_full_direct_profile_and_filters_active_incoming() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE profile_shares
+        (id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,grantee_id TEXT NOT NULL,
+         account_ref TEXT NOT NULL,folder_id INTEGER NOT NULL,peers TEXT NOT NULL,
+         created_at REAL NOT NULL,revoked_at REAL);
+        INSERT INTO user_preferences VALUES ('fictional-other-owner','capability:read','0',0);
+        INSERT INTO profile_shares VALUES
+          ('fixture-new','fictional-configured-owner','fictional-other-owner','telegram:fixture-new',3,'fixture-hidden-peer',2,NULL),
+          ('fixture-old','fictional-configured-owner','fictional-other-owner','telegram:fixture-old',2,'fixture-hidden-peer',1,NULL),
+          ('fixture-revoked','fictional-configured-owner','fictional-other-owner','telegram:fixture-revoked',4,'fixture-hidden-peer',3,4),
+          ('fixture-outgoing','fictional-other-owner','fictional-configured-owner','telegram:fixture-outgoing',5,'fixture-hidden-peer',5,NULL),
+          ('fixture-foreign','fictional-configured-owner','fictional-unrelated','telegram:fixture-foreign',6,'fixture-hidden-peer',6,NULL);").unwrap();
+    use crate::private_token_digest::credential_digest;
+    db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at)
+        VALUES('fixture-oauth','fictional-other-owner',?1,'oauth','access','userio',4102444800)",
+        [credential_digest("fixture-profile-oauth").as_slice()]).unwrap();
+    let cookie = "A".repeat(43);
+    db.execute("INSERT INTO oauth_sessions(session_hash,user_id,expires_at)
+        VALUES(?1,'fictional-other-owner',4102444800)",
+        [credential_digest(&cookie).as_slice()]).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let personal = "Authorization: Bearer fixture-primary-full\r\n";
+    let oauth = "Authorization: Bearer fixture-profile-oauth\r\n";
+    let web = format!("Cookie: userio_web_session={cookie}\r\n");
+    let configured = format!("Authorization: {AUTH}\r\n");
+    let get = |target: &str, headers: &str| {
+        transport.serve_received(request(&transport,"GET",target,headers).unwrap()).unwrap()
+    };
+    let expected = json!({"ok":true,"shares":[
+        {"id":"fixture-old","owner_id":"fictional-configured-owner","grantee_id":"fictional-other-owner",
+         "account_ref":"telegram:fixture-old","folder_id":2,"revoked_at":null},
+        {"id":"fixture-new","owner_id":"fictional-configured-owner","grantee_id":"fictional-other-owner",
+         "account_ref":"telegram:fixture-new","folder_id":3,"revoked_at":null}
+    ]});
+    for headers in [personal, oauth, web.as_str()] {
+        for target in ["/v1/profile-shares","/v1/profile-shares?user_id=fictional-configured-owner"] {
+            let got = get(target, headers);
+            assert_eq!(got.status,200);
+            assert_eq!(got.body,expected);
+            assert!(!got.body.to_string().contains("fixture-hidden-peer"));
+        }
+    }
+    let got = get("/v1/profile-shares", "Authorization: Bearer fixture-primary-read-disabled\r\n");
+    assert_eq!((got.status,got.body),(200,json!({"ok":true,"shares":[
+        {"id":"fixture-outgoing","owner_id":"fictional-other-owner","grantee_id":"fictional-configured-owner",
+         "account_ref":"telegram:fixture-outgoing","folder_id":5,"revoked_at":null}
+    ]})));
+    let denied = get("/v1/profile-shares",&configured);
+    assert_eq!((denied.status,denied.body),(403,json!({"ok":false,"error":"full_profile_required"})));
+    let denied = get("/v1/profile-shares","Authorization: Bearer fixture-primary-readonly\r\n");
+    assert_eq!((denied.status,denied.body),(403,json!({"error":"read_only_token"})));
+    assert_eq!(get("/v1/profile-shares","Authorization: Bearer fictional-other\r\n").status,503);
+    assert_eq!(transport.serve_received(request(&transport,"POST","/v1/profile-shares",personal).unwrap()).unwrap().status,403);
+    assert_eq!(fs::read(&path).unwrap(),before);
+    // A malformed schema is not silently accepted or initialized on GET.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE profile_shares RENAME TO fixture_old_shares;
+      CREATE TABLE profile_shares(id TEXT,owner_id TEXT,grantee_id TEXT,account_ref TEXT,
+       folder_id INTEGER,created_at REAL,revoked_at REAL);").unwrap();
+    drop(db);
+    let malformed = fs::read(&path).unwrap();
+    assert_eq!(get("/v1/profile-shares",personal).status,503);
+    assert_eq!(fs::read(&path).unwrap(),malformed);
+}

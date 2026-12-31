@@ -138,3 +138,5 @@ mod primary_actions;
 mod direct_rest;
 #[path = "native_raw_configured_transport_tests/search.rs"]
 mod search;
+#[path = "native_raw_configured_transport_tests/profile_shares.rs"]
+mod profile_shares;
