@@ -294,6 +294,21 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
     ] {
         writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,4000000)",params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
     }
+    writer.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind,identity_id,response_mode) VALUES
+     ('owner-a','phone-detail','phone-detail','phone-route','phone','fixture phone',10,'phone:fixture','peer-phone','direct',NULL,'approve'),
+     ('owner-a','empty-phone','empty-phone','phone-route','phone','empty phone',10,'phone:fixture','peer-empty','direct',NULL,'approve'),
+     ('owner-b','phone-detail','phone-detail','phone-route','phone','foreign phone',10,'phone:foreign','peer-phone','direct',NULL,'approve');
+     INSERT INTO phone_conversation_aliases VALUES('owner-a','phone-alias','phone-detail');
+     INSERT INTO contact_names(user_id,source,sender,name,is_explicit,updated_at) VALUES('owner-a','phone','chat:phone:fixture:peer-phone','Fixture phone display',1,10);
+     ").unwrap();
+    // Insert in reverse order so a rowid tie-break would select the wrong
+    // earliest records. The legacy phone history uses message_id instead.
+    for i in (0..202).rev() {
+        writer.execute("INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at,seen_at,edited_at,provider_read,outbox_receipt,deleted_at) VALUES('owner-a','phone',?1,'phone-detail','fixture phone','fictional call','system',10,NULL,NULL,NULL,'',NULL)",[format!("m{i:03}")]).unwrap();
+    }
+    writer.execute_batch("INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at,seen_at,edited_at,provider_read,outbox_receipt,deleted_at) VALUES
+        ('owner-b','phone','m999','phone-detail','foreign phone','foreign','system',10,NULL,NULL,NULL,'',NULL),
+        ('owner-a','phone','deleted-new','phone-detail','fixture phone','deleted','system',20,NULL,NULL,NULL,'',19);").unwrap();
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     db.execute_batch("PRAGMA query_only=ON").unwrap();
     let read = ReadStore { connection: db };
@@ -434,6 +449,43 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
             )
             .unwrap(),
         1
+    );
+    let phone = apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"conversation_id":"phone-alias"}),
+        || 3000001.,
+    )
+    .unwrap();
+    let chat = &phone["conversation"];
+    assert_eq!(chat["id"], "phone-detail");
+    assert_eq!(chat["display_name"], "Fixture phone display");
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 200);
+    assert_eq!(messages.first().unwrap()["message_id"], "m002");
+    assert_eq!(messages.last().unwrap()["message_id"], "m201");
+    assert!(messages.iter().all(|m| m["body"] == "fictional call"));
+    assert_eq!(
+        chat["phone_history"],
+        json!({"oldest_id":"m002","has_more":true})
+    );
+    let empty = apply_primary_stored_conversation_get(
+        &mut writer,
+        &read,
+        "synthetic-full",
+        &outer,
+        &inner,
+        &json!({"conversation_id":"empty-phone"}),
+        || 3000001.,
+    )
+    .unwrap();
+    assert_eq!(empty["conversation"]["messages"], json!([]));
+    assert_eq!(
+        empty["conversation"]["phone_history"],
+        json!({"oldest_id":"","has_more":false})
     );
     assert_eq!(
         apply_primary_stored_conversation_get(
