@@ -23,6 +23,8 @@ mod startup_effects;
 pub mod worker_lifecycle;
 mod connected_poll_schedule;
 mod connected_poll_retry;
+#[allow(dead_code)]
+mod summary_maintenance_schedule;
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
