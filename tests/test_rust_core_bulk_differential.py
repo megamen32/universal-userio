@@ -342,6 +342,9 @@ def test_bulk_native_reference_parity_and_timings(monkeypatch, capsys):
     # Always print the complete field/index report before asserting. This is
     # the switch-risk inventory: a non-empty entry names every observed
     # divergence, rather than hiding later rows behind the first assertion.
+    # Emit the complete field/index report before the assertion. This keeps
+    # every observed divergence visible in CI rather than hiding later rows
+    # behind the first failed assertion.
     with capsys.disabled():
         report = {
             family: {field: indices for (group, field), indices in differences.items()
