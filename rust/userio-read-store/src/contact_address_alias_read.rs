@@ -34,6 +34,9 @@ impl ReadStore {
     }
 }
 
+#[path = "contact_address_alias_bind.rs"]
+pub(crate) mod bind;
+
 #[cfg(test)]
 #[path = "contact_address_alias_read_tests.rs"]
 mod tests;

@@ -27,7 +27,9 @@ pub fn conversation_key(p: PeerLexemes<'_>) -> String {
         }
         "max" if !account.is_empty() && !peer.is_empty() => format!("max:{account}:{peer}"),
         "vk" if account.starts_with("vk:") && !peer.is_empty() => format!("vk:{account}:{peer}"),
-        "dion" if account.starts_with("dion:") && !peer.is_empty() => format!("dion:{account}:{peer}"),
+        "dion" if account.starts_with("dion:") && !peer.is_empty() => {
+            format!("dion:{account}:{peer}")
+        }
         "sms" if p.native_sms => format!("sms:{sender}"),
         "sms" if account.starts_with("sms:") => {
             let identity = if peer.is_empty() { sender } else { peer };
@@ -44,5 +46,41 @@ pub fn conversation_key(p: PeerLexemes<'_>) -> String {
         }
         s if s.starts_with("matrix:") && !peer.is_empty() => format!("{s}:{peer}"),
         _ => format!("{source}:{sender}"),
+    }
+}
+
+/// Existing bare mail alias key: Python strip followed by default full
+/// casefold, with the same pinned Unicode 15 table as search but no NFKC,
+/// lexical substitutions, email parsing, or provider lookup.
+pub fn contact_address_key(raw: &str) -> Option<String> {
+    let trimmed =
+        raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'));
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(crate::search_raw_normalize::default_full_casefold(
+        trimmed.chars(),
+        trimmed.len(),
+    ))
+}
+
+#[cfg(test)]
+mod contact_address_key_tests {
+    use super::*;
+    #[test]
+    fn exact_plain_default_casefold_and_python_strip_not_search_nfkc() {
+        assert_eq!(
+            contact_address_key(" \u{001c}Ｓtraße@EXAMPLE.test\u{001f} ").as_deref(),
+            Some("ｓtrasse@example.test")
+        );
+        assert_eq!(
+            contact_address_key("İΣς@EXAMPLE.test").as_deref(),
+            Some("i\u{0307}σσ@example.test")
+        );
+        assert_eq!(
+            contact_address_key("ﬃ@EXAMPLE.test").as_deref(),
+            Some("ffi@example.test")
+        );
+        assert_eq!(contact_address_key(" \u{001c}\u{001f} "), None);
     }
 }
