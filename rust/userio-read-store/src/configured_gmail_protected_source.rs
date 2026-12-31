@@ -76,3 +76,38 @@ impl PreparedConfiguredGmailReader<'_, '_, '_> {
         Ok(self)
     }
 }
+
+// Retained cursor snapshot is bound to the exact prepared reader; no raw
+// cursor getter, native child invocation, writable sink or cursor proposal.
+pub(crate) struct ObservedGmailPollCursor<'a, 'r, 'owner, 'store> {
+    reader: &'a PreparedConfiguredGmailReader<'r, 'owner, 'store>,
+    observed: crate::cursor_reads::SourceCursorSnapshot,
+}
+impl<'r, 'owner, 'store> PreparedConfiguredGmailReader<'r, 'owner, 'store> {
+    pub(crate) fn observe_private_poll_cursor<'a>(
+        &'a self,
+    ) -> Result<ObservedGmailPollCursor<'a, 'r, 'owner, 'store>, GmailReaderSpecError> {
+        if self.mailbox.is_none() {
+            return Err(GmailReaderSpecError::ProtectedMailboxUnavailable);
+        }
+        self.recheck()?;
+        let observed = self
+            .registry
+            .store
+            .observe_configured_gmail_poll_cursor(self.registry.owner, &self.registry.alias)
+            .map_err(|_| GmailReaderSpecError::PollCursorUnavailable)?;
+        self.recheck()?;
+        Ok(ObservedGmailPollCursor {
+            reader: self,
+            observed,
+        })
+    }
+}
+impl ObservedGmailPollCursor<'_, '_, '_, '_> {
+    pub(crate) fn recheck(&self) -> Result<(), GmailReaderSpecError> {
+        if self.reader.observe_private_poll_cursor()?.observed != self.observed {
+            return Err(GmailReaderSpecError::Changed);
+        }
+        Ok(())
+    }
+}

@@ -47,6 +47,8 @@ impl ReadStore {
 #[allow(dead_code)]
 #[path = "source_cursor_read.rs"]
 mod source_cursor_read;
+#[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+pub(crate) use source_cursor_read::SourceCursorSnapshot;
 
 #[cfg(test)]
 mod tests {

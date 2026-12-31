@@ -17,6 +17,8 @@ mod backend_process_topology;
 mod gmail_account_list_custody;
 #[path = "gmail_mailbox_config_custody.rs"]
 mod gmail_mailbox_config_custody;
+#[path = "gmail_poll_worker_schedule.rs"]
+mod gmail_poll_worker_schedule;
 #[path = "gmail_role_selection.rs"]
 mod gmail_role_selection;
 #[cfg(feature = "sms-native-history-provider")]

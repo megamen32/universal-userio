@@ -579,6 +579,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/gmail_mailbox_config_custody.rs',
     'rust/userio-native-server/src/gmail_mailbox_identity.rs',
     'rust/userio-native-server/src/gmail_role_selection.rs',
+    'rust/userio-native-server/src/gmail_poll_worker_schedule.rs',
     'rust/userio-native-server/src/gmail_account_list_custody.rs',
     'rust/userio-native-server/src/backend_process_config_custody.rs',
     'rust/userio-native-server/src/backend_process_config_custody_tests.rs',

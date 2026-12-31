@@ -96,3 +96,84 @@ def test_private_same_source_protected_mailbox_matches_retained_identity():
     assert 'pub(crate) fn retain_protected_mailbox' in source
     assert 'pub fn ' not in source and 'Command::' not in source
     assert 'feature = "gmail-mailbox-config"' in reader
+
+
+def test_private_gmail_poll_cursor_exact_same_existing_legacy_sql():
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    tree=ast.parse((ROOT/"src/universal_userio/store.py").read_text())
+    functions=[next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
+               for name in ("_source_filter","recent_message_ids")]
+    ns={}
+    exec(compile(ast.Module(body=functions,type_ignores=[]),"<legacy cursor source>","exec"),ns)
+    con=sqlite3.connect(":memory:")
+    con.row_factory=sqlite3.Row
+    con.executescript("""CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT);
+        CREATE TABLE messages(user_id TEXT,message_id TEXT,conversation_id TEXT,received_at REAL);
+        CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT);
+        INSERT INTO conversations VALUES('owner','a','gmail'),('owner','b','gmail:fixture'),('other','a','gmail');
+        INSERT INTO messages VALUES('owner','first','a',1),('owner','same','a',2),('owner','same','b',3),('owner','   ','b',4),('other','foreign','a',5);
+        INSERT INTO user_preferences VALUES('owner','source_cursor:gmail',''),('owner','source_cursor:gmail:fixture','cursor'),('other','source_cursor:gmail','foreign');""")
+    store=SimpleNamespace(_source_filter=ns["_source_filter"],_connection=con,_lock=nullcontext(),_user=lambda uid:uid)
+    rust=(ROOT/"rust/userio-read-store/src/source_cursor_read.rs").read_text()
+    query=re.search(r'"SELECT m.message_id FROM messages m JOIN conversations c(.*?)LIMIT 500"',rust,re.S)
+    assert query
+    cursor_query=re.search(r'"(SELECT value FROM user_preferences WHERE user_id=\?1 AND key=\?2)"',rust)[1]
+    sql="SELECT m.message_id FROM messages m JOIN conversations c"+query[1]+"LIMIT 500"
+    for source in ("gmail","gmail:fixture"):
+        where,params=ns["_source_filter"](source)
+        # Exact source filter clauses reused in same-store Rust query.
+        assert where.strip() in rust
+        raw=ns["recent_message_ids"](store,source=source,user_id="owner")
+        result=[r[0] for r in con.execute(sql.format(filter=where),["owner",*params])]
+        assert result==raw
+        assert sorted(set(i for i in result if i.strip()))==(["first","same"] if source=="gmail" else ["same"])
+        assert con.execute(cursor_query,("owner",f"source_cursor:{source}")).fetchone()[0]==("" if source=="gmail" else "cursor")
+    compact=re.sub(r"\s+","",rust)
+    assert "owner.observe_configured_gmail_registration(self,alias)" in compact
+    assert "registration.recheck_same_registration()" in compact
+    assert "capability.current_values()" in compact
+    protected=(ROOT/"rust/userio-read-store/src/configured_gmail_protected_source.rs").read_text()
+    assert "self.mailbox.is_none()" in protected and "self.recheck()?" in protected
+    assert "struct ObservedGmailPollCursor" in protected and "cursor_write" not in protected
+
+
+def test_actual_legacy_poll_cycle_order_failure_and_cadence_source():
+    from types import SimpleNamespace
+    from typing import Mapping
+    tree=ast.parse((ROOT/"src/universal_userio/gmail_ingress.py").read_text())
+    main=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="main")
+    poll=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="poll_once")
+    ns={"Mapping":Mapping,"HimalayaReader":object,"UserIOIngressClient":object,"MailPollError":RuntimeError,
+        "HimalayaCommandError":ValueError,"_source":lambda a:"gmail" if a=="gmail" else "gmail:"+a,
+        "log":SimpleNamespace(warning=lambda *a:None,info=lambda *a:None)}
+    class PollError(Exception):
+        def __init__(self,*,failed):self.failed=failed
+    ns["MailPollError"]=PollError
+    exec(compile(ast.Module(body=[poll],type_ignores=[]),"<legacy worker>","exec"),ns)
+    trace=[]
+    class Reader:
+        def __init__(self, alias):self.alias=alias
+        def poll(self,cursor,*,limit,known_message_ids):
+            trace.append(("poll",self.alias,cursor,limit,known_message_ids))
+            return ([1,2],"next") if self.alias=="first" else ([3],"next")
+    class Sink:
+        def cursor(self,s):trace.append(("cursor",s));return "old"
+        def recent_message_ids(self,s):return {"known"}
+        def send(self,a,m):
+            trace.append(("send",a,m))
+            if a=="first" and m==2:raise RuntimeError("fictional failure")
+        def set_cursor(self,s,c):trace.append(("set",s,c))
+    try:ns["poll_once"](Sink(),{"first":Reader("first"),"gmail":Reader("gmail")},limit=100)
+    except PollError as error: assert error.failed==1
+    else: raise AssertionError("partial failure lost")
+    assert trace==[("cursor","gmail:first"),("poll","first","old",100,frozenset({"known"})),
+        ("send","first",1),("send","first",2),("cursor","gmail"),
+        ("poll","gmail","old",100,frozenset({"known"})),("send","gmail",3),("set","gmail","next")]
+    delay=next(n.value for n in ast.walk(main) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="delay" for t in n.targets))
+    assert [eval(compile(ast.Expression(delay),"<legacy delay>","eval"),{"failures":n,"max_backoff":60.}) for n in range(1,9)]==[2,4,8,16,32,60,60,60]
+    source=(ROOT/"rust/userio-native-server/src/gmail_poll_worker_schedule.rs").read_text()
+    assert ".selected_order()?" in source and ".iter()" in source and ".enumerate()" in source
+    assert "poll_parameters()" in source and "MissingExactChildConfiguration" in source and "MissingVerifiedIngressReceipt" in source
+    assert "Command::" not in source and "set_cursor" not in source
+    assert "saturating_add(1).min(6)" in source

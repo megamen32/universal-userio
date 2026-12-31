@@ -15,6 +15,14 @@ pub(super) struct SelectedGmailRole {
     backoff_seconds: f64,
 }
 impl SelectedGmailRole {
+    pub(super) fn poll_parameters(&self) -> (f64, i64, i64, f64) {
+        (
+            self.interval_seconds,
+            self.limit,
+            self.snapshot_size,
+            self.backoff_seconds,
+        )
+    }
     pub(super) fn from_protected_role(env: &BTreeMap<String, String>) -> Result<Self, ()> {
         let get = |key: &str| env.get(key).map(String::as_str);
         let binary = get("USERIO_HIMALAYA_BIN").unwrap_or("/home/roomhacker/.cargo/bin/himalaya");

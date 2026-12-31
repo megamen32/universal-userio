@@ -128,6 +128,13 @@ fn read_leaf(root: File, path: &Path) -> Result<GmailAccountListCustody, Custody
     })
 }
 impl GmailAccountListCustody {
+    // Private ordered schedule source, after the exact fixed list recheck.
+    pub(super) fn selected_order(
+        &self,
+    ) -> Result<&[userio_core::gmail_role_aliases::GmailAlias], CustodyError> {
+        self.recheck()?;
+        Ok(self.aliases.ordered())
+    }
     pub(super) fn contains_selected_alias(
         &self,
         alias: &userio_core::gmail_role_aliases::GmailAlias,

@@ -25,6 +25,7 @@ pub(crate) enum GmailReaderSpecError {
     Changed,
     ProtectedMailboxUnavailable,
     ProtectedMailboxMismatch,
+    PollCursorUnavailable,
 }
 
 fn expected_address(
