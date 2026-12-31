@@ -133,7 +133,14 @@ fn stage_complete_text_rows(
             return Err(Scope);
         }
         let inserted_before = receipt.inserted;
-        let expected = apply_row(db, owner, account, msg, &mut receipt)?;
+        let outcome = apply_row(
+            db,
+            owner,
+            account,
+            msg,
+            &mut receipt,
+            BodyPolicy::LegacyOrdinary(now),
+        )?;
         let inserted = receipt.inserted != inserted_before;
         let event = apply_workspace(db, owner, account, &cid, row, inserted, &before, clock)?;
         if !row.sender_name.is_empty() {
@@ -156,13 +163,21 @@ fn stage_complete_text_rows(
             )?;
             contacts.insert(contact_sender, contact);
         }
-        let next = apply_conversation(db, owner, &cid, before, msg.sender, inserted, now)?;
+        let next = apply_conversation(
+            db,
+            owner,
+            &cid,
+            before,
+            msg.sender,
+            inserted || outcome.body_changed,
+            now,
+        )?;
         conversations.insert(cid, next);
         events.push((msg.message_id.to_owned(), event));
         messages.push((
             msg.message_id.to_owned(),
             msg.peer_id.to_owned(),
-            expected,
+            outcome.state,
             prior_attachments,
         ));
     }

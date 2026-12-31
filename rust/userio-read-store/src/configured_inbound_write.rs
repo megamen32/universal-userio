@@ -268,13 +268,21 @@ fn message(
     }
     Ok(Some(state))
 }
+#[path = "configured_inbound_body.rs"]
+mod body;
+use body::{apply_body_change, BodyPolicy};
+struct RowEffect {
+    state: MessageState,
+    body_changed: bool,
+}
 fn apply_row(
     db: &Connection,
     owner: &str,
     account: SelectedIngressAccount<'_>,
     row: &InboundMessageRow<'_>,
     receipt: &mut StagedMessageRows,
-) -> Result<MessageState, InboundWriteError> {
+    body_policy: BodyPolicy,
+) -> Result<RowEffect, InboundWriteError> {
     use InboundWriteError::{Conflict, Readback, Scope, Unsupported};
     if row.attachments_present {
         return Err(Unsupported);
@@ -294,10 +302,11 @@ fn apply_row(
     let source = account.source();
     let cid = conversation(db, owner, account, row.peer_id)?;
     let before = message(db, owner, source, row.message_id)?;
+    let mut body_changed = false;
     let expected = if let Some(old) = before {
         if old.conversation != cid
             || old.sender != row.sender
-            || old.body != row.body
+            || (matches!(body_policy, BodyPolicy::RequireUnchanged) && old.body != row.body)
             || old.deleted_at.is_some()
         {
             return Err(Conflict);
@@ -359,7 +368,8 @@ fn apply_row(
             next.provider_thread_id = values.provider_thread_id.map(str::to_owned);
             receipt.metadata_changed += 1;
         }
-        if proposal.summary == SummaryComparison::MetadataChanged {
+        body_changed = apply_body_change(db, owner, source, row, &mut next, body_policy)?;
+        if body_changed || proposal.summary == SummaryComparison::MetadataChanged {
             db.execute("DELETE FROM conversation_summaries WHERE user_id=?1 AND EXISTS (SELECT 1 FROM messages m WHERE m.user_id=?1 AND m.source=?2 AND m.message_id=?3 AND m.conversation_id=conversation_summaries.conversation_id AND m.rowid<=conversation_summaries.through_message_rowid)",params![owner,source,row.message_id])?;
             let stale:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_summaries WHERE user_id=?1 AND EXISTS (SELECT 1 FROM messages m WHERE m.user_id=?1 AND m.source=?2 AND m.message_id=?3 AND m.conversation_id=conversation_summaries.conversation_id AND m.rowid<=conversation_summaries.through_message_rowid))",params![owner,source,row.message_id],|r|r.get(0))?;
             if stale {
@@ -422,7 +432,10 @@ fn apply_row(
     {
         return Err(Readback);
     }
-    Ok(expected)
+    Ok(RowEffect {
+        state: expected,
+        body_changed,
+    })
 }
 fn stage_bound_rows(
     db: &Connection,
@@ -442,7 +455,18 @@ fn stage_bound_rows(
         if !ids.insert(row.message_id) {
             return Err(InboundWriteError::Conflict);
         }
-        expected.push((row, apply_row(db, owner, account, row, &mut receipt)?));
+        expected.push((
+            row,
+            apply_row(
+                db,
+                owner,
+                account,
+                row,
+                &mut receipt,
+                BodyPolicy::RequireUnchanged,
+            )?
+            .state,
+        ));
     }
     for (row, state) in expected {
         if message(db, owner, account.source(), row.message_id)?.as_ref() != Some(&state)

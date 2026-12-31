@@ -1,0 +1,1 @@
+UPDATE main.messages SET body=?1 WHERE user_id=?2 COLLATE BINARY AND source=?3 COLLATE BINARY AND message_id=?4 COLLATE BINARY AND conversation_id=?5 COLLATE BINARY AND body=?6 COLLATE BINARY AND edited_at IS ?7

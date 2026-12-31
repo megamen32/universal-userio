@@ -124,3 +124,66 @@ fn actual_complete_text_refuses_attachment_and_stale_cursor_without_advancement(
     );
     tx.rollback().unwrap();
 }
+
+#[test]
+fn actual_ordinary_body_placeholder_reconciliation_and_edit_readback() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let mut first = row("max:10|20:30", true);
+    first.message.body = "[old placeholder]";
+    stage_complete_text_rows(&tx, "owner", account(), &[first], &mut || Ok(10.0)).unwrap();
+    let mut second = row("max:10|20:30", true);
+    second.message.body = "  real text  ";
+    stage_complete_text_rows(&tx, "owner", account(), &[second], &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body,edited_at FROM messages", [], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?
+        )))
+        .unwrap(),
+        ("real text".to_owned(), None)
+    );
+    tx.execute(
+        "INSERT INTO conversation_summaries VALUES('owner','c',1)",
+        [],
+    )
+    .unwrap();
+    let mut third = row("max:10|20:30", true);
+    third.message.body = "edited text";
+    stage_complete_text_rows(&tx, "owner", account(), &[third], &mut || Ok(30.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body,edited_at FROM messages", [], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?
+        )))
+        .unwrap(),
+        ("edited text".to_owned(), Some(30.0))
+    );
+    assert_eq!(
+        tx.query_row("SELECT updated_at FROM conversations", [], |r| r
+            .get::<_, f64>(0))
+            .unwrap(),
+        30.0
+    );
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM conversation_summaries", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let mut fourth = row("max:10|20:30", true);
+    fourth.message.body = "[later placeholder]";
+    stage_complete_text_rows(&tx, "owner", account(), &[fourth], &mut || Ok(40.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body FROM messages", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "edited text"
+    );
+    assert_eq!(
+        tx.query_row("SELECT updated_at FROM conversations", [], |r| r
+            .get::<_, f64>(0))
+            .unwrap(),
+        30.0
+    );
+    tx.rollback().unwrap();
+}
