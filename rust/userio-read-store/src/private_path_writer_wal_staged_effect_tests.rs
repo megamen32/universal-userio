@@ -86,3 +86,4 @@ include!("private_path_writer_wal_staged_constructor_tests.rs");
 include!("private_path_writer_wal_staged_raw_contact_tests.rs");
 include!("private_path_writer_wal_staged_raw_history_tests.rs");
 include!("private_path_writer_wal_staged_raw_help_tests.rs");
+include!("private_path_writer_wal_staged_raw_account_shell_tests.rs");
