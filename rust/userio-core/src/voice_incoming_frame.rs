@@ -4,18 +4,16 @@
 //! prepared call, call ID, route, QA/owner grant, or voice effect.
 use crate::named_dot_route::{project_incoming, IncomingPlan, MapInput, RouteError};
 use serde_json::Value;
-use std::fmt;
-const MAX_LINE: usize = 65_536; // asyncio.start_unix_server StreamReader default limit
+use std::{fmt, io::BufRead};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FrameEnd {
-    Newline,
-    Eof,
-}
+#[path = "voice_incoming_receive.rs"]
+mod incoming_receive;
+use incoming_receive::{read_incoming_frame, FrameEnd, FrameReadError, MAX_LINE};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FrameError {
     InvalidFraming,
     TooLarge,
+    Io,
     InvalidJson,
     WrongAction,
     UnsupportedCaller,
@@ -32,10 +30,7 @@ impl fmt::Debug for ParsedIncomingRequest {
 /// The exact observed one-line receipt only. Newline is excluded from the
 /// StreamReader limit; EOF may yield one final incomplete physical line.
 /// Neither framing fact is supplied by caller JSON or an admission issuer.
-pub(crate) fn parse_incoming_request(
-    line: &[u8],
-    end: FrameEnd,
-) -> Result<ParsedIncomingRequest, FrameError> {
+fn parse_incoming_request(line: &[u8], end: FrameEnd) -> Result<ParsedIncomingRequest, FrameError> {
     let payload = match end {
         FrameEnd::Newline => line.strip_suffix(b"\n").ok_or(FrameError::InvalidFraming)?,
         FrameEnd::Eof => line,
@@ -70,6 +65,19 @@ pub(crate) fn parse_incoming_request(
     // claimed host_route_admitted, owner mode, QA and prepared call IDs.
     Ok(ParsedIncomingRequest { caller })
 }
+/// Consume the actual private transport's first complete or EOF-ended line.
+/// Neither framing nor host admission is accepted from request JSON. On
+/// failure the transport must close without preparing or dispatching a call.
+pub(crate) fn read_incoming_request(
+    reader: &mut impl BufRead,
+) -> Result<ParsedIncomingRequest, FrameError> {
+    let frame = read_incoming_frame(reader).map_err(|error| match error {
+        FrameReadError::TooLarge => FrameError::TooLarge,
+        FrameReadError::Io => FrameError::Io,
+    })?;
+    parse_incoming_request(&frame.bytes, frame.end)
+}
+
 impl ParsedIncomingRequest {
     /// Host-only condition is a separate projected server binding fact, not
     /// taken from request bytes. The returned pure plan still has explicit

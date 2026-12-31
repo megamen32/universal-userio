@@ -91,3 +91,33 @@ fn actual_incoming_only_refuses_other_operations_malformed_and_oversize() {
     bound.push(b'\n');
     assert!(parse_incoming_request(&bound, FrameEnd::Newline).is_ok());
 }
+
+#[test]
+fn observed_stream_end_and_boundary_feed_the_existing_json_and_route_parser() {
+    use std::io::{BufReader, Cursor};
+
+    let first = br#"{"action":"prepare_incoming","caller_number":"+1 (202) 555-0124","host_route_admitted":true}"#;
+    let mut both = first.to_vec();
+    both.push(b'\n');
+    both.extend_from_slice(br#"{"action":"prepare"}"#);
+    let mut stream = BufReader::with_capacity(3, Cursor::new(both));
+    let parsed = read_incoming_request(&mut stream).unwrap();
+    let roster = "First First fixture.invalid:9000:9001; Second Second fixture.invalid:9002:9003";
+    let map = MapInput::Present("12025550124 Second");
+    assert_eq!(
+        parsed.project_route("+12025550123", false, map, roster, Some("First")),
+        Ok(IncomingPlan::OrdinaryGuest)
+    );
+    assert_eq!(
+        read_incoming_request(&mut stream),
+        Err(FrameError::WrongAction)
+    );
+    assert_eq!(
+        read_incoming_request(&mut stream),
+        Err(FrameError::InvalidJson)
+    );
+    assert_eq!(
+        read_incoming_request(&mut Cursor::new(vec![b' '; 65537])),
+        Err(FrameError::TooLarge)
+    );
+}
