@@ -113,10 +113,21 @@ RUN test -x /usr/local/bin/userio-native-server \
     && ldd /usr/local/bin/userio-telegram-grammers > /tmp/telegram-connector-libs \
     && ! grep -F 'not found' /tmp/telegram-connector-libs \
     && rm /tmp/telegram-connector-libs \
+    && chmod 0755 /opt/userio-telegram-grammers /opt/universal-userio \
+        /opt/universal-userio/native-core-source /opt/universal-userio/native-core-source/rust \
+        /opt/universal-userio/native-core-source/rust/userio-native-server \
+        /opt/universal-userio/native-core-source/rust/userio-core \
+        /opt/universal-userio/native-core-source/rust/userio-read-store \
+        /opt/universal-userio/native-core-source/rust/userio-provider-http \
+        /opt/universal-userio/native-core-source/rust/userio-max-adapter \
+        /opt/universal-userio/native-core-source/rust/userio-yandex-adapter \
+        /opt/universal-userio/src /opt/universal-userio/src/universal_userio \
     && sha256sum /usr/local/bin/userio-native-server /usr/local/bin/userio-telegram-grammers > /opt/universal-userio/native-core-source/native-server.sha256 \
     && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/universal-userio/native-core-source/rust/userio-max-adapter /opt/universal-userio/native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
     && find /opt/universal-userio/src/universal_userio/static -type f -exec sha256sum {} + >> /opt/universal-userio/native-core-source/native-server-sources.sha256 \
-    && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256
+    && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && chmod 0644 /opt/universal-userio/native-core-source/native-server.sha256 \
+        /opt/universal-userio/native-core-source/native-server-sources.sha256
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/userio-native-server"]
 CMD ["--configured-metadata", "--legacy-loopback-env"]
