@@ -615,3 +615,19 @@ def test_native_candidate_compiles_all_reviewed_existing_runtime_features_withou
     assert "USERIO_WHATSAPP_BRIDGE_URL" not in native_writer_candidate.AUTH_FIELDS
     assert "USERIO_SMS_GATEWAY_URL" not in native_writer_candidate.AUTH_FIELDS
     assert 'CMD ["--configured-metadata", "--legacy-loopback-env"]' in docker
+
+def test_native_frontend_artifact_owns_exact_current_web_asset_inputs():
+    root="src/universal_userio/static/"
+    files=("index.html","landing.html","assets/userio-onboarding.css","assets/userio-onboarding-theme.js",
+           "assets/index-BxuAv54N.js","assets/index-DClPV7ZK.css",
+           "assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2","assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2",
+           "assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2","assets/geist-latin-wght-normal-BgDaEnEv.woff2",
+           "assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2")
+    docker=(ROOT/"Dockerfile").read_text()
+    for name in files:
+        path=root+name
+        assert path in container_release.BACKEND_SOURCE_HASH_PATHS
+        assert container_release.BACKEND_EXISTING_HASH_GATES[path]=="rust/userio-read-store/src/native_raw_frontend.rs"
+        assert "native-server" in select_image_targets.select([path])
+        assert path in docker
+    assert "COPY --from=native-server-build --chmod=u=rwX,go=rX /src/universal_userio/static /opt/universal-userio/src/universal_userio/static" in docker

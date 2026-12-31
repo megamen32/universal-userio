@@ -280,6 +280,17 @@ def check_activated_primary(binary: Path) -> None:
             # not revoked. Browser revisit without cookie displays the login.
             assert web_lifecycle("GET",login_path)[0]==200
             assert web_lifecycle("GET",login_path,{"Cookie":value})==(302,"/app?x=1&y=2",None,b"")
+            static=Path(__file__).resolve().parents[1]/"src/universal_userio/static"
+            assert web_lifecycle("GET","/welcome")== (200,None,None,(static/"landing.html").read_bytes())
+            assert web_lifecycle("GET","/app/inbox?view=all")== (302,"/login?next=%2Fapp%2Finbox%3Fview%3Dall",None,b"")
+            assert web_lifecycle("GET","/app/inbox?view=all",{"Cookie":value})==(200,None,None,(static/"index.html").read_bytes().replace(b"/assets/",b"/app-assets/"))
+            assert web_lifecycle("GET","/",{"Cookie":value})==(200,None,None,(static/"index.html").read_bytes())
+            for name in ("userio-onboarding.css","userio-onboarding-theme.js","index-BxuAv54N.js","index-DClPV7ZK.css","geist-latin-wght-normal-BgDaEnEv.woff2"):
+                expected=(static/"assets"/name).read_bytes()
+                for prefix in ("/assets/","/app-assets/"):
+                    assert web_lifecycle("GET",prefix+name+"?v=1")== (200,None,None,expected)
+            for path in ("/assets/../index.html","/assets/%2e%2e/index.html","/app-assets/unknown.js","/assets//userio-onboarding.css"):
+                assert web_lifecycle("GET",path)[0]!=200
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):
