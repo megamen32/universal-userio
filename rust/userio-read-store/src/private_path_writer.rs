@@ -131,18 +131,27 @@ fn statx_metadata_at(
 }
 
 fn filesystem_observation(path: &Path) -> Result<(i64, bool), PrivatePathWriterError> {
-    let path = c_path(path)?;
+    let before = statx_metadata(path)?;
+    let cpath = c_path(path)?;
     let mut result = MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: C-compatible path and writable statfs result, metadata only.
-    if unsafe { libc::statfs(path.as_ptr(), result.as_mut_ptr()) } != 0 {
+    let mut flags = MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: C-compatible path and writable result structs, metadata only.
+    if unsafe { libc::statfs(cpath.as_ptr(), result.as_mut_ptr()) } != 0
+        || unsafe { libc::statvfs(cpath.as_ptr(), flags.as_mut_ptr()) } != 0
+    {
         return Err(PrivatePathWriterError::MountUnavailable);
     }
-    // SAFETY: successful statfs initialized the result.
+    // SAFETY: successful calls initialized their results. Linux libc's statfs
+    // lacks an accessible flags field; statvfs supplies the actual ST_RDONLY.
     let facts = unsafe { result.assume_init() };
-    Ok((
-        facts.f_type as i64,
-        facts.f_flags as u64 & libc::ST_RDONLY as u64 != 0,
-    ))
+    let flags = unsafe { flags.assume_init() };
+    let after = statx_metadata(path)?;
+    if (before.stx_mnt_id, before.stx_dev_major, before.stx_dev_minor, before.stx_ino)
+        != (after.stx_mnt_id, after.stx_dev_major, after.stx_dev_minor, after.stx_ino)
+    {
+        return Err(PrivatePathWriterError::PathChanged);
+    }
+    Ok((facts.f_type as i64, flags.f_flag & libc::ST_RDONLY != 0))
 }
 
 fn filesystem_type(path: &Path) -> Result<i64, PrivatePathWriterError> {

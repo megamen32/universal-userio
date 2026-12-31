@@ -97,7 +97,7 @@ fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&
             Ok(DirectCredential::Configured(Identity::configured(owner.current_identity(store).map_err(|_|unavailable())?))),
         (PrincipalOrigin::StoredBearer,ObservedHttpCredential::Stored(token))=>{
             stored_gate(token,&store.connection,path,now,stage)?;
-            if !matches!(token.metadata().scope(),Scope::PersonalFull|Scope::OAuthUserio)&&!(stage==DirectStage::Get&&token.metadata().scope()==Scope::PersonalReadOnly){return Err(reply(403,"forbidden"));}
+            if !matches!(token.metadata().scope(),Scope::PersonalFull|Scope::OAuthUserio)&&!(stage==DirectStage::Get&&matches!(token.metadata().scope(),Scope::PersonalReadOnly)){return Err(reply(403,"forbidden"));}
             Ok(DirectCredential::Stored(token.metadata().clone()))
         }
         (PrincipalOrigin::WebSession,ObservedHttpCredential::Web(session))=>

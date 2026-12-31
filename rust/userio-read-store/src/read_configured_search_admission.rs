@@ -292,7 +292,9 @@ mod configured_semantic_admission;
 
 #[path = "search_coverage_configuration.rs"]
 mod coverage_configuration;
-pub(super) use coverage_configuration::{primary_exact_mcp_search, direct_exact_http_message_search, direct_search_public_metadata, TextCoverageCache};
+#[cfg(feature = "raw-http-transport")]
+pub(super) use coverage_configuration::primary_exact_mcp_search;
+pub(super) use coverage_configuration::{direct_exact_http_message_search, direct_search_public_metadata, TextCoverageCache};
 
 #[cfg(test)]
 #[path = "read_configured_search_admission_tests.rs"]

@@ -126,7 +126,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
         }
         let (read, download) = match self {
             Self::Stored(..) => {
-                let cap = crate::owner_capability_preferences::observed_direct_capabilities(
+                let cap = crate::owner_read_router::observed_direct_capabilities(
                     snapshot, owner,
                 )
                 .map_err(|_| unavailable())?;

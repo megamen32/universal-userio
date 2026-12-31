@@ -318,7 +318,7 @@ impl<'a, 'owner, 'store> RetainedYandex<'a, 'owner, 'store> {
             ReadError::Scope | ReadError::Authentication => Error::Scope,
             _ => Error::ObservationFailed,
         })?;
-        verify()?;
+        verify().map_err(|_| Error::Changed)?;
         Ok(ObservedYandexCatalog {
             source: self,
             value,

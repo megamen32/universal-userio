@@ -252,6 +252,7 @@ mod text_coverage_cache;
 pub(in crate::read_process_startup::trusted_composition) use text_coverage_cache::TextCoverageCache;
 
 /// Complete exact MCP text page plus real legacy coverage from the retained process cache.
+#[cfg(feature = "raw-http-transport")]
 pub(in crate::read_process_startup::trusted_composition) fn primary_exact_mcp_search(
     store: &ReadStore,
     cache: &std::cell::RefCell<TextCoverageCache>,

@@ -613,6 +613,9 @@ mod create_conversation_key_candidate;
 #[allow(dead_code)]
 mod inbound_message_key_occupancy;
 
+// Exact ordinary inbound SQL and metadata projection shared by the configured writer.
+mod inbound_message_mutation_source;
+
 // Private attachment upsert statement and metadata proposal, no writer.
 #[allow(dead_code)]
 mod attachment_upsert_source;

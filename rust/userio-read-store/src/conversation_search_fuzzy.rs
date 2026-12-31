@@ -10,7 +10,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use userio_core::{search_distance::fuzzy_score, search_normalized_terms::PreparedSearchTerms};
+use userio_core::{fuzzy_score, search_normalized_terms::PreparedSearchTerms};
 
 pub(crate) struct Deadline<'a> {
     db: &'a Connection,

@@ -13,7 +13,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::time::Duration;
 use userio_core::{
-    search_distance::fuzzy_score, search_normalized_terms::PreparedSearchTerms,
+    fuzzy_score, search_normalized_terms::PreparedSearchTerms,
     search_raw_normalize::normalize_search_text,
 };
 

@@ -185,9 +185,9 @@ impl OwnedFixtureStore {
         {
             return Err(Unavailable);
         }
-        let index_ids = self
+        let (index_ids, _) = self
             .store
-            .current_attachment_index_evidence(fact, &terms, &[current])
+            .current_attachment_index_evidence(&snapshot, fact, &terms, &[current])
             .map_err(|_| Unavailable)?;
         if !index_ids.contains(&c.document_id) {
             return Err(NoCurrentExtraction);
