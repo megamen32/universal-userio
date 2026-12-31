@@ -62,6 +62,14 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("telegram.plan_worker_dial") => match crate::telegram_worker_lifecycle::dial(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telegram.worker_lifecycle") => match crate::telegram_worker_lifecycle::lifecycle(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("telegram.validate_call_peer") => match crate::telegram_terminal_missed::validate_peer(input) {
             Ok(value) => value,
             Err(code) => return error(id, code),

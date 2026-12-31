@@ -297,3 +297,88 @@ def test_telegram_two_track_audio_is_bound_to_secretary_and_recipient(tmp_path):
     assert result['tracks'][1]['label']=='ИИ'
     assert call_audio.recording(dict(conv,account_ref='telegram:100003'),msg,tmp_path) is None
     assert call_audio.recording(dict(conv,peer_id='100004'),msg,tmp_path) is None
+
+@pytest.mark.parametrize("mode", ["duplicate", "foreign", "late_terminal", "selected_malformed"])
+def test_worker_dial_and_terminal_state_never_replay_or_rebind(tmp_path, monkeypatch, mode):
+    import asyncio
+    import threading
+    import uuid
+    from unittest.mock import AsyncMock
+    from universal_userio import call_audio
+    voice_id = str(uuid.uuid4())
+    foreign = str(uuid.uuid4())
+    invoked, replies, selected = [], [], []
+    service, _ = service_fixture()
+    manager = telegram_calls.TelegramCalls(service, tmp_path)
+    monkeypatch.setattr(manager, "_emit", Mock())
+    monkeypatch.setattr(call_audio, "ARCHIVE", tmp_path/"no-archive")
+    if mode == "selected_malformed":
+        def evaluate(raw):
+            request=json.loads(raw)
+            selected.append(request["operation"])
+            data=request["input"]
+            if request["operation"] == "telegram.plan_worker_dial":
+                result={"action":True}
+            else:
+                assert request["operation"] == "telegram.worker_lifecycle"
+                kind=data["kind"]
+                result={"action":"apply","status":"ringing" if kind=="prepared" else
+                        data["status"] if kind=="disconnect" else "unanswered","answered":False}
+            return json.dumps(dict(version=1,request_id=request["request_id"],ok=True,result=result)).encode()
+        monkeypatch.setattr(telegram_calls,"configured_read_evaluator",lambda:evaluate,raising=False)
+    class Provider:
+        def _request(self, method, path, payload=None):
+            if path.endswith("/start"): return {}
+            if "/updates?" in path: return {"events":[],"next_cursor":0}
+            if path.endswith("/rpc"):
+                invoked.append(payload["method"])
+                return {"result":True}
+            if path.endswith("/status"):
+                return {"state":"ACCEPTED","provider_attempted":bool(invoked)}
+            if path.endswith("/close"): return {}
+            raise AssertionError("unexpected fixture route")
+
+    async def check():
+        reader=asyncio.StreamReader()
+        def emit(event): reader.feed_data((json.dumps(event)+"\n").encode())
+        class Writer:
+            def write(self,line):
+                frame=json.loads(line)
+                if frame.get("action")=="telegram_transport":
+                    emit({"event":"prepared","callId":voice_id})
+                    if mode in ("duplicate","selected_malformed"):
+                        for counter in ("1","2") if mode=="duplicate" else ("1",):
+                            emit({"event":"telegram_rpc","request_id":counter,
+                                  "method":"phone.requestCall","params":{}})
+                    else:
+                        emit({"event":"connected","callId":foreign if mode=="foreign" else voice_id})
+                        emit({"event":"ended","callId":voice_id})
+                        if mode=="late_terminal":
+                            emit({"event":"prepared","callId":voice_id})
+                        reader.feed_eof()
+                elif frame.get("type")=="rpc_result":
+                    replies.append(frame)
+                    if len(replies)==(2 if mode=="duplicate" else 1):
+                        emit({"event":"ended","reason":"unanswered"})
+                        reader.feed_eof()
+            async def drain(self): pass
+            def close(self): pass
+            async def wait_closed(self): pass
+        monkeypatch.setattr(telegram_calls.asyncio,"open_unix_connection",AsyncMock(return_value=(reader,Writer())))
+        record={"call_id":str(uuid.uuid4()),"admission_id":"fixture-admission",
+                "owner_user_id":"owner","account_ref":"telegram:100001","target":"100002",
+                "purpose":"fixture","greeting":"","max_seconds":30,"status":"accepted","answered":False}
+        await manager._call(record,Provider(),threading.Event())
+        assert record["voice_call_id"] == voice_id
+        if mode=="duplicate":
+            assert invoked == ["phone.requestCall"]
+            assert sum(reply.get("error") is True for reply in replies)==1
+            assert record["status"]=="unknown"
+        elif mode=="foreign":
+            assert record["answered"] is False and record["status"]=="unanswered"
+        elif mode=="late_terminal":
+            assert record["answered"] is True and record["status"]=="completed"
+        else:
+            assert not invoked and replies[0].get("error") is True
+            assert "telegram.plan_worker_dial" in selected
+    asyncio.run(check())
