@@ -16,6 +16,7 @@ pub(crate) struct CreateConversationLexemes<'a> {
 pub(crate) struct PreparedCreateKey<'a> {
     owner: &'a str,
     source: &'a str,
+    sender: &'a str,
     account_ref: &'a str,
     peer_id: &'a str,
     key: String,
@@ -84,6 +85,7 @@ pub(crate) fn prepare_create_key<'a>(
     Ok(PreparedCreateKey {
         owner: owner.user_id(),
         source: p.source,
+        sender: p.sender,
         account_ref: p.account_ref,
         peer_id: p.peer_id,
         key,
@@ -123,3 +125,7 @@ impl PreparedCreateKey<'_> {
 #[cfg(test)]
 #[path = "create_conversation_key_candidate_tests.rs"]
 mod tests;
+
+// Fixed private statement only; actual writer and ID authority remain absent.
+#[path = "create_conversation_insert_source.rs"]
+pub(crate) mod insert_source;
