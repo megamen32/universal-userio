@@ -16,7 +16,7 @@ ORDER=[
  ("WorkspaceQueuedAtMetadata","stage_workspace_queued_at_metadata"),
  ("WorkspaceBatches","stage_workspace_batches_base"),
  ("ConversationSummariesMaintenance","stage_isolated_summary_maintenance"),
- ("LexicalStructure","stage_search_structure_without_scalar"),
+ ("LexicalStructure","stage_lexical_initialization"),
  ("SemanticV1","stage_semantic_v1_base"),
  ("SemanticV2","stage_semantic_v2_base"),
  ("SemanticTriggers","stage_semantic_triggers"),
@@ -32,7 +32,7 @@ def test_actual_pending_constructor_fixed_phase_order_and_gap_receipt():
     assert "self.base.transaction" in text
     assert ".rollback()" in text
     assert "transaction.commit()" not in text
-    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","LexicalReadyMarkerAndExistingSchemaProof","WritableCustody"):
+    for gap in ("OwnerBootstrapAndLegacyConversion","IndexVersionMarker","WritableCustody"):
         assert "MissingPostBasePhase::"+gap in text
 
 def test_real_legacy_relative_order():

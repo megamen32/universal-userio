@@ -19,7 +19,7 @@ def test_existing_custody_and_candidate_plan_connected_no_complete_marker_propos
         assert fragment in source
     for forbidden in ("rusqlite","execute(","UPDATE ","INSERT ","ProposeCompleteMarker"):
         assert forbidden not in source
-    assert "MissingPostBasePhase::LexicalReadyMarkerAndExistingSchemaProof" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def test_actual_legacy_short_vs_full_batch_and_marker1_are_distinct():
     ref=runpy.run_path(str(ROOT/"tests/test_rust_search_backfill_private_plan_reference.py"))

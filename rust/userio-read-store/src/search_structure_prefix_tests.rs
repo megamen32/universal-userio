@@ -78,3 +78,70 @@ fn prior_scalar_and_document_are_not_replaced() {
     assert_eq!(schema(&db), before);
     assert!(!scalar_exists(&db));
 }
+
+#[test]
+fn actual_lexical_initialization_marks_fresh_zero_and_rolls_back() {
+    let mut db = fixture();
+    let before = schema(&db);
+    let mut tx = db.transaction().unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    assert_eq!(
+        tx.query_row(
+            "SELECT value FROM search_index_state WHERE key='text_backfill_complete'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "0"
+    );
+    assert!(!scalar_exists(&tx));
+    tx.rollback().unwrap();
+    assert_eq!(schema(&db), before);
+}
+
+#[test]
+fn actual_existing_catalogue_preserves_marker_and_rejects_tamper() {
+    let mut db = fixture();
+    let mut tx = db.transaction().unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    tx.execute("UPDATE search_index_state SET value='1'", [])
+        .unwrap();
+    let before = schema(&tx);
+    stage_lexical_initialization(&mut tx).unwrap();
+    assert_eq!(schema(&tx), before);
+    assert_eq!(
+        tx.query_row("SELECT value FROM search_index_state", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "1"
+    );
+    tx.execute("DELETE FROM search_index_state", []).unwrap();
+    stage_lexical_initialization(&mut tx).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT value FROM search_index_state", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "0"
+    );
+    tx.execute("UPDATE search_index_state SET value='invalid'", [])
+        .unwrap();
+    assert!(matches!(
+        stage_lexical_initialization(&mut tx),
+        Err(SearchStructureError::InvalidMarker)
+    ));
+    assert_eq!(
+        tx.query_row("SELECT value FROM search_index_state", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "invalid"
+    );
+    tx.execute("UPDATE search_index_state SET value='1'", [])
+        .unwrap();
+    tx.execute_batch("DROP TRIGGER search_doc_insert").unwrap();
+    assert!(matches!(
+        stage_lexical_initialization(&mut tx),
+        Err(SearchStructureError::ExistingCatalogue(_))
+    ));
+    assert!(!scalar_exists(&tx));
+    tx.rollback().unwrap();
+}

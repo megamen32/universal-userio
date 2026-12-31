@@ -70,7 +70,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
         tx.query_row("SELECT COUNT(*) FROM search_index_state", [], |row| row
             .get::<_, i64>(0))
             .unwrap(),
-        0
+        1
     );
     assert!(!scalar_exists(tx));
     let receipt = pending.rollback().unwrap();

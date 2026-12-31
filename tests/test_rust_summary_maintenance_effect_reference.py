@@ -5,7 +5,7 @@ RUST=Path(__file__).resolve().parents[1]/"rust/userio-read-store/src"
 
 def test_actual_summary_stage_precedes_search():
     parent=(RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
-    assert parent.index("stage_isolated_summary_maintenance(")<parent.index("stage_search_structure_without_scalar(tx)")
+    assert parent.index("stage_isolated_summary_maintenance(")<parent.index("stage_lexical_initialization(tx)")
     assert "MissingPostBasePhase::ConversationSummariesMaintenance" not in parent
 
 def test_sql_effects_preserve_other_owner_and_rollback():

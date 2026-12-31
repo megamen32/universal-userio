@@ -8,7 +8,7 @@ use crate::{
     contact_names_schema_migration::migrate_contact_names_schema,
     message_outbox_receipt_schema::stage_message_outbox_receipt,
     message_read_schema_migration::{stage_message_read_columns, stage_message_unread_index},
-    search_relational_base_schema::search_structure_prefix::stage_search_structure_without_scalar,
+    search_relational_base_schema::search_structure_prefix::stage_lexical_initialization,
     secretary_schema_migration::stage_secretary_schema,
     semantic_trigger_stage::stage_semantic_triggers,
     semantic_v1_base_schema::stage_semantic_v1_base,
@@ -58,13 +58,11 @@ pub(crate) enum PostBaseStage {
 pub(crate) enum MissingPostBasePhase {
     OwnerBootstrapAndLegacyConversion,
     IndexVersionMarker,
-    LexicalReadyMarkerAndExistingSchemaProof,
     WritableCustody,
 }
 const MISSING: &[MissingPostBasePhase] = &[
     MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
     MissingPostBasePhase::IndexVersionMarker,
-    MissingPostBasePhase::LexicalReadyMarkerAndExistingSchemaProof,
     MissingPostBasePhase::WritableCustody,
 ];
 
@@ -136,9 +134,8 @@ fn stage_fixed_subset(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|value|value.as_secs_f64()).map_err(|_|SummaryEffectError::Incoherent)
     }));
-    // Fresh lexical structure only,
-    // no marker and no prior-registration replacement.
-    fixed!(LexicalStructure, stage_search_structure_without_scalar(tx));
+    // Actual legacy lexical initialization, not corpus backfill or activation.
+    fixed!(LexicalStructure, stage_lexical_initialization(tx));
     fixed!(SemanticV1, stage_semantic_v1_base(tx));
     fixed!(SemanticV2, stage_semantic_v2_base(tx));
     fixed!(SemanticTriggers, stage_semantic_triggers(tx));
