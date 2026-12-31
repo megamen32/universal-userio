@@ -188,7 +188,7 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
         // (which expires drafts), so invalid cursors must not trigger expiry.
         let phone_query=if phone.is_some(){
             let parsed=crate::private_read_target::parse_read_target(raw).map_err(|_|refusal(400,"invalid phone history cursor"))?;
-            Some(crate::read_contract::parse_query(&parsed.query_pairs()).map_err(|error|refusal(error.status,error.error))?)
+            Some(crate::read_contract::parse_query(&parsed.query_pairs()).map_err(|error|refusal(error.status,&error.error))?)
         }else{None};
         let phone_page=|id:&str,query:&crate::read_contract::PhoneHistoryQuery|{
             let page=store.phone_history_page(&owner,id,&query.before_message_id,i64::from(query.limit));
