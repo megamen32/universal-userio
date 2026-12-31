@@ -545,3 +545,7 @@ mod create_conversation_key_candidate;
 // Private inbound key occupancy metadata; no writer or ingress admission.
 #[allow(dead_code)]
 mod inbound_message_key_occupancy;
+
+// Private attachment upsert statement and metadata proposal, no writer.
+#[allow(dead_code)]
+mod attachment_upsert_source;
