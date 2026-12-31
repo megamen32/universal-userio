@@ -48,9 +48,9 @@ def test_legacy_handoff_preserves_old_connections_and_prepared_uuid(tmp_path, mo
         assert release_probe.wait(timeout=3)
         return read_handoff_status(runtime_dir)
 
-    def prepare(caller):
-        preparations.append(caller)
-        return prepare_incoming(caller)
+    def prepare(caller, *, host_route_admitted=False):
+        preparations.append((caller, host_route_admitted))
+        return prepare_incoming(caller, host_route_admitted=host_route_admitted)
 
     async def transport(_request, _reader, writer):
         matrix_started.set()
@@ -121,7 +121,7 @@ def test_legacy_handoff_preserves_old_connections_and_prepared_uuid(tmp_path, mo
                 for path in (control, incoming):
                     with pytest.raises(FileNotFoundError):
                         await connect(asyncio.open_unix_connection, path)
-                assert preparations == ['isolated-fixture']
+                assert preparations == [('isolated-fixture', True)]
             finally:
                 finish_matrix.set()
                 finish_audio.set()
@@ -137,7 +137,7 @@ def test_legacy_handoff_preserves_old_connections_and_prepared_uuid(tmp_path, mo
             await send(readback_write, 'prepare_incoming', caller_number='reopened')
             reopened = json.loads(await readback.readline())['call_id']
             assert list(prepared) == [reopened]
-            assert preparations == ['isolated-fixture', 'reopened']
+            assert preparations == [('isolated-fixture', True), ('reopened', True)]
 
     monkeypatch.setattr(controller, 'prepare_incoming', prepare)
     monkeypatch.setattr(controller, 'stream_matrix_transport', transport)

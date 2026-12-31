@@ -171,6 +171,27 @@ class HostedWorkflowTest(unittest.TestCase):
         self.assertIn('matrix-qa-proof/media-receipt.json', proof)
         self.assertNotIn('qa-image.tar.zst', proof)
 
+    def test_qa_image_contains_mandatory_locked_native_core_before_runtime(self):
+        dockerfile = (ROOT / 'Dockerfile').read_text()
+        for required in (
+                'FROM rust:1.95-trixie AS qa-core-wheel',
+                'COPY pyproject.toml setup.cfg MANIFEST.in LICENSE /build/',
+                'COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock',
+                'COPY rust/userio-core/src /build/rust/userio-core/src',
+                'COPY rust/userio-core/tests/fixtures/unicode-15.0.0',
+                'COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock',
+                'COPY rust/userio-core-python/src /build/rust/userio-core-python/src',
+                'PYO3_BUILD_EXTENSION_MODULE=1', 'pip wheel --no-deps',
+                'COPY --from=qa-core-wheel /out/userio-wheel/ /tmp/userio-wheel/',
+                'pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl',
+                'assert callable(configured_read_evaluator())'):
+            self.assertIn(required, dockerfile)
+        self.assertNotIn('USERIO_CORE_READ_VALIDATION=python', dockerfile)
+        self.assertLess(dockerfile.index('pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl'),
+                        dockerfile.index('assert callable(configured_read_evaluator())'))
+        self.assertLess(dockerfile.index('USER 10001:10001'),
+                        dockerfile.index('assert callable(configured_read_evaluator())'))
+
     def test_sanitized_receipt_rejects_unknown_wrong_direction_or_extra_values(self):
         good = {'result': 'PASS', 'scope': 'isolated Matrix transport only',
                 'caller_recognized': 'b', 'recipient_recognized': 'a',
