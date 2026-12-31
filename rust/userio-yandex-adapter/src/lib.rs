@@ -2,6 +2,11 @@
 //! Messenger connector. A retained protected connector must establish the
 //! TLS WebSocket and own the fresh request IDs; no credential loading,
 //! active provider factory, mutation or production admission in this crate.
+mod delivery_readback;
+mod delivery_readback_match;
+pub use delivery_readback::{
+    plan_delivery_readback, DeliveryExpectation, DeliveryObservationError, DeliveryReadback,
+};
 mod selected_tls;
 pub use selected_tls::{open_selected_history, validate_cookie_header};
 use serde_json::{json, Value};
