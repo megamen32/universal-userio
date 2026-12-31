@@ -127,6 +127,84 @@ pub(crate) fn project(
     })
 }
 
+/// The exact sender lexeme subset needed by legacy sender display. Other
+/// decimal-coercible types, such as a float, bool or compound JSON value,
+/// are not exact integers or an exact peer string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SenderLexeme<'a> {
+    Int(i128),
+    Text(&'a str),
+    Other,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct EnvelopeMetadata<'a> {
+    pub sender: String,
+    pub sender_name: &'a str,
+    pub received_at: f64,
+    pub edited_at: f64,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct UnverifiedTimestamp;
+
+/// Adjacent ordinary timestamp/sender display fields of vk_*_message.
+/// Exact int id/date must be positive as in project(); body presence and
+/// a trusted caller's binding/eligibility remain separate. Sender label is
+/// metadata only, never provider identity or authorization.
+pub(crate) fn project_envelope<'a>(
+    mode: VkMode,
+    peer_id: i64,
+    id: Scalar,
+    date: Scalar,
+    update_time: Scalar,
+    sender: SenderLexeme<'_>,
+    title: &'a str,
+) -> Result<Option<EnvelopeMetadata<'a>>, UnverifiedTimestamp> {
+    if !id.exact_int().is_some_and(|id| id > 0) {
+        return Ok(None);
+    }
+    let Some(date) = date.exact_int().filter(|date| *date > 0) else {
+        return Ok(None);
+    };
+    let edited_at = match update_time {
+        Scalar::Int(value) => value as f64,
+        Scalar::Float(value) => value,
+        _ => 0.0, // exact Python type(int,float) excludes bool and text
+    };
+    // Unsupported non-finite provider values are not ordinary verified
+    // envelope timestamps. Never pass them into a future stored row.
+    if !edited_at.is_finite() {
+        return Err(UnverifiedTimestamp);
+    }
+    let peer = peer_id.to_string();
+    let (sender, matches_peer) = match sender {
+        SenderLexeme::Int(value) => {
+            let value = value.to_string();
+            let matches = value == peer;
+            (value, matches)
+        }
+        // Personal sender_name uses str(from_id)==peer independently of
+        // sender's exact-int check. A textual exact match still gives the
+        // caller title even though sender itself falls back to peer.
+        SenderLexeme::Text(value) => {
+            let matches = value == peer.as_str();
+            (peer, matches)
+        }
+        SenderLexeme::Other => (peer, false),
+    };
+    Ok(Some(EnvelopeMetadata {
+        sender,
+        sender_name: if mode == VkMode::Personal && matches_peer {
+            title
+        } else {
+            ""
+        },
+        received_at: date as f64,
+        edited_at,
+    }))
+}
+
 #[cfg(test)]
 #[path = "vk_ingestion_metadata_tests.rs"]
 mod tests;
