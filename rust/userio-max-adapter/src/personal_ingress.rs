@@ -88,6 +88,125 @@ fn link_json(value: Option<&V>) -> Result<Value, Error> {
         _ => Err(invalid("link")),
     }
 }
+/// Exact ordinary display metadata from the existing MAX inbox envelope.
+/// No provider token, private content URL, transcript, or arbitrary ref.
+pub struct ProjectedMaxAttachment {
+    pub kind: String,
+    pub content_type: Option<String>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+    pub src: Option<String>,
+    pub attachment_id: Option<String>,
+}
+fn attachment_text(value: Option<&V>, field: &'static str) -> Result<Option<String>, Error> {
+    match value {
+        None | Some(V::Nil) => Ok(None),
+        Some(V::Text(value)) if value.len() <= 4096 && !value.contains('\0') => {
+            Ok((!value.is_empty()).then(|| value.clone()))
+        }
+        // Known typed display values only. Do not stringify unexpected
+        // maps or opaque values into the ordinary persisted envelope.
+        _ => Err(invalid(field)),
+    }
+}
+fn attachment_id(value: Option<&V>) -> Result<Option<String>, Error> {
+    match value {
+        Some(V::Integer(value)) => Ok((*value != 0).then(|| value.to_string())),
+        other => attachment_text(other, "attachment_id"),
+    }
+}
+fn attachment_size(value: Option<&V>) -> Option<i64> {
+    match value {
+        Some(V::Integer(v)) => i64::try_from(*v).ok(),
+        Some(V::Text(v)) => v.trim().parse::<i64>().ok(),
+        Some(V::Bool(v)) => Some(i64::from(*v)),
+        Some(V::Float(v)) if v.is_finite() && *v >= i64::MIN as f64 && *v < -(i64::MIN as f64) => {
+            Some(*v as i64)
+        }
+        _ => None,
+    }
+}
+/// The only supported public MAX attachment URL is the exact sticker host
+/// and endpoint. More permissive URL syntax, fragments, duplicate or
+/// unknown query keys and private signed/token URLs never cross this boundary.
+fn public_sticker_src(value: &str) -> Option<String> {
+    const PREFIX: &str = "https://i.oneme.ru/getSmile";
+    if value.len() > 4096 || !value.is_ascii() {
+        return None;
+    }
+    let rest = value.strip_prefix(PREFIX)?;
+    if rest.is_empty() {
+        return Some(value.to_owned());
+    }
+    let query = rest.strip_prefix('?')?;
+    if query.is_empty() {
+        return Some(value.to_owned());
+    }
+    let mut keys = BTreeSet::new();
+    for field in query.split('&') {
+        let (key, data) = field.split_once('=')?;
+        if !matches!(key, "smileId" | "smileType")
+            || !keys.insert(key)
+            || data.is_empty()
+            || !data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        {
+            return None;
+        }
+    }
+    Some(value.to_owned())
+}
+fn project_attachments(value: Option<&V>) -> Result<Vec<ProjectedMaxAttachment>, Error> {
+    let items = match value {
+        None | Some(V::Nil) => return Ok(Vec::new()),
+        Some(V::Array(items)) if items.len() <= 128 => items,
+        _ => return Err(invalid("attaches")),
+    };
+    let mut attachments = Vec::new();
+    for item in items {
+        // Legacy normalized envelope discards non-dict items before
+        // assigning contiguous attachment ordinals.
+        if !matches!(item, V::Map(_)) {
+            continue;
+        }
+        let kind = attachment_text(get(item, "_type")?, "_type")?
+            .or(attachment_text(get(item, "type")?, "type")?)
+            .unwrap_or_else(|| "unknown".into())
+            .to_lowercase();
+        let name = get(item, "name")?;
+        let file_name = get(item, "fileName")?;
+        // Presence (including null) of the last legacy field takes
+        // precedence, never fall back to an earlier raw value.
+        let filename = attachment_text(file_name.or(name), "filename")?;
+        let content_type = attachment_text(get(item, "mimeType")?, "content_type")?;
+        let size = attachment_size(get(item, "size")?);
+        let mut id = None;
+        for key in ["fileId", "photoId", "videoId", "audioId", "stickerId"] {
+            if let Some(value) = get(item, key)? {
+                id = Some(value);
+            }
+        }
+        let attachment_id = attachment_id(id)?;
+        let src = if kind == "sticker" {
+            match get(item, "url")? {
+                Some(V::Text(value)) => public_sticker_src(value),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        attachments.push(ProjectedMaxAttachment {
+            kind,
+            content_type,
+            filename,
+            size,
+            src,
+            attachment_id,
+        });
+    }
+    Ok(attachments)
+}
 pub struct ProjectedPersonalRow {
     pub message_id: String,
     pub native_message_id: u64,
@@ -104,6 +223,7 @@ pub struct ProjectedPersonalRow {
     /// Existing prior-cursor rule, before exact local stored-message fact.
     pub reconciliation_required: bool,
     pub attachments_present: bool,
+    pub attachments: Vec<ProjectedMaxAttachment>,
 }
 pub struct ProjectedPersonalPage {
     pub account_ref: String,
@@ -179,11 +299,8 @@ pub fn project_personal_ingress(
             return Err(invalid("duplicate id"));
         }
         let body = optional_text(get(raw, "text")?, "text")?;
-        let attachments_present = match get(raw, "attaches")? {
-            None | Some(V::Nil) => false,
-            Some(V::Array(items)) => !items.is_empty(),
-            _ => return Err(invalid("attaches")),
-        };
+        let attachments = project_attachments(get(raw, "attaches")?)?;
+        let attachments_present = !attachments.is_empty();
         if body
             .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
             .is_empty()
@@ -252,6 +369,7 @@ pub fn project_personal_ingress(
             provider_reply_to: metadata.provider_reply_to,
             reconciliation_required: metadata.reconciliation == ReconciliationHint::Required,
             attachments_present,
+            attachments,
         });
     }
     let expected = if observed.reached {
