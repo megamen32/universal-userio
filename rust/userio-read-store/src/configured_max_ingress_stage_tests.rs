@@ -103,6 +103,13 @@ fn page(name: &str) -> ProjectedPersonalPage {
     raw_page(name, true)
 }
 fn raw_page(name: &str, reached: bool) -> ProjectedPersonalPage {
+    raw_page_with_prior(name, reached, None)
+}
+fn raw_page_with_prior(
+    name: &str,
+    reached: bool,
+    prior_override: Option<&str>,
+) -> ProjectedPersonalPage {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../userio-max-adapter/tests/fixtures/max_personal_ingress_legacy.json"
     ))
@@ -112,7 +119,9 @@ fn raw_page(name: &str, reached: bool) -> ProjectedPersonalPage {
         peer_id: c["peer"].as_i64().unwrap(),
         raw_chat: wire(&c["chat"]),
         raw_rows: c["raw_rows"].as_array().unwrap().iter().map(wire).collect(),
-        prior_cursor: c["prior"].as_str().map(str::to_owned),
+        prior_cursor: prior_override
+            .map(str::to_owned)
+            .or_else(|| c["prior"].as_str().map(str::to_owned)),
         candidate_cursor: if reached {
             c["candidate"].as_i64()
         } else {
@@ -275,15 +284,33 @@ fn complete_selected_max_page_stages_cursor_only_with_full_text_effect_readback(
     assert_eq!(cursor(&tx), "2000");
     tx.commit().unwrap();
     let mut tx = writer.transaction().unwrap();
+    // The shared capture is an initial poll (no prior cursor). This writer
+    // already has cursor 2000, so that capture is outside its selected scope.
     assert!(matches!(
         retained.stage_personal_rows(&mut tx, &page("attachment"), &mut |_| Ok(())),
+        Err(InboundWriteError::Scope)
+    ));
+    // Re-project the same observed raw rows with the writer's actual prior,
+    // rather than altering a completed projection or bypassing the CAS guard.
+    let attachment = raw_page_with_prior("attachment", true, Some("2000"));
+    assert_eq!(attachment.prior_cursor.as_deref(), Some("2000"));
+    assert!(attachment.rows.iter().any(|row| row.attachments_present));
+    assert!(matches!(
+        retained.stage_personal_rows(&mut tx, &attachment, &mut |_| Ok(())),
         Err(InboundWriteError::Unsupported)
     ));
+    let skipped = raw_page_with_prior("skipped", true, Some("2000"));
+    assert_eq!(skipped.prior_cursor.as_deref(), Some("2000"));
+    assert!(skipped.skipped > 0);
     assert!(matches!(
-        retained.stage_complete_personal_page(&mut tx, &page("skipped"), &mut |_| Ok(())),
+        retained.stage_complete_personal_page(&mut tx, &skipped, &mut |_| Ok(())),
         Err(InboundWriteError::Unsupported)
     ));
     assert_eq!(count(&tx), 1);
+    let attachments: i64 = tx
+        .query_row("SELECT COUNT(*) FROM message_attachments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attachments, 0);
     assert_eq!(cursor(&tx), "2000");
     tx.rollback().unwrap();
 }

@@ -471,7 +471,8 @@ fn raw_selected_stage_stored_sms_account_events_read_only_scope() {
     use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
     use serde_json::{json,Value};
     use std::{io::Write,net::{TcpListener,TcpStream}};
-    for registry in [Some("[]"),Some("[{}]"),None] {
+    // Legacy default "[]": omitted equals explicit empty; malformed/nonempty deny.
+    for registry in [Some("[]"),None,Some("[{}]"),Some(""),Some("malformed")] {
         let source=Fixture::new();
         let backup=Fixture::new();
         let path=source.0.join("candidate.sqlite3");
@@ -548,7 +549,7 @@ fn raw_selected_stage_stored_sms_account_events_read_only_scope() {
             match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
         };
         let init=events(json!({"account_ref":"sms:fixture"}),"fictional-events-full");
-        if registry==Some("[]") {
+        if registry.is_none() || registry==Some("[]") {
             assert_eq!(init.status,200);
             let initial=&init.body["result"]["structuredContent"];
             assert_eq!(initial["ok"],true);

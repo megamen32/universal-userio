@@ -482,21 +482,50 @@ fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_
     let pending=stage_ordinary_base_with_owner(tx,"fixture-owner").unwrap();
     assert!(!pending.missing().contains(&MissingBasePhase::AuthOwnerBootstrapAndLegacyProof));
     assert_eq!(pending.transaction.query_row("SELECT user_id,body FROM messages",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap(),("fixture-owner".to_owned(),"fictional".to_owned()));
-    assert_eq!(pending.transaction.query_row("SELECT COUNT(*) FROM main.sqlite_schema WHERE name LIKE 'legacy_%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
-    // The audited SQLite ALTER leaves an empty internal TEMP on this same
-    // pending transaction. The exact fixed effect remains usable only here.
+    // Every conversion shadow must be gone, but the canonical ordinary
+    // enrollment table is itself named legacy_default_account_enrollments.
+    let legacy_named: Vec<(String, String)> = {
+        let mut query = pending.transaction.prepare(
+            "SELECT type,name FROM main.sqlite_schema WHERE name LIKE 'legacy_%' ORDER BY type,name"
+        ).unwrap();
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(legacy_named, vec![("table".to_owned(), "legacy_default_account_enrollments".to_owned())]);
+    assert_eq!(pending.transaction.query_row("SELECT COUNT(*) FROM main.legacy_default_account_enrollments",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+
+    // SQLite may leave an empty internal TEMP after ALTER. Whether it
+    // does or not, the held fixed effect must work but may not admit
+    // arbitrary schemas or objects.
     use crate::ordinary_message_base_schema::{stage_messages_base, OrdinaryMessageBaseError};
-    assert!(pending.transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
-        [], |r| r.get::<_, bool>(0)).unwrap());
+    let databases: Vec<(String, String)> = {
+        let mut query = pending.transaction.prepare("PRAGMA database_list").unwrap();
+        let rows = query.query_map([], |r| Ok((r.get(1)?, r.get(2)?))).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let pristine = vec![("main".to_owned(), "".to_owned())];
+    let internal_temp = vec![("main".to_owned(), "".to_owned()), ("temp".to_owned(), "".to_owned())];
+    assert!(databases == pristine || databases == internal_temp);
+    if databases == internal_temp {
+        assert!(!pending.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| r.get::<_, bool>(0)
+        ).unwrap());
+    }
     assert!(stage_messages_base(&pending.transaction).is_ok());
     assert!(!crate::migration_stage_file_matches(&pending.transaction));
 
     // A foreign anonymous handle has the identical empty TEMP shape, but
     // never receives the original pending transaction's scoped admission.
     let mut other = Connection::open_in_memory().unwrap();
-    other.execute_batch("CREATE TABLE main.fixture(id); ALTER TABLE main.fixture RENAME TO new_fixture;").unwrap();
+    // Materialize the empty TEMP explicitly so the refusal cannot pass
+    // merely because this SQLite build did not initialize it upon ALTER.
+    other.execute_batch("CREATE TABLE main.fixture(id); ALTER TABLE main.fixture RENAME TO new_fixture; CREATE TEMP TABLE scope_probe(id); DROP TABLE temp.scope_probe;").unwrap();
     let foreign = other.transaction().unwrap();
+    assert!(foreign.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(!foreign.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| r.get::<_, bool>(0)).unwrap());
     assert!(matches!(stage_messages_base(&foreign),
         Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
     foreign.rollback().unwrap();
@@ -513,9 +542,16 @@ fn actual_existing_owner_legacy_conversion_copies_only_selected_owner_and_rolls_
 
     pending.rollback().unwrap();
     assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"fictional");
-    // ALTER's internal TEMP persists after rollback, but the witness does
-    // not survive into a new transaction, even on the same connection.
+    // Even on a build that discards TEMP upon rollback, explicitly
+    // materialize the same empty TEMP shape on the same connection. The
+    // prior witness must not survive into this new transaction.
+    db.execute_batch("CREATE TEMP TABLE scope_expiry_probe(id); DROP TABLE temp.scope_expiry_probe;").unwrap();
     let later = db.transaction().unwrap();
+    assert!(later.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp' AND file='')",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(!later.query_row(
+        "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| r.get::<_, bool>(0)).unwrap());
     assert!(matches!(stage_messages_base(&later),
         Err(OrdinaryMessageBaseError::NotIsolatedTransaction)));
     later.rollback().unwrap();

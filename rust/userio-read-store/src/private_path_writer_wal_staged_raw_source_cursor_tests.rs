@@ -25,7 +25,9 @@ fn raw_direct_source_cursor_uses_credential_owner_without_resource_read_grant() 
         auth_kind TEXT NOT NULL DEFAULT 'password');
         CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         INSERT INTO users VALUES('fictional-configured-owner','fictional-owner',X'01',X'02',1,'owner',1,1,'password');
-        INSERT INTO users VALUES('fictional-other-owner','fictional-other',X'03',X'04',1,'owner',1,1,'password');
+        -- The configured owner must be uniquely earliest; the second owner
+        -- is distinct and later, retaining independently admitted credentials.
+        INSERT INTO users VALUES('fictional-other-owner','fictional-other',X'03',X'04',1,'owner',2,2,'password');
         INSERT INTO settings VALUES('service_owner_user_id','fictional-configured-owner');").unwrap();
     let mut primary =
         stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None))
