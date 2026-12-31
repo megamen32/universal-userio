@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "name": "first page Unicode exact bytes",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "",
+      "offset": 0,
+      "provider_count": 3,
+      "row_count": 3,
+      "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDJ9",
+      "valid": true
+    },
+    {
+      "name": "continue from legacy cursor",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDJ9",
+      "offset": 2,
+      "provider_count": 3,
+      "row_count": 2,
+      "next_cursor": "",
+      "valid": true
+    },
+    {
+      "name": "maximum limit retains lookahead",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 100,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDJ9",
+      "offset": 2,
+      "provider_count": 100,
+      "row_count": 100,
+      "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDEwMX0=",
+      "valid": true
+    },
+    {
+      "name": "negative peer exact",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "-111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 1,
+      "cursor": "",
+      "offset": 0,
+      "provider_count": 2,
+      "row_count": 2,
+      "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIi0xMTEiLCAiY29udmVyc2F0aW9uX2lkIjogImZpeHR1cmUtXHUwNDQ3XHUwNDMwXHUwNDQyLVx1ZDgzY1x1ZGYzMSIsICJvZmZzZXQiOiAxfQ==",
+      "valid": true
+    },
+    {
+      "name": "extra cursor field ignored as legacy",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDUsICJ1bnVzZWQiOiB0cnVlfQ==",
+      "offset": 5,
+      "provider_count": 3,
+      "row_count": 3,
+      "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDd9",
+      "valid": true
+    },
+    {
+      "name": "cross account",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MyIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDJ9",
+      "valid": false
+    },
+    {
+      "name": "cross peer",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMiIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDJ9",
+      "valid": false
+    },
+    {
+      "name": "cross conversation",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1vdGhlciIsICJvZmZzZXQiOiAyfQ==",
+      "valid": false
+    },
+    {
+      "name": "negative offset",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IC0xfQ==",
+      "valid": false
+    },
+    {
+      "name": "boolean offset",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IHRydWV9",
+      "valid": false
+    },
+    {
+      "name": "floating offset",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgIm9mZnNldCI6IDIuMH0=",
+      "valid": false
+    },
+    {
+      "name": "malformed cursor",
+      "scope": {
+        "account_ref": "vk:42",
+        "peer_id": "111",
+        "conversation_id": "fixture-чат-🌱"
+      },
+      "limit": 2,
+      "cursor": "not-base64",
+      "valid": false
+    }
+  ]
+}

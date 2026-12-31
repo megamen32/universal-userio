@@ -25,3 +25,41 @@ def test_actual_vk_personal_dialog_and_history_wire(monkeypatch):
     assert "read_conversations" in transport and "SelectedVkSlot" in scope
     binding=ROOT/"rust/userio-read-store/src/configured_vk_personal_source.rs"
     assert binding.is_file() and "ProtectedVault" in binding.read_text()
+
+# This is the interactive Messenger.history cursor, not the durable poll cursor.
+def test_actual_vk_messenger_legacy_personal_history_cursor(monkeypatch):
+    import base64
+    import json
+    import pytest
+    from universal_userio.messenger_vk import VKMessengerProvider
+    fixtures = json.loads((ROOT / "rust/userio-read-store/tests/fixtures/vk_personal_history_cursor.json").read_text())
+    for case in fixtures["cases"]:
+        scope = case["scope"]
+        called = []
+        class Reader:
+            def identity(self):
+                return 42
+            def history(self, peer, *, count, offset):
+                called.append((peer, count, offset))
+                return [{"id":1000-i, "conversation_message_id":1000-i, "peer_id":peer,
+                         "from_id":42, "out":1, "date":1760000000, "text":"fixture"}
+                        for i in range(case["row_count"])]
+        provider = VKMessengerProvider(None, scope["account_ref"], "fixture-owner")
+        monkeypatch.setattr(provider, "_client", lambda peer, **kw: (Reader(), 42))
+        if not case["valid"]:
+            with pytest.raises(ValueError, match="invalid VK cursor"):
+                provider.history(peer_id=scope["peer_id"], conversation_id=scope["conversation_id"],
+                                 limit=case["limit"], cursor=case["cursor"])
+            assert not called
+            continue
+        result = provider.history(peer_id=scope["peer_id"], conversation_id=scope["conversation_id"],
+                                  limit=case["limit"], cursor=case["cursor"])
+        assert called == [(int(scope["peer_id"]), case["provider_count"], case["offset"])]
+        assert result["next_cursor"] == case["next_cursor"]
+        take = min(case["limit"], 99, case["row_count"])
+        assert [m["source"]["provider_message_id"] for m in result["messages"]] == [
+            str(1000-i) for i in reversed(range(take))]
+        assert (result["partial"], result["more_stored"], result["page_limit"]) == (True, False, min(case["limit"],99))
+        if result["next_cursor"]:
+            assert json.loads(base64.urlsafe_b64decode(result["next_cursor"])) == dict(
+                scope, offset=case["offset"]+result["page_limit"])
