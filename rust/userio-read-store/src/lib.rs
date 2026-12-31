@@ -12,6 +12,9 @@ mod sqlite_index_overhead_migration;
 // Private additive workspace flag stage; the later policy phase remains separate.
 #[allow(dead_code)]
 mod workspace_events_additive_migration;
+// Private fixed empty later workspace batches table/index, no grouping.
+#[allow(dead_code)]
+mod workspace_batches_base_schema;
 // Private fixed empty claim/log schema only; no claims or activation.
 #[allow(dead_code)]
 mod workspace_claims_base_schema;
