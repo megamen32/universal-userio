@@ -136,6 +136,10 @@ fn exact_index(db: &Connection, object: &Object) -> rusqlite::Result<bool> {
     let required: &[&str] = match object.name {
         "task_mandates_active_idx" => &["user_id", "revoked_at", "expires_at"],
         "task_mandate_operations_count_idx" => &["user_id", "mandate_id"],
+        "task_contact_qualification_identity_idx" => {
+            &["user_id", "account_ref", "provider", "peer_id"]
+        }
+        "task_mandate_draft_claim_operation_idx" => &["user_id", "mandate_id", "operation_id"],
         _ => return Ok(false),
     };
     let ordinary: bool = db.query_row(
@@ -244,3 +248,7 @@ pub(crate) fn stage_task_mandate_operations_base(
 #[cfg(test)]
 #[path = "task_mandate_operations_base_schema_tests.rs"]
 mod tests;
+
+// Separate adjacent empty qualification/claim metadata, no authorization operation.
+#[path = "task_mandate_qualification_claims_base_schema.rs"]
+pub(crate) mod qualification_claims;
