@@ -118,6 +118,9 @@ def check_activated_primary(binary: Path) -> None:
             INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');
             INSERT INTO user_preferences VALUES('fictional-owner','capability:read','1',1);
             """)
+            salt=b"fictional-salt!!"
+            proof=hashlib.pbkdf2_hmac("sha256",b"fictional-phrase",salt,310000)
+            db.execute("UPDATE users SET password_salt=?,password_hash=?,password_iterations=310000 WHERE id='fictional-owner'",(salt,proof))
             for identifier, token, scope in (("fixture-full","fictional-personal","full_access"), ("fixture-read","fictional-readonly","read_only")):
                 db.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,expires_at,scope) VALUES(?,'fictional-owner',?,1,4102444800,?)",
                            (identifier, hashlib.sha256(token.encode()).digest(), scope))
@@ -196,6 +199,23 @@ def check_activated_primary(binary: Path) -> None:
             assert read("fictional-personal")["settings"]["threshold"] == 0.55
             request("fictional-readonly","userio.workspace.triage.set",{"enabled":True},503)
             request("fictional-wrong","userio.workspace.triage.set",{"enabled":True},503)
+            def login(phrase,expected,extra=None):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    headers={"Content-Type":"application/json","Sec-Fetch-Site":"same-origin"}
+                    headers.update(extra or {})
+                    connection.request("POST","/auth/login",json.dumps({"username":" FIXTURE ","password":phrase}),headers)
+                    response=connection.getresponse(); result=json.loads(response.read())
+                    assert response.status==expected and response.getheader("Cache-Control")=="no-store"
+                    return result
+                finally: connection.close()
+            assert login("fictional-wrong",401)=={"error":"invalid credentials"}
+            login("fictional-phrase",403,{"Origin":"https://fictional.invalid"})
+            issued=login("fictional-phrase",200)
+            assert issued["user"]=={"id":"fictional-owner","username":"fixture","role":"owner"}
+            assert issued["token_type"]=="Bearer" and issued["token"].startswith("uio_") and len(issued["token"])==47
+            assert read(issued["token"])["settings"]["threshold"]==0.55
+            issued_digest=hashlib.sha256(issued["token"].encode()).digest()
             health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
             health.request("GET","/readyz")
             assert health.getresponse().status == 503
@@ -210,6 +230,8 @@ def check_activated_primary(binary: Path) -> None:
         with sqlite3.connect(f"{candidate.as_uri()}?mode=ro",uri=True) as db:
             assert db.execute("SELECT enabled,threshold FROM workspace_triage_settings WHERE user_id='fictional-owner'").fetchone()==(0,0.55)
             assert db.execute("PRAGMA user_version").fetchone()==(1,)
+            assert db.execute("SELECT user_id,kind,token_type,scope,revoked_at,expires_at FROM api_tokens WHERE token_hash=?",(issued_digest,)).fetchall()==[("fictional-owner","personal","access",None,None,None)]
+            assert db.execute("SELECT COUNT(*) FROM api_tokens").fetchone()==(3,)
         db.close()
         assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
         assert not (root/"must-not-open.sqlite3").exists()
