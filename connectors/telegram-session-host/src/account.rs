@@ -96,7 +96,7 @@ fn message(m: &V) -> Result<V> {
 fn mutation(method: &str, key: &str) -> String {
     format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
 }
-impl App {
+impl AccountApp {
     /// What may really be asked of this account. The person of a link let a product read and
     /// write, never change the profile; a stranger can be written to only once resolved.
     pub(super) fn offers(&self, g: &V) -> Vec<&'static str> {
