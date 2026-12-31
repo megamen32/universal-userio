@@ -70,7 +70,7 @@ def test_actual_admitted_native_dispatch_preserves_existing_callbacks_and_reques
             for callback,index in [(matrix,2),(answer,3),(telegram,4)]:
                 callback.assert_awaited_once_with(requests[index],*receipts[index])
                 receipts[index][1].close.assert_not_called()  # streaming callback owns its writer
-            incoming.assert_called_once_with("fixture-caller")
+            incoming.assert_called_once_with("fixture-caller", host_route_admitted=False)
             assert prepare.await_args_list[0].args==("fixture message",)
             assert prepare.await_args_list[0].kwargs=={"context":"fixture context","agent_context":{"session_id":"fixture"},"repeat":3}
             assert prepare.await_args_list[1].args==("fixture other",)
@@ -105,7 +105,7 @@ def test_dedicated_incoming_and_draining_do_not_use_general_dispatch(selected):
              patch.object(controller,"prepare",new_callable=AsyncMock) as prepare:
             _,writer=await invoke(controller,b'{"action":"prepare_incoming"}\n',incoming_only=True)
             assert json.loads(writer.write.call_args.args[0])["ok"]
-            incoming.assert_called_once_with("fixture-incoming")
+            incoming.assert_called_once_with("fixture-incoming", host_route_admitted=True)
             controller.maintenance("drain")
             _,writer=await invoke(controller,b'{"message":"fixture"}\n')
             assert json.loads(writer.write.call_args.args[0])["error"]=="voice_admission_draining"
