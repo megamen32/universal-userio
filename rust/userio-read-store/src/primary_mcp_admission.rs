@@ -51,6 +51,7 @@ enum PrimaryReadTool {
     StoredChannelRead,
     ExactCombinedSearch,
     LiteralContactResolve,
+    AccountsAdd,
     WorkspaceExclusionsList,
     WorkspaceClaimLog,
     WorkspacePolicyGet,
@@ -82,6 +83,7 @@ impl PrimaryReadTool {
             Some("userio.channels.read") => Ok(Self::StoredChannelRead),
             Some("userio.channels.search") => Ok(Self::ExactCombinedSearch),
             Some("userio.contacts.resolve") => Ok(Self::LiteralContactResolve),
+            Some("userio.accounts.add") => Ok(Self::AccountsAdd),
             Some("userio.workspace.exclusions.list") => Ok(Self::WorkspaceExclusionsList),
             Some("userio.workspace.claim_log") => Ok(Self::WorkspaceClaimLog),
             Some("userio.workspace.policy.get") => Ok(Self::WorkspacePolicyGet),
@@ -101,6 +103,7 @@ impl PrimaryReadTool {
             Self::StoredChannelRead => "userio.channels.read",
             Self::ExactCombinedSearch => "userio.channels.search",
             Self::LiteralContactResolve => "userio.contacts.resolve",
+            Self::AccountsAdd => "userio.accounts.add",
             Self::WorkspaceExclusionsList => "userio.workspace.exclusions.list",
             Self::WorkspaceClaimLog => "userio.workspace.claim_log",
             Self::WorkspacePolicyGet => "userio.workspace.policy.get",
@@ -135,6 +138,7 @@ impl PrimaryReadTool {
             Self::UnreadResource | Self::RecentConversationsResource => "",
             Self::StoredChannelRead => "channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
             Self::LiteralContactResolve => "account_ref, identifier",
+            Self::AccountsAdd => "provider",
             Self::ExactCombinedSearch => "query, search, channel, scope, mode, match_type, conversation_ids, conversation_id, message_id, account_ref, offset, limit, ignored_chats",
             Self::StoredChannelsList =>
                 "channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref",
@@ -475,6 +479,17 @@ fn read_primary_body(
                     .map_err(|_| unavailable())?
                 }
                 PrimaryReadTool::ExactCombinedSearch => return Err(unavailable()),
+                PrimaryReadTool::AccountsAdd => {
+                    let username = match pair {
+                        PrimaryPrincipalPair::Stored(_, inner) => inner.metadata().username(),
+                        PrimaryPrincipalPair::Configured(_, inner) => inner
+                            .current_identity(store)
+                            .map_err(|_| unavailable())?
+                            .username(),
+                    };
+                    crate::mcp_account_onboarding::account_add_link(arguments, username)
+                        .map_err(|_| unavailable())?
+                }
                 PrimaryReadTool::LiteralContactResolve => store
                     .owner_primary_literal_contact_in_snapshot(&owner, arguments, &snapshot)
                     .map_err(|_| unavailable())?,
@@ -757,6 +772,11 @@ fn finish_private_primary_mcp_pending(
             | PrimaryReadTool::ProfileShareList,
             Some(args),
         ) if args.is_empty() => (),
+        (PrimaryReadTool::AccountsAdd, Some(args))
+            if args.len() <= 1 && args.keys().all(|k| k == "provider") =>
+        {
+            ()
+        }
         (PrimaryReadTool::LiteralContactResolve, Some(args))
             if args.len() == 2
                 && args.contains_key("account_ref")

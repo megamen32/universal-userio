@@ -66,6 +66,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
                 tool,
                 PrimaryReadTool::Triage
                     | PrimaryReadTool::ExactCombinedSearch
+                    | PrimaryReadTool::AccountsAdd
                     | PrimaryReadTool::WorkspaceExclusionsList
                     | PrimaryReadTool::WorkspaceClaimLog
                     | PrimaryReadTool::WorkspacePolicyGet
