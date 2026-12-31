@@ -4,7 +4,7 @@
 //! such an admission or a writer. No draft expiry/body or policy mutation.
 use super::{propose, ObservedFeedback, PendingContinuation, ProposalError, FEEDBACK_UPDATE};
 use crate::{owner_read_router::project_capability_status, AdmittedOwner};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -72,7 +72,13 @@ fn observe(
 /// continuation stay outstanding; this is not an API success result.
 #[derive(Debug)]
 pub(crate) struct StoredFeedbackMetadata {
+    owner_id: String,
+    event_seq: i64,
+    request_id: String,
+    label: String,
+    actor: String,
     pub(crate) feedback_at: f64,
+    updated_at: f64,
     pub(crate) pending: PendingContinuation,
 }
 
@@ -88,9 +94,24 @@ pub(crate) fn store_feedback(
     now: f64,
     updated_at: f64,
 ) -> Result<StoredFeedbackMetadata, FeedbackStoreError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stored = stage_feedback(&tx, owner, admitted, args, now, updated_at)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+// Same fixed effect inside the full feedback operation's owned transaction.
+// A staged result alone must never be treated as a committed API response.
+fn stage_feedback(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    admitted: &ObservedFeedback<'_>,
+    args: &Value,
+    now: f64,
+    updated_at: f64,
+) -> Result<StoredFeedbackMetadata, FeedbackStoreError> {
     use FeedbackStoreError::*;
     let plan = propose(owner, admitted, args, now, updated_at)?;
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let send: Option<String> = tx
         .query_row(
             include_str!("owner_send_preference_value.sql"),
@@ -123,8 +144,8 @@ pub(crate) fn store_feedback(
             plan.request_id
         ],
     )?;
-    expected.label = Some(plan.label);
-    expected.actor = Some(plan.actor);
+    expected.label = Some(plan.label.clone());
+    expected.actor = Some(plan.actor.clone());
     expected.feedback_at = Some(plan.feedback_at);
     expected.updated_at = plan.updated_at;
     if changed != 1
@@ -132,12 +153,20 @@ pub(crate) fn store_feedback(
     {
         return Err(UnexpectedReadback);
     }
-    tx.commit()?;
     Ok(StoredFeedbackMetadata {
+        owner_id: plan.owner_id,
+        event_seq: plan.event_seq,
+        request_id: plan.request_id,
+        label: plan.label,
+        actor: plan.actor,
         feedback_at: plan.feedback_at,
+        updated_at: plan.updated_at,
         pending: plan.pending,
     })
 }
+
+#[path = "workspace_triage_feedback_complete.rs"]
+pub(crate) mod complete;
 
 #[cfg(test)]
 #[path = "workspace_triage_feedback_store_tests.rs"]
