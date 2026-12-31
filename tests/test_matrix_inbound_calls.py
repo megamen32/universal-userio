@@ -1,4 +1,4 @@
-"""Inbound Matrix call intake: admission, durable dedup, scope and dispatch."""
+"""Inbound Matrix call intake: live admission, history, scope and dispatch."""
 import importlib.util
 import json
 import time
@@ -64,7 +64,7 @@ def test_the_qa_pair_uses_the_same_handler_without_an_owner_identity():
     assert module.admit_call(qa, own_user_id=QA_CALLEE, allowed_accounts=(QA_CALLEE,)) is None
 
 
-def test_a_repeated_ring_never_answers_the_same_call_twice(tmp_path):
+def test_answer_outcome_can_be_read_for_history(tmp_path):
     module = load()
     root = tmp_path / "calls"
     receipt_id = call(module).receipt_id("matrix:1")
@@ -112,7 +112,7 @@ def test_the_control_route_must_be_the_private_voice_route(tmp_path):
     "malformed_turns", "zero_turns", "cleanup_unknown", "legacy", "missing_receipt",
     "answer_exception", "pcm_unknown", "pcm_missing",
 ])
-def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tmp_path, variant):
+def test_the_worker_admits_from_membership_and_keeps_a_history_receipt(tmp_path, variant):
     module = load()
     root = tmp_path / "calls"
     sent = []
@@ -136,7 +136,7 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
             self.account = account
 
         def poll(self, cursor, limit=50):
-            return [call(module)], "next"
+            return [call(module, own_device_joined=bool(sent))], "next"
 
     def answers(request):
         sent.append(request)
@@ -186,7 +186,7 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
     stored = module.load_receipt(root, receipt_id)
     assert stored["status"] == ("sent" if variant == "exact" else "unknown")
     assert stored["answered"] is (variant == "exact")
-    # A keepalive or a repeated sync must not answer the same call again.
+    # A live own-device membership refuses another answer, even after restart.
     assert worker.poll_once() == 0
     restarted = module.MatrixInboundCallWorker(
         Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",
@@ -204,6 +204,7 @@ def _sync_payload(room_id, caller, own):
             "timeline": {"events": [
                 {"type": "org.matrix.msc3401.call.member", "event_id": "$m1",
                  "state_key": "_" + caller + "_DEV_m.call", "sender": caller,
+                 "origin_server_ts": 1700000000000,
                  "content": {"call_id": "mcall1", "expires": 240000,
                              "foci_preferred": [{"type": "livekit",
                                                  "livekit_service_url": "https://rtc.example/sfu/get"}]}},
@@ -226,6 +227,9 @@ def test_the_reader_uses_the_room_envelope_and_the_callers_own_membership():
     payload = _sync_payload(ROOM, CALLER, OWN)
 
     class Response:
+        def __init__(self, value=payload):
+            self.value = value
+
         def __enter__(self):
             return self
 
@@ -233,9 +237,11 @@ def test_the_reader_uses_the_room_envelope_and_the_callers_own_membership():
             return False
 
         def read(self):
-            return json.dumps(payload).encode()
+            return json.dumps(self.value).encode()
 
     def runner(request, timeout):
+        if request.full_url.endswith("/state"):
+            return Response(payload["rooms"]["join"][ROOM]["timeline"]["events"])
         return Response()
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
@@ -255,6 +261,9 @@ def test_the_reader_falls_back_to_the_persistent_room_members():
     payload["rooms"]["join"][ROOM].pop("state")
 
     class Response:
+        def __init__(self, value=payload):
+            self.value = value
+
         def __enter__(self):
             return self
 
@@ -262,11 +271,13 @@ def test_the_reader_falls_back_to_the_persistent_room_members():
             return False
 
         def read(self):
-            return json.dumps(payload).encode()
+            return json.dumps(self.value).encode()
 
     def runner(request, timeout):
         if "joined_members" in request.full_url:
             return _MembersResponse()
+        if request.full_url.endswith("/state"):
+            return Response(payload["rooms"]["join"][ROOM]["timeline"]["events"])
         return Response()
 
     class _MembersResponse:
@@ -296,7 +307,7 @@ def test_the_receipt_identity_follows_the_call_not_the_device():
     assert other.receipt_id("matrix:1") != first.receipt_id("matrix:1")
 
 
-def test_the_claim_is_written_before_the_external_answer(tmp_path):
+def test_no_claim_is_written_before_the_external_answer(tmp_path):
     module = load()
     root = tmp_path / "calls"
     seen = []
@@ -328,7 +339,7 @@ def test_the_claim_is_written_before_the_external_answer(tmp_path):
             return [call(module)], "next"
 
     def answers(request):
-        # The claim must already be on disk while the answer is running.
+        # No local claim may guard an external answer.
         receipt_id = call(module).receipt_id("matrix:1")
         seen.append(module.load_receipt(root, receipt_id))
         return {"type": "receipt", "state": "answered", "text": "Synthetic greeting",
@@ -340,8 +351,8 @@ def test_the_claim_is_written_before_the_external_answer(tmp_path):
         call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
         answers=answers, vault=Vault())
     assert worker.poll_once() == 1
-    assert seen and seen[0] is not None
-    assert seen[0]["status"] == "accepted"
+    assert seen == [None]
+    assert module.load_receipt(root, call(module).receipt_id("matrix:1"))["status"] == "sent"
 
 
 def test_the_reader_finds_the_call_membership_in_the_room_state():
@@ -450,7 +461,7 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
         if "/event/" in url:
             return Response(member_event)
         if url.endswith("/state"):
-            return Response(room_state)
+            return Response(room_state + [member_event])
         return Response({"joined": {OWN: {}, CALLER: {}}})
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)

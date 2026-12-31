@@ -17,7 +17,10 @@ def scenario(tmp_path):
     fixture=call(module,caller=QA_CALLER,joined=(QA_CALLEE,QA_CALLER))
     calls=[]; valid=[True]
     class Reader:
-        def poll(self,cursor): return [fixture],'next'
+        def poll(self,cursor):
+            from dataclasses import replace
+            # The reader observes the device in the ongoing call after its first answer.
+            return [replace(fixture, own_device_joined=bool(calls))],'next'
     class Vault:
         def load(self,credential_ref,*,user_id,provider):
             assert credential_ref=='connector:synthetic'
@@ -55,6 +58,23 @@ def test_verified_incoming_receipt_projects_exactly_one_local_event(scenario):
         'body':'Входящий звонок принят через Matrix','source':account,
         'account_ref':account,'peer_id':call_.room_id}
     assert mod.load_receipt(root,call_.receipt_id(account))['history_event_written'] is True
+
+
+def test_reanswer_does_not_duplicate_or_mutate_first_history(scenario):
+    mod,store,service,account,call_,calls,valid,root,worker,rows=scenario
+    assert worker().poll_once()==1
+    old=mod.load_receipt(root,call_.receipt_id(account))
+    before=rows()
+    assert len(before)==1 and old["history_event_written"] is True
+
+    class CurrentCallerWithoutOwnMembership:
+        def poll(self,cursor): return [call_],"next"
+
+    restarted=worker()
+    restarted.reader_factory=lambda *_:CurrentCallerWithoutOwnMembership()
+    assert restarted.poll_once()==1 and len(calls)==2
+    assert rows()==before
+    assert mod.load_receipt(root,call_.receipt_id(account))==old
 
 
 def test_matrix_history_precheck_and_ingress_share_selected_peer_key(scenario,monkeypatch):

@@ -71,6 +71,14 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
             data = {"joined": {CALLEE: {}, CALLER: {}}}
         elif path.endswith("/state"):
             data = [current]
+            if current in (first, refresh) and sent:
+                data.append({
+                    "type": inbound.MEMBER, "event_id": "$own", "sender": CALLEE,
+                    "state_key": f"_{CALLEE}_SELF_m.call",
+                    "origin_server_ts": int(time.time() * 1000),
+                    "content": {"membershipID": "own", "expires": 240000,
+                                "foci_preferred": [{"type": "livekit"}]},
+                })
         elif "/event/" in path:
             data = events[unquote(path.rsplit("/", 1)[-1])]
         else:
@@ -108,4 +116,4 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
         call["engine_call_id"] for call in sent
     }
     assert all(receipt["answered"] is True and receipt["status"] == "sent" for receipt in receipts)
-    assert sum("reason=existing_receipt" in record.message for record in caplog.records) == 2
+    assert sum("reason=already_joined" in record.message for record in caplog.records) == 2

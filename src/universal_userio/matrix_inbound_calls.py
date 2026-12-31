@@ -9,8 +9,8 @@ on the voice host with the existing Secretary SDK.
 Admission is narrow and evidence-based: the caller is the sender of the call
 notification, the room must hold exactly the called account and that caller,
 and the account must be one the deployment allows. Every call is keyed by the
-caller's own call event and recorded in the existing durable call store, so a
-keepalive, a repeated sync or a restart never answers the same call twice.
+caller's own call event and recorded as history. Answer admission comes from the current Matrix
+call membership, never from that local record.
 """
 from __future__ import annotations
 
@@ -65,6 +65,7 @@ class InboundMatrixCall:
     caller_device: str = ""
     membership_id: str = ""
     device_session: str = ""
+    own_device_joined: bool = False
 
     @property
     def key(self) -> str:
@@ -90,12 +91,13 @@ class MatrixCallReader:
     """Read MatrixRTC call events of one account; messages are never requested."""
 
     def __init__(self, homeserver: str, token: str, own_user_id: str,
-                 runner: Any = _matrix_open, sync=None) -> None:
+                 runner: Any = _matrix_open, sync=None, own_device_id="") -> None:
         self.homeserver = homeserver.rstrip("/")
         self.token = token
         self.own_user_id = own_user_id
         self.runner = runner
         self.sync = sync
+        self.own_device_id = own_device_id
         if not self.homeserver or not self.token or not self.own_user_id:
             raise ValueError("matrix call reader config incomplete")
 
@@ -140,45 +142,17 @@ class MatrixCallReader:
                 members[str(event.get("state_key") or "")] = event
         return members
 
-    def _call_members(self, room_id: str, room: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-        """The call memberships of the room: the delta plus the room state.
-
-        A call membership is a state event and is published before the ring, so
-        it is usually not part of the delta that carries the ring; the room
-        state is the persistent source of the member set.
-        """
-        members = self._delta_members(room)
+    def _call_members(self, room_id: str) -> dict[str, Mapping[str, Any]]:
+        """Read current call memberships; historical deltas cannot authorize a call."""
         request = urllib.request.Request(
             self.homeserver + "/_matrix/client/v3/rooms/" + urllib.parse.quote(room_id, safe="")
             + "/state", headers={"Authorization": "Bearer " + self.token})
         with self.runner(request, timeout=20) as response:
             data = json.loads(response.read())
-        for event in data if isinstance(data, list) else []:
-            if isinstance(event, dict) and event.get("type") == MEMBER:
-                members[str(event.get("state_key") or "")] = event
-        return members
-
-    def _call_member(self, room_id: str, room: Mapping[str, Any],
-                     ring: Mapping[str, Any], caller: str) -> Mapping[str, Any] | None:
-        """The call membership of this ring.
-
-        The ring references its own membership event, and that exact event is
-        the call of this ring. The room state is the fallback for a ring
-        without a reference; the newest membership of the caller wins.
-        """
-        relates = (ring.get("content") or {}).get("m.relates_to") or {}
-        event_id = str(relates.get("event_id") or "")
-        if event_id:
-            event = self._event(room_id, event_id)
-            if event.get("type") == MEMBER and str(event.get("sender") or "") == caller:
-                return event
-        members = self._call_members(room_id, room)
-        return next((value for key, value in sorted(
-            members.items(),
-            key=lambda item: int(item[1].get("origin_server_ts") or 0),
-            reverse=True)
-            if key.startswith("_" + caller + "_")
-            and str(value.get("sender") or "") == caller), None)
+        if not isinstance(data, list):
+            raise RuntimeError("invalid Matrix room state")
+        return {str(event.get("state_key") or ""): event for event in data
+                if isinstance(event, dict) and event.get("type") == MEMBER}
 
     def _session_member(self, room_id: str, member: Mapping[str, Any]) -> Mapping[str, Any] | None:
         """Find the initial membership for a device-scoped ID without created_ts."""
@@ -223,86 +197,62 @@ class MatrixCallReader:
         rooms = data.get("rooms", {}).get("join", {})
         if not isinstance(next_batch, str) or not isinstance(rooms, dict):
             raise RuntimeError("invalid Matrix sync response")
-        if cursor is None:
-            return [], next_batch
         calls: list[InboundMatrixCall] = []
         for room_id, room in rooms.items():
             if not isinstance(room, dict):
                 continue
-            rings: list[Mapping[str, Any]] = []
-            for event in room.get("timeline", {}).get("events", []):
-                if not isinstance(event, dict) or event.get("type") != RING:
-                    continue
-                mentions = (event.get("content") or {}).get("m.mentions") or {}
-                if self.own_user_id in (mentions.get("user_ids") or []):
-                    rings.append(event)
-            # The call signals of this room: a ring that mentions us, and the
-            # call membership of the other participant. A real client publishes
-            # the membership and no notification at all, so the membership is
-            # a call signal of its own.
-            signals: list[tuple[str, Mapping[str, Any], Mapping[str, Any], str]] = []
+            # A ring or any RTC membership change (including our own departure)
+            # is only a wakeup. Read current room state for the call decision.
+            rings_for_us = any(
+                isinstance(event, dict) and event.get("type") == RING
+                and self.own_user_id in (((event.get("content") or {}).get("m.mentions") or {}).get("user_ids") or [])
+                for event in room.get("timeline", {}).get("events", []))
+            if not rings_for_us and not self._delta_members(room):
+                continue
+            current_members = self._call_members(room_id)
+            own_joined = any(
+                value.get("sender") == self.own_user_id
+                and (not self.own_device_id or _caller_device(key, self.own_user_id) == self.own_device_id)
+                and _membership_is_live(value)
+                for key, value in current_members.items())
+            joined = self._joined_members(room_id, room)
             signalled: set[tuple[str, str]] = set()
-            sessions: dict[str, Mapping[str, Any] | None] = {}
-
-            def add_signal(caller: str, event: Mapping[str, Any],
-                           member: Mapping[str, Any]) -> None:
-                member_id = str(member.get("event_id") or "")
-                if not member_id:
-                    log.warning("matrix inbound call skipped reason=missing_membership_event_id")
-                    return
-                if member_id not in sessions:
-                    sessions[member_id] = self._session_member(room_id, member)
-                session_member = sessions[member_id]
-                if session_member is None:
-                    log.warning("matrix inbound call skipped reason=unresolved_membership_start")
-                    return
-                identity = _call_identity(session_member)
-                if (caller, identity) not in signalled:
-                    signalled.add((caller, identity))
-                    device_session = identity if _device_scoped_membership(member) else ""
-                    signals.append((caller, event, member, device_session))
-
-            for ring in rings:
-                # The call notification names the caller; the call membership
-                # belongs to that same caller and to no one else.
-                caller = str(ring.get("sender") or "")
-                member = self._call_member(room_id, room, ring, caller)
-                if member is None:
-                    log.warning("matrix inbound call skipped reason=missing_ring_membership")
-                    continue
-                add_signal(caller, ring, member)
-            delta_members = self._delta_members(room)
-            for member in delta_members.values():
-                caller = str(member.get("sender") or "")
+            for current in current_members.values():
+                caller = str(current.get("sender") or "")
                 if not caller or caller == self.own_user_id:
                     continue
-                content = member.get("content") or {}
-                if not content.get("foci_preferred"):
-                    # A cleared membership is the end of a call, not a call.
-                    continue
-                add_signal(caller, member, member)
-            if not signals:
-                continue
-            joined = self._joined_members(room_id, room)
-            for caller, event, member, device_session in signals:
-                content = member.get("content") or {}
+                content = current.get("content") or {}
                 focus = next((item for item in content.get("foci_preferred", [])
                               if isinstance(item, dict) and item.get("type") == "livekit"), None)
                 if focus is None:
-                    log.warning("matrix inbound call skipped reason=no_livekit_focus")
                     continue
+                # A membership must prove its lifetime; a ring timestamp cannot.
+                expires = content.get("expires")
+                origin = current.get("origin_server_ts")
+                if type(expires) is not int or expires <= 0 or type(origin) is not int or origin <= 0:
+                    continue
+                # Preserve the session identity used for stable receipts across
+                # edits of the same Matrix device membership.
+                session_member = self._session_member(room_id, current)
+                if session_member is None or not current.get("event_id"):
+                    continue
+                identity = _call_identity(session_member)
+                if (caller, identity) in signalled:
+                    continue
+                signalled.add((caller, identity))
                 calls.append(InboundMatrixCall(
                     room_id=str(room_id),
-                    event_id=str(event.get("event_id") or ""),
+                    event_id=str(current["event_id"]),
                     caller=caller,
                     call_id=str(content.get("call_id") or ""),
                     focus=focus,
-                    expires_ms=int(content.get("expires") or 0),
-                    origin_server_ts=int(event.get("origin_server_ts") or 0),
+                    expires_ms=expires,
+                    origin_server_ts=origin,
                     joined=joined,
-                    caller_device=_caller_device(str(member.get("state_key") or ""), caller),
+                    caller_device=_caller_device(str(current.get("state_key") or ""), caller),
                     membership_id=str(content.get("membershipID") or ""),
-                    device_session=device_session,
+                    device_session=identity if _device_scoped_membership(current) else "",
+                    own_device_joined=own_joined,
                 ))
                 if len(calls) >= limit:
                     break
@@ -354,6 +304,17 @@ def _caller_device(state_key: str, caller: str) -> str:
     return state_key[len(prefix):-len("_m.call")]
 
 
+def _membership_is_live(member: Mapping[str, Any]) -> bool:
+    content = member.get("content") or {}
+    expires = content.get("expires")
+    origin = member.get("origin_server_ts")
+    return (any(isinstance(focus, dict) and focus.get("type") == "livekit"
+                for focus in content.get("foci_preferred", []))
+            and type(expires) is int and expires > 0
+            and type(origin) is int and origin > 0
+            and time.time() <= (origin + expires) / 1000)
+
+
 def admit_call(call: InboundMatrixCall, *, own_user_id: str, allowed_accounts: Sequence[str],
                now: float | None = None) -> str | None:
     """Return the reason a call is refused, or None when it may be answered.
@@ -368,6 +329,8 @@ def admit_call(call: InboundMatrixCall, *, own_user_id: str, allowed_accounts: S
         return "caller_not_trusted"
     if set(call.joined) != {own_user_id, call.caller}:
         return "room_not_one_to_one"
+    if call.own_device_joined:
+        return "already_joined"
     if call.expires_ms and call.origin_server_ts:
         expires_at = call.origin_server_ts / 1000 + call.expires_ms / 1000
         if (now if now is not None else time.time()) > expires_at:
@@ -467,7 +430,7 @@ def receipt_path(root: str | Path, receipt_id: str) -> Path:
 
 
 def load_receipt(root: str | Path, receipt_id: str) -> dict[str, Any] | None:
-    """Read an existing durable receipt; its presence means the call was handled."""
+    """Read a durable answer outcome for history projection only."""
     path = receipt_path(root, receipt_id)
     try:
         return json.loads(path.read_text())
@@ -490,17 +453,39 @@ def write_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) 
     return path
 
 
-def claim_receipt(root: str | Path, receipt_id: str, record: Mapping[str, Any]) -> Path:
-    """Claim one call durably before the external answer is attempted.
-
-    The claim is written atomically and is never removed: a restart or a
-    repeated sync must find it and answer nothing a second time.
-    """
-    return write_receipt(root, receipt_id, dict(record, status="accepted", claimed_at=time.time()))
+def _history_identity(record, *, account, own_user_id, call, receipt_id):
+    """Validate a prior answer outcome, independently of live admission."""
+    if not isinstance(record, Mapping):
+        return None
+    key = record.get("history_event_key")
+    when = record.get("history_event_at")
+    account_ref = account["id"]
+    try:
+        valid_time = type(when) in (float, int) and math.isfinite(when) and when > 0
+    except OverflowError:
+        valid_time = False
+    if (not account_ref.startswith("matrix:")
+            or record.get("status") != "sent" or record.get("answered") is not True
+            or record.get("call_id") != receipt_id
+            or receipt_id != call.receipt_id(account_ref)
+            or record.get("user_id") != account["user_id"]
+            or record.get("account_ref") != account_ref
+            or record.get("matrix_user_id") != own_user_id
+            or record.get("room_id") != call.room_id
+            or record.get("target") != call.caller
+            or record.get("direction") != "incoming"
+            or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+            or not valid_time):
+        return
+    engine_id = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
+    if (record.get("engine_call_id") != engine_id
+            or not verified_answer_receipt(record.get("result"), engine_id)):
+        return
+    return engine_id, when
 
 
 class MatrixInboundCallWorker:
-    """Watch the managed accounts and answer an incoming call once."""
+    """Watch managed accounts and answer calls from current Matrix state."""
 
     def __init__(self, service: Any, *, allowed_accounts: Sequence[str], rtc_auth_url: str,
                  call_root: str | Path = DEFAULT_CALL_ROOT,
@@ -527,7 +512,8 @@ class MatrixInboundCallWorker:
     def _reader(self, account: Mapping[str, str], secret: Mapping[str, str]) -> MatrixCallReader:
         from .matrix_crypto import for_account, enabled_for
         return MatrixCallReader(secret["homeserver"], secret["access_token"], secret["matrix_user_id"],
-                                sync=for_account(secret).poll if enabled_for(secret) else None)
+                                sync=for_account(secret).poll if enabled_for(secret) else None,
+                                own_device_id=secret.get("device_id", ""))
 
     def _accounts(self) -> list[Mapping[str, str]]:
         with self.service._store._lock:
@@ -546,7 +532,7 @@ class MatrixInboundCallWorker:
         return ConnectorSecrets()
 
     # REMOVE_AFTER 2027-03-07: replace the Python inbound poll/answer dispatcher with the registered Matrix call-event consumer;
-    # retain reader cursor, durable answer claims, authorized owner pair and strict terminal receipt.
+    # retain reader cursor, live membership admission, authorized owner pair and strict terminal receipt.
     def run(self) -> None:
         while not self.stop.is_set():
             try:
@@ -556,31 +542,14 @@ class MatrixInboundCallWorker:
             self.stop.wait(self.poll_seconds)
 
     def _project_verified_history(self, record, *, account, own_user_id, call, receipt_id):
-        """Project the exact new receipt locally; never answer again or infer archive completion."""
-        # Older/archive-only records have no frozen projection identity. They
-        # are not a backfill source. Only new admitted, verified receipts are.
-        if not isinstance(record, Mapping) or record.get("history_event_written") is True:
+        """Project the exact verified history outcome without inferring completion."""
+        # Old/archive-only records without a frozen identity are not a backfill source.
+        identity = _history_identity(record, account=account, own_user_id=own_user_id,
+                                     call=call, receipt_id=receipt_id)
+        if identity is None or record.get("history_event_written") is True:
             return
-        key = record.get("history_event_key")
-        when = record.get("history_event_at")
+        engine_id, when = identity
         account_ref = account["id"]
-        if (not account_ref.startswith("matrix:")
-                or record.get("status") != "sent" or record.get("answered") is not True
-                or record.get("call_id") != receipt_id
-                or receipt_id != call.receipt_id(account_ref)
-                or record.get("user_id") != account["user_id"]
-                or record.get("account_ref") != account_ref
-                or record.get("matrix_user_id") != own_user_id
-                or record.get("room_id") != call.room_id
-                or record.get("target") != call.caller
-                or record.get("direction") != "incoming"
-                or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
-                or type(when) not in (float, int) or not math.isfinite(when) or when <= 0):
-            return
-        engine_id = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
-        if (record.get("engine_call_id") != engine_id
-                or not verified_answer_receipt(record.get("result"), engine_id)):
-            return
         # Same local native history entry point as the outgoing Matrix manager.
         # The receipt proves an answered transport, not completed recording.
         from .contracts import InboxMessage
@@ -668,7 +637,7 @@ class MatrixInboundCallWorker:
             write_receipt(self.call_root, receipt_id, dict(record, history_event_written=True))
         except Exception as error:
             # Keep the durable verified receipt pending. The same receipt can
-            # be projected on a repeat poll, never retriggering the answer.
+            # be projected on a repeat poll independently of live admission.
             log.warning("matrix inbound history projection pending: %s", type(error).__name__)
 
     def poll_once(self) -> int:
@@ -688,19 +657,18 @@ class MatrixInboundCallWorker:
                 for call in calls:
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
-                    if reason not in (None, "call_expired"):
+                    if reason not in (None, "call_expired", "already_joined"):
                         log.warning("matrix inbound call skipped reason=%s", reason)
                         continue
                     receipt_id = call.receipt_id(account["id"])
                     previous = load_receipt(self.call_root, receipt_id)
                     if previous is not None:
-                        log.warning("matrix inbound call skipped reason=existing_receipt receipt=%s",
-                                    receipt_id)
-                        # An exact new verified receipt may need local projection,
-                        # even after expiry; an existing call is never reanswered.
-                        self._project_verified_history(previous, account=account,
-                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
-                        continue
+                        # Recover history independently of live answer admission.
+                        try:
+                            self._project_verified_history(previous, account=account,
+                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                        except Exception as error:
+                            log.warning("matrix inbound history recovery failed: %s", type(error).__name__)
                     if reason is not None:
                         log.warning("matrix inbound call skipped reason=%s", reason)
                         continue
@@ -720,15 +688,18 @@ class MatrixInboundCallWorker:
                         "engine_call_id": request['call']['engine_call_id'],
                         "created_at": time.time(),
                     }
-                    # The claim lands before the external answer, so a crash in
-                    # the middle of the call can never replay it.
-                    claim_receipt(self.call_root, receipt_id, base)
+                    # A verified outcome is a history record, not an admission guard.
+                    # Preserve its original projection identity across reanswers.
+                    preserve_history = _history_identity(
+                        previous, account=account, own_user_id=own_user_id,
+                        call=call, receipt_id=receipt_id) is not None
                     try:
                         receipt = self.answers(request)
                     except Exception as error:
-                        write_receipt(self.call_root, receipt_id, dict(
-                            base, status="unknown", answered=False,
-                            error=type(error).__name__, claimed_at=time.time()))
+                        if not preserve_history:
+                            write_receipt(self.call_root, receipt_id, dict(
+                                base, status="unknown", answered=False,
+                                error=type(error).__name__))
                         log.warning("matrix inbound call answer failed room=%s error=%s",
                                    call.room_id, type(error).__name__)
                         continue
@@ -737,11 +708,12 @@ class MatrixInboundCallWorker:
                                   answered=verified, result=receipt)
                     if verified:
                         record.update(history_event_key=call.key, history_event_at=time.time())
-                    write_receipt(self.call_root, receipt_id, record)
+                    if not preserve_history:
+                        write_receipt(self.call_root, receipt_id, record)
+                        if verified:
+                            self._project_verified_history(record, account=account,
+                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                     answered += int(verified)
-                    if verified:
-                        self._project_verified_history(record, account=account,
-                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
                     log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
                              call.room_id, call.caller, verified)
             except Exception as error:
