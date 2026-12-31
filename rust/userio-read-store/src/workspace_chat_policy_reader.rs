@@ -592,3 +592,8 @@ mod tests {
 #[allow(dead_code)]
 #[path = "workspace_policy_defaults_read.rs"]
 pub(crate) mod defaults;
+
+// Private existing primary MCP workspace.policy.evaluate display response.
+#[allow(dead_code)]
+#[path = "workspace_policy_evaluate_mcp.rs"]
+pub(crate) mod mcp_evaluate;
