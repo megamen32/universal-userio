@@ -16,6 +16,8 @@ pub(super) enum ExistingOwnerPreflightError {
     Path(PrivatePathWriterError),
     UnsafeConnection,
     VfsUnavailable,
+    VfsPathMoved,
+    VfsFileSizeMismatch,
     HeaderUnavailable,
     HeaderUnsupported,
     HeaderChanged,
@@ -58,8 +60,66 @@ fn valid_rollback_header(header: &[u8; 100], size: u64) -> bool {
         && (1..=3).contains(&be32(header, 56))
 }
 
+/// Same live main sqlite3_file, documented Unix VFS HAS_MOVED and xFileSize.
+/// This is an additional refusal guard, not an OS descriptor adoption or
+/// a full device/mount identity proof: the audited Unix implementation
+/// compares the retained inode with the current path's inode. The original
+/// protected path/mount/proc checks and same-UID/root trust remain necessary.
+///
+/// SAFETY: handle and file belong to the same live exclusively held
+/// connection, on the guarded thread. All method/out pointers are confined
+/// to the call and used only through the documented public SQLite ABI.
+unsafe fn recheck_main_file(
+    handle: *mut ffi::sqlite3,
+    file: *mut ffi::sqlite3_file,
+    size: u64,
+) -> Result<(), ExistingOwnerPreflightError> {
+    use ExistingOwnerPreflightError::*;
+    let mut retained: *mut ffi::sqlite3_file = ptr::null_mut();
+    let mut moved = -1;
+    let mut actual_size: ffi::sqlite3_int64 = -1;
+    // SAFETY: the retained file table is valid for this live main connection;
+    // the file controls write exactly the documented pointer/integer types.
+    unsafe {
+        if ffi::sqlite3_file_control(
+            handle,
+            b"main\0".as_ptr().cast(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&mut retained as *mut *mut ffi::sqlite3_file).cast(),
+        ) != ffi::SQLITE_OK
+            || retained.is_null()
+            || retained != file
+            || (*retained).pMethods.is_null()
+        {
+            return Err(VfsUnavailable);
+        }
+        if ffi::sqlite3_file_control(
+            handle,
+            b"main\0".as_ptr().cast(),
+            ffi::SQLITE_FCNTL_HAS_MOVED,
+            (&mut moved as *mut std::ffi::c_int).cast(),
+        ) != ffi::SQLITE_OK
+        {
+            return Err(VfsUnavailable);
+        }
+        match moved {
+            0 => {}
+            1 => return Err(VfsPathMoved),
+            _ => return Err(VfsUnavailable),
+        }
+        let filesize = (*(*retained).pMethods).xFileSize.ok_or(VfsUnavailable)?;
+        if filesize(retained, &mut actual_size) != ffi::SQLITE_OK {
+            return Err(VfsUnavailable);
+        }
+    }
+    if u64::try_from(actual_size).ok() != Some(size) {
+        return Err(VfsFileSizeMismatch);
+    }
+    Ok(())
+}
+
 /// The public file-control API supplies the existing main sqlite3_file.
-/// Only the documented xRead method is called; no layout cast or FD access.
+/// Its path/size are rechecked before and after the documented xRead.
 /// Called on an exclusive single-thread connection before any SQL and after
 /// all statements finish. No raw pointer escapes or becomes an owner proof.
 fn read_existing_header(
@@ -87,6 +147,7 @@ fn read_existing_header(
             (&mut vfs as *mut *mut ffi::sqlite3_vfs).cast(),
         ) != ffi::SQLITE_OK
             || vfs.is_null()
+            || vfs != ffi::sqlite3_vfs_find(b"unix\0".as_ptr().cast())
             || (*vfs).zName.is_null()
             || CStr::from_ptr((*vfs).zName).to_bytes() != b"unix"
         {
@@ -107,10 +168,12 @@ fn read_existing_header(
         if !(1..=3).contains(&methods.iVersion) {
             return Err(VfsUnavailable);
         }
+        recheck_main_file(handle, file, size)?;
         let read = methods.xRead.ok_or(VfsUnavailable)?;
         if read(file, header.as_mut_ptr().cast(), 100, 0) != ffi::SQLITE_OK {
             return Err(HeaderUnavailable);
         }
+        recheck_main_file(handle, file, size)?;
     }
     if !valid_rollback_header(&header, size) {
         return Err(HeaderUnsupported);
