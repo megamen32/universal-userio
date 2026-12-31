@@ -111,3 +111,90 @@ fn compatible_existing_binding_not_rebuilt_and_attached_schema_refused() {
         Err(TaskMandateOperationsBaseError::NotIsolated)
     ));
 }
+
+#[test]
+fn old_endpoint_metadata_additions_preserve_exact_keys_and_outer_rollback() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_task_mandate_operations_base(&mut tx).unwrap();
+    for object in [&OBJECTS[0], &OBJECTS[1]] {
+        tx.execute_batch(&object.ddl.replace("endpoint_id TEXT NOT NULL,", ""))
+            .unwrap();
+    }
+    assert_eq!(
+        stage_task_mandate_qualification_claims_base(&mut tx).unwrap(),
+        4
+    );
+    for object in [&OBJECTS[0], &OBJECTS[1]] {
+        assert_eq!(
+            endpoint_shape(&tx, object).unwrap(),
+            Some(EndpointShape::LegacyAbsent)
+        );
+    }
+    assert_eq!(stage_task_endpoint_metadata(&mut tx).unwrap(), 2);
+    for object in [&OBJECTS[0], &OBJECTS[1]] {
+        assert_eq!(
+            endpoint_shape(&tx, object).unwrap(),
+            Some(EndpointShape::LegacyAddedEmptyDefault)
+        );
+        assert!(existing_checked(&tx, object).unwrap());
+    }
+    let first = catalogue(&tx);
+    assert_eq!(stage_task_endpoint_metadata(&mut tx).unwrap(), 0);
+    assert_eq!(
+        stage_task_mandate_qualification_claims_base(&mut tx).unwrap(),
+        0
+    );
+    assert_eq!(catalogue(&tx), first);
+    tx.rollback().unwrap();
+    assert!(catalogue(&db).is_empty());
+}
+
+#[test]
+fn fresh_required_endpoint_has_no_default_and_is_never_rewritten() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_task_mandate_operations_base(&mut tx).unwrap();
+    stage_task_mandate_qualification_claims_base(&mut tx).unwrap();
+    let before = catalogue(&tx);
+    assert_eq!(stage_task_endpoint_metadata(&mut tx).unwrap(), 0);
+    for object in [&OBJECTS[0], &OBJECTS[1]] {
+        assert_eq!(
+            endpoint_shape(&tx, object).unwrap(),
+            Some(EndpointShape::CurrentRequired)
+        );
+    }
+    assert_eq!(catalogue(&tx), before);
+}
+
+#[test]
+fn nonempty_default_metadata_refuses_without_adding_other_endpoint() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_task_mandate_operations_base(&mut tx).unwrap();
+    tx.execute_batch(&OBJECTS[0].ddl.replace("endpoint_id TEXT NOT NULL,", ""))
+        .unwrap();
+    let malformed = OBJECTS[1]
+        .ddl
+        .replace("endpoint_id TEXT NOT NULL,", "")
+        .replace(
+            "created_at REAL NOT NULL,",
+            "created_at REAL NOT NULL, endpoint_id TEXT NOT NULL DEFAULT ' ',",
+        );
+    tx.execute_batch(&malformed).unwrap();
+    for object in &OBJECTS[2..] {
+        tx.execute_batch(object.ddl).unwrap();
+    }
+    let before = catalogue(&tx);
+    assert!(matches!(
+        stage_task_endpoint_metadata(&mut tx),
+        Err(TaskMandateOperationsBaseError::IncompatibleObject(
+            "task_contact_qualifications"
+        ))
+    ));
+    assert_eq!(catalogue(&tx), before);
+    assert_eq!(
+        endpoint_shape(&tx, &OBJECTS[0]).unwrap(),
+        Some(EndpointShape::LegacyAbsent)
+    );
+}

@@ -2,10 +2,10 @@
 //! schema block only. No identity matching, qualification, grant, claim,
 //! credentials, catalogue or other row/effect. Caller-owned fictional tx.
 use super::{
-    compatible_exists, require_isolated, Object, TaskMandateOperationsBaseError,
+    compatible_exists, require_isolated, tokens, Object, TaskMandateOperationsBaseError,
     OBJECTS as PRIOR_OBJECTS,
 };
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
 const OBJECTS: &[Object] = &[
     Object {
@@ -185,7 +185,11 @@ fn existing_checked(
     db: &Connection,
     object: &Object,
 ) -> Result<bool, TaskMandateOperationsBaseError> {
-    let present = compatible_exists(db, object)?;
+    let present = if endpoint_table(object.name) {
+        endpoint_shape(db, object)?.is_some()
+    } else {
+        compatible_exists(db, object)?
+    };
     if present && object.kind == "table" && !exact_foreign_keys(db, object.name)? {
         return Err(TaskMandateOperationsBaseError::IncompatibleObject(
             object.name,
@@ -224,6 +228,114 @@ pub(crate) fn stage_task_mandate_qualification_claims_base(
     phase.commit()?;
     Ok(created)
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EndpointShape {
+    LegacyAbsent,
+    CurrentRequired,
+    LegacyAddedEmptyDefault,
+}
+
+fn endpoint_table(name: &str) -> bool {
+    matches!(
+        name,
+        "task_contact_identity_bindings" | "task_contact_qualifications"
+    )
+}
+
+// The exact current declaration requires a value with no SQL default.
+// The known earlier declaration omitted endpoint_id; the fixed legacy
+// metadata addition appends it before the constraints with default ''.
+// Preserve each exact shape; absent/empty never establishes identity.
+fn endpoint_shape(
+    db: &Connection,
+    object: &Object,
+) -> Result<Option<EndpointShape>, TaskMandateOperationsBaseError> {
+    let refuse = || TaskMandateOperationsBaseError::IncompatibleObject(object.name);
+    let stored: Option<(String, String, String, Option<String>)> = db
+        .query_row(
+            "SELECT name,type,tbl_name,sql FROM main.sqlite_schema WHERE name=?1 COLLATE NOCASE",
+            [object.name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((name, kind, table, sql)) = stored else {
+        return Ok(None);
+    };
+    let Some(sql) = sql else {
+        return Err(refuse());
+    };
+    if name != object.name || kind != "table" || table != object.table {
+        return Err(refuse());
+    }
+    let current = object.ddl.replacen("IF NOT EXISTS main.", "", 1);
+    let old = current.replacen("endpoint_id TEXT NOT NULL,", "", 1);
+    let migrated = old.replacen(
+        "created_at REAL NOT NULL,",
+        "created_at REAL NOT NULL, endpoint_id TEXT NOT NULL DEFAULT '',",
+        1,
+    );
+    if old == current || migrated == old {
+        return Err(refuse());
+    }
+    let actual = tokens(&sql);
+    let shape = if actual == tokens(&current) {
+        EndpointShape::CurrentRequired
+    } else if actual == tokens(&old) {
+        EndpointShape::LegacyAbsent
+    } else if actual == tokens(&migrated) {
+        EndpointShape::LegacyAddedEmptyDefault
+    } else {
+        return Err(refuse());
+    };
+    let ordinary: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_list(?1)
+        WHERE schema='main' AND name=?1 COLLATE BINARY AND type='table' AND wr=0 AND strict=0)",
+        [object.name],
+        |r| r.get(0),
+    )?;
+    if !ordinary {
+        return Err(refuse());
+    }
+    // Check the actual default literal independently. Whitespace within a
+    // quoted SQL default is significant and must not be accepted as empty.
+    let facts: Option<(String, String, i64, Option<String>, i64, i64)> = db
+        .query_row(
+            r#"SELECT name,type,"notnull",dflt_value,pk,hidden
+          FROM pragma_table_xinfo(?1,'main') WHERE name='endpoint_id' COLLATE NOCASE"#,
+            [object.name],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    match (shape, facts) {
+        (EndpointShape::LegacyAbsent, None) => Ok(Some(shape)),
+        (EndpointShape::CurrentRequired, Some((name, kind, 1, None, 0, 0)))
+            if name == "endpoint_id" && kind == "TEXT" =>
+        {
+            Ok(Some(shape))
+        }
+        (EndpointShape::LegacyAddedEmptyDefault, Some((name, kind, 1, Some(default), 0, 0)))
+            if name == "endpoint_id" && kind == "TEXT" && default == "''" =>
+        {
+            Ok(Some(shape))
+        }
+        _ => Err(refuse()),
+    }
+}
+
+// Separate fixed endpoint metadata stage; no backfill or authorization.
+#[path = "task_endpoint_metadata_additive.rs"]
+mod endpoint_metadata_additive;
+pub(crate) use endpoint_metadata_additive::stage_task_endpoint_metadata;
 
 #[cfg(test)]
 #[path = "task_mandate_qualification_claims_base_schema_tests.rs"]
