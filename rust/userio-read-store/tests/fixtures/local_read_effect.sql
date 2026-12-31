@@ -9,7 +9,7 @@ CREATE TABLE conversations (
 CREATE TABLE messages (
     user_id TEXT NOT NULL,source TEXT NOT NULL,message_id TEXT NOT NULL,
     conversation_id TEXT NOT NULL,direction TEXT NOT NULL,received_at REAL NOT NULL,
-    seen_at REAL,deleted_at REAL,
+    seen_at REAL,deleted_at REAL,provider_read INTEGER,
     PRIMARY KEY(user_id,source,message_id)
 );
 CREATE INDEX messages_conversation_idx ON messages(user_id,conversation_id,received_at);
@@ -32,3 +32,5 @@ INSERT INTO messages(rowid,user_id,source,message_id,conversation_id,direction,r
     (8,'owner-a','sms','other-only','other','incoming',1,NULL,NULL),
     (9,'owner-a','telegram','telegram-msg','telegram-chat','incoming',1,NULL,NULL),
     (11,'owner-b','sms','m2','canonical','incoming',2,NULL,NULL);
+UPDATE messages SET provider_read=0 WHERE rowid IN (1,2,3,7);
+UPDATE messages SET provider_read=1 WHERE rowid=6;

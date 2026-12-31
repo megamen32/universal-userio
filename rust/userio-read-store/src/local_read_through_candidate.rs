@@ -3,7 +3,7 @@
 use crate::{cursor_reads::ReadCursor, AdmittedOwner};
 use std::collections::BTreeSet;
 
-const MARK_READ_THROUGH: &str = "UPDATE messages SET seen_at=COALESCE(seen_at,?)
+pub(super) const MARK_READ_THROUGH: &str = "UPDATE messages SET seen_at=COALESCE(seen_at,?)
     WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL AND direction!='outgoing'
     AND (received_at<? OR (received_at=? AND rowid<=?))
     AND seen_at IS NULL";
