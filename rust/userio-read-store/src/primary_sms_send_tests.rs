@@ -433,3 +433,33 @@ fn actual_direct_personal_immediate_send_committed_original_and_no_replay() {
         assert_eq!(journal_for(&writer,&draft).2,1);
     }
 }
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[test]
+fn actual_browser_draft_approval_uses_existing_draft_original_only(){
+    for confirmed in [true,false] {
+        let (fixture,mut writer)=fixture();
+        let db=Connection::open_with_flags(&fixture.0,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read=ReadStore{connection:db};
+        let (base,join)=mock_for_draft(fixture.0.clone(),confirmed,false,DRAFT.to_owned());
+        let policy=crate::auth_startup_config::fictional_sms_auth_startup("synthetic-service",&base,"synthetic-gateway",OWNER,ACCOUNT).unwrap();
+        let target=format!("/v1/drafts/{DRAFT}/approve");
+        let headers=[("Authorization","Bearer synthetic-service"),("Host","127.0.0.1:8123")];
+        let refused=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,&target,&headers,||Ok(br#"{"body":"unreviewed"}"#.to_vec()),||10.);
+        assert_ne!(refused.status,202);
+        assert_eq!(journal(&writer).0,"proposed");
+        let result=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,&target,&headers,||Ok(b"{}".to_vec()),||10.);
+        assert_eq!(join.join().unwrap(),vec!["POST","GET"]);
+        if confirmed {
+            assert_eq!(result.status,202);
+            assert_eq!(result.body,json!({"id":DRAFT,"status":"approved"}));
+        }else{
+            assert_eq!(result.status,409);
+            assert_eq!(result.body["retry_allowed"],false);
+        }
+        let replay=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,&target,&headers,||Ok(Vec::new()),||11.);
+        assert_eq!(replay.status,if confirmed{202}else{409});
+        assert_eq!(journal(&writer).2,1);
+    }
+}
