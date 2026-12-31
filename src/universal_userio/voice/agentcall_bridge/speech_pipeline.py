@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.request
 try:
     from universal_userio.voice.stt_provider import select as select_stt, transcript_events
 except ModuleNotFoundError:  # Native standalone voice payload ships sibling modules.

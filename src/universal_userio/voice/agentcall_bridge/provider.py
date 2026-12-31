@@ -13,6 +13,7 @@ import stat
 import threading
 import time
 import urllib.error
+import urllib.request
 
 from .config import BackendConfig
 from .events import _log
