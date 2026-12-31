@@ -56,8 +56,11 @@ fn select_sms_account(
     let Some((provider, enabled, can_read)) = facts else {
         return Err(Refused("account_not_found"));
     };
-    if enabled == 0 || can_read == 0 {
-        return Err(Refused("account_or_user_read_disabled"));
+    if enabled == 0 {
+        return Err(Refused("account_disabled"));
+    }
+    if can_read == 0 {
+        return Err(Refused("account_capability_disabled"));
     }
     if provider != "sms" {
         return Err(Unavailable);

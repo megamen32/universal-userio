@@ -306,3 +306,139 @@ fn raw_selected_stage_company_fetch_rechecks_current_eligibility() {
     assert_ne!(call("fetch",json!({"id":id}),"fictional-company-restricted").body["result"]["structuredContent"]["text"],"actual private fixture text");
     assert_ne!(call("fetch",json!({"id":id}),"fictional-company-fetch").body["result"]["structuredContent"]["text"],"actual private fixture text");
 }
+
+
+#[cfg(feature = "raw-http-transport")]
+#[test]
+fn raw_selected_stage_stored_sms_account_events_read_only_scope() {
+    if !isolated_child("raw_selected_stage_stored_sms_account_events_read_only_scope"){return;}
+    use crate::read_process_startup::raw_configured_transport::NativeConfiguredMetadataTransport;
+    use serde_json::{json,Value};
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    for registry in [Some("[]"),Some("[{}]"),None] {
+        let source=Fixture::new();
+        let backup=Fixture::new();
+        let path=source.0.join("candidate.sqlite3");
+        let db=source.connection();
+        db.execute_batch("CREATE TABLE users (
+            id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+            password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+            role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+            auth_kind TEXT NOT NULL DEFAULT 'password');
+            CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+            INSERT INTO users VALUES('fictional-other','other',X'03',X'04',1,'user',1,1,'password');
+            INSERT INTO users VALUES('fictional-disabled','disabled',X'05',X'06',1,'user',1,1,'password');
+            INSERT INTO users VALUES('link_fixture','linked',X'07',X'08',1,'user',1,1,'password');
+            INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+        let mut primary=stage_fixture_wal(db,&path,&backup.0,123,select(Some("9_991"),None,None))
+            .unwrap().activate_selected().unwrap().attach_read_store().unwrap();
+        primary.with_primary(|_,writer|{
+            writer.execute_batch("INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES
+              ('fictional-owner','capability:read','1',0),('fictional-owner','capability:send','0',0),
+              ('fictional-disabled','capability:read','0',0)
+              ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value;
+              INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+              ('fictional-owner','sms:fixture','sms','fixture SMS',1,0,'fixture-only',1),
+              ('fictional-owner','sms:second','sms','fixture second',1,0,'fixture-only',1),
+              ('fictional-owner','sms:disabled','sms','fixture disabled',0,0,'fixture-only',1),
+              ('fictional-owner','wa:fixture','whatsapp','fixture WA',1,0,'fixture-only',1),
+              ('fictional-other','sms:foreign','sms','fixture foreign',1,0,'fixture-only',1),
+              ('fictional-disabled','sms:fixture','sms','fixture read disabled',1,0,'fixture-only',1),
+              ('link_fixture','sms:linked','sms','fixture linked',1,0,'fixture-only',1);
+              INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES
+              ('fictional-owner','events-chat','owned-key','sms','sms','fictional-sender',NULL,'approve',1,'direct','fictional-peer','sms:fixture'),
+              ('fictional-owner','second-chat','second-key','sms','sms','fictional-second',NULL,'approve',1,'direct','fictional-peer2','sms:second'),
+              ('fictional-other','foreign-chat','foreign-key','sms','sms','fictional-other',NULL,'approve',1,'direct','fictional-peer3','sms:foreign');
+              INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at,deleted_at) VALUES
+              ('fictional-owner','sms','m1','events-chat','fictional-sender','first','incoming',1,NULL),
+              ('fictional-owner','sms','other','second-chat','fictional-second','other account','incoming',2,NULL),
+              ('fictional-owner','sms','reconciled','events-chat','fictional-sender','history','incoming',3,NULL),
+              ('fictional-owner','sms','outgoing','events-chat','fictional-sender','outgoing','outgoing',4,NULL),
+              ('fictional-owner','sms','deleted','events-chat','fictional-sender','deleted','incoming',5,9),
+              ('fictional-other','sms','foreign','foreign-chat','fictional-other','foreign body','incoming',6,NULL),
+              ('fictional-owner','sms','m2','events-chat','fictional-sender','second','incoming',7,NULL),
+              ('fictional-owner','sms','final-hidden','events-chat','fictional-sender','last history','incoming',8,NULL);
+              INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id,eligible,reconciled) VALUES
+              (1,'fictional-owner','sms','m1','events-chat',1,0),
+              (2,'fictional-owner','sms','other','second-chat',1,0),
+              (3,'fictional-owner','sms','reconciled','events-chat',1,1),
+              (4,'fictional-owner','sms','outgoing','events-chat',1,0),
+              (5,'fictional-owner','sms','deleted','events-chat',1,0),
+              (6,'fictional-other','sms','foreign','foreign-chat',1,0),
+              (7,'fictional-owner','sms','m2','events-chat',0,0),
+              (8,'fictional-owner','sms','final-hidden','events-chat',0,1);
+              INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at,outbox_receipt) VALUES
+              ('fictional-owner','events-unchanged-draft','events-chat','fixture expired','proposed',1,NULL);").unwrap();
+            for (id,bearer,owner) in [
+                ("fixture-events","fictional-events-full","fictional-owner"),
+                ("fixture-disabled-events","fictional-events-disabled","fictional-disabled"),
+                ("fixture-linked-events","fictional-events-linked","link_fixture")
+            ] {
+                writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES(?1,?2,?3,1,'personal','access','full_access')",rusqlite::params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice()]).unwrap();
+            }
+            writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope) VALUES('fixture-events-readonly','fictional-owner',?1,1,'personal','access','read_only')",rusqlite::params![crate::private_token_digest::credential_digest("fictional-events-readonly").as_slice()]).unwrap();
+        }).unwrap();
+        let observer=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let before:i64=observer.query_row("PRAGMA data_version",[],|r|r.get(0)).unwrap();
+        let policy=crate::auth_startup_config::fictional_auth_startup_with_messenger_registry("fictional-events-service",registry).unwrap();
+        let transport=NativeConfiguredMetadataTransport::fictional_activated_stage(primary,policy);
+        let events=|arguments:Value,auth:&str|{
+            let body=json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"userio.messenger.events","arguments":arguments}}).to_string();
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr=listener.local_addr().unwrap();
+            let mut client=TcpStream::connect(addr).unwrap();
+            write!(client,"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            let (mut stream,_)=listener.accept().unwrap();
+            match transport.receive_dispatch_request(&mut stream) {Ok(req)=>transport.serve_dispatch_received(req).unwrap(),Err(reply)=>reply}
+        };
+        let init=events(json!({"account_ref":"sms:fixture"}),"fictional-events-full");
+        if registry==Some("[]") {
+            assert_eq!(init.status,200);
+            let initial=&init.body["result"]["structuredContent"];
+            assert_eq!(initial["ok"],true);
+            assert_eq!(initial["initialized"],true);
+            assert_eq!(initial["events"],json!([]));
+            assert_eq!(initial["head"],8);
+            assert_eq!(initial["next_cursor"],8);
+            assert_eq!(initial["provider_read_acknowledged"],false);
+            let first=events(json!({"account_ref":"sms:fixture","after":0,"limit":1}),"fictional-events-full");
+            assert_eq!(first.status,200);
+            let first=&first.body["result"]["structuredContent"];
+            assert_eq!(first["events"][0]["seq"],1);
+            assert_eq!(first["events"][0]["message"]["source"]["message_id"],"m1");
+            assert_eq!(first["events"][0]["message"]["author"]["role"],"interlocutor");
+            assert_eq!(first["has_more"],true);
+            assert_eq!(first["next_cursor"],1);
+            let second=events(json!({"account_ref":"sms:fixture","after":1,"limit":1}),"fictional-events-full");
+            assert_eq!(second.status,200);
+            let second=&second.body["result"]["structuredContent"];
+            assert_eq!(second["events"][0]["seq"],7);
+            assert_eq!(second["events"][0]["analysis_eligible"],false);
+            assert_eq!(second["events"][0]["message"]["source"]["message_id"],"m2");
+            assert_eq!(second["has_more"],false);
+            assert_eq!(second["next_cursor"],8);
+            for account in ["sms:foreign","sms:disabled","sms:missing","wa:fixture"] {
+                let denied=events(json!({"account_ref":account,"after":0}),"fictional-events-full");
+                assert!(denied.status!=200 || denied.body["result"]["structuredContent"]["ok"]==false);
+                assert!(denied.body["result"]["structuredContent"]["events"].is_null());
+            }
+            for auth in ["fictional-events-disabled","fictional-events-readonly","fictional-events-service","wrong"] {
+                let denied=events(json!({"account_ref":"sms:fixture","after":0}),auth);
+                assert!(denied.status!=200 || denied.body["result"]["structuredContent"]["ok"]==false);
+                assert!(denied.body["result"]["structuredContent"]["events"].is_null());
+            }
+            let linked=events(json!({"account_ref":"sms:linked","after":0}),"fictional-events-linked");
+            assert!(linked.status!=200 || linked.body["result"]["structuredContent"]["ok"]==false);
+            assert!(linked.body["result"]["structuredContent"]["events"].is_null());
+        } else {
+            assert!(init.status!=200 || init.body["result"]["structuredContent"]["ok"]==false);
+            assert!(init.body["result"]["structuredContent"]["events"].is_null());
+        }
+        let after:i64=observer.query_row("PRAGMA data_version",[],|r|r.get(0)).unwrap();
+        assert_eq!(after,before,"read-only feed must not commit any state write");
+        let drafts:i64=observer.query_row("SELECT COUNT(*) FROM drafts WHERE id='events-unchanged-draft' AND status='proposed'",[],|r|r.get(0)).unwrap();
+        assert_eq!(drafts,1);
+        drop(transport);
+    }
+}
