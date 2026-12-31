@@ -65,12 +65,21 @@ def test_configured_raw_runtime_release_uses_actual_opened_identity_not_readines
     rust=ROOT / "rust/userio-read-store/src"
     source=(rust / "read_configured_metadata.rs").read_text()
     dispatch=(rust / "read_configured_metadata_owner_dispatch.rs").read_text()
-    assert '"/v1/runtime" => Some(Self::Runtime)' in source
+    # The classifier moved to its own module; verify the exported gate
+    # still delegates to that exact module and the admission path uses it.
+    target=(rust / "read_configured_metadata_target.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert '"/v1/runtime" => Some(Self::Runtime)' in target
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
-    assert "ConfiguredMetadataTarget::Runtime" in gate
-    matches_raw=source.split("fn matches_raw",1)[1].split("fn verified_owner_target",1)[0]
+    assert "target::supported(raw_target)" in gate
+    supported=target.split("fn supported",1)[1].split("fn is_source_upload_status_path",1)[0]
+    assert "ConfiguredMetadataTarget::from_raw(raw_target)" in supported
+    assert "ConfiguredMetadataTarget::Runtime" in supported
+    matches_raw=target.split("fn matches_raw",1)[1].split("fn verified_owner_target",1)[0]
     assert "Self::Runtime" in matches_raw
-    assert "VerifiedOwnerTarget::Runtime" in source
+    assert "Self::Runtime => Some(VerifiedOwnerTarget::Runtime)" in target
+    assert "ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?" in source
+    assert "target.matches_raw(raw_target, &parsed)" in source
     assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch
     downstream=(rust / "private_read_service.rs").read_text()
     assert "Some(self.opened.runtime_identity())" in downstream

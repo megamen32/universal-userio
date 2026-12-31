@@ -120,15 +120,33 @@ def test_private_source_never_projects_unverified_attachment_or_replaces_authori
     )
     assert "indexed_exact_combined_page(fact)" in production
     assert "search_final_rows(owner, final_scope, &locators)" in production
-    assert "verify_exact_body_row(self, owner, row, &terms.tokens)" in production
+    # The shared verifier now retains unmatched live rows for separate
+    # attachment evidence instead of returning None. Both arms still pass
+    # through the live body verifier before any projection.
+    assert "verify_exact_body_row_with_unmatched(self, owner, row, &terms.tokens)" in production
+    assert "Ok(ExactBodyEvidence::Matched(verified))" in production
+    assert "body_rows.push(verified)" in production
+    assert "Ok(ExactBodyEvidence::Unmatched(row))" in production
+    assert "Slot::PotentialAttachment(candidate, row)" in production
+    verifier = (SOURCE / "search_exact_composition.rs").read_text().split(
+        "fn verify_exact_body_row_with_unmatched", 1
+    )[1].split("/// Internal ordered identity observation", 1)[0]
+    assert "exact_live_normalizer_input(owner, &row)" in verifier
+    assert "exact_live_matches(owner, &row, tokens, Some(evidence))" in verifier
+    assert "ExactBodyEvidence::Unmatched(row)" in verifier
+    assert "ExactBodyEvidence::Matched(VerifiedExactBodyRow" in verifier
     assert "AttachmentEvidenceRequired" in production
     assert "std::ptr::eq(self, c.store)" in production and "std::ptr::eq(fact, c.fact)" in production
     assert "AdmittedOwner::from_admission" not in production
     assert "serde::Serialize" not in production
-    # The attachment proof query selects only document identity, never
-    # extraction text, transcript, file location or attachment bytes.
+    # The attachment proof query selects only document/attachment identity
+    # to bind revision and account evidence, never extraction text, transcript,
+    # file location or attachment bytes. Its consumer returns id + proof bit.
     sql = (SOURCE / "search_attachment_recheck_page.sql").read_text()
-    assert sql.splitlines()[0] == "SELECT DISTINCT d.id"
+    assert sql.splitlines()[0] == (
+        "SELECT DISTINCT d.id AS document_id,a.user_id,a.source,a.message_id,a.idx,c.account_ref"
+    )
+    assert "SELECT DISTINCT m.document_id, {} FROM matching m" in production
 
 def test_combined_page_complete_or_explicitly_unavailable():
     store = store_fixture()
