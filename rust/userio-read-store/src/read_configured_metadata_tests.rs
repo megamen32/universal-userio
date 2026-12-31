@@ -116,7 +116,7 @@ fn actual_configured_metadata_requires_verified_identity_and_keeps_read_disabled
         "/v1/preferences/READING",
         "/v1/preferences/%72eading",
         "/v1/preferences/unknown",
-        "/v1/workspace/events",
+        "/v1/workspace/events/",
         "/v1/conversations/",
         "/v1/conversations/same",
         "/v1/accounts",
@@ -345,7 +345,7 @@ fn configured_raw_transport_keeps_exact_metadata_targets() {
         "/v1/preferences/context?owner=other",
         "/v1/preferences/context?",
         "/v1/accounts",
-        "/v1/workspace/events",
+        "/v1/workspace/events/",
         "/v1/conversations/same",
         "/v1/%63onversations",
     ] {

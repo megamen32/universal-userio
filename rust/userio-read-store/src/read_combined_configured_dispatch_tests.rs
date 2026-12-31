@@ -71,7 +71,7 @@ fn invalid_foreign_and_unsupported_inputs_preserve_existing_refusals() {
     let target = "/v1/preferences/reading";
     for (method, route) in [
         ("POST", target),
-        ("GET", "/v1/workspace/events"),
+        ("GET", "/v1/workspace/events/"),
         ("GET", "/v1/accounts"),
         ("GET", "/v1/preferences/context?owner=fictional-other"),
         ("GET", "/v1/preferences/reading?owner=fictional-other"),

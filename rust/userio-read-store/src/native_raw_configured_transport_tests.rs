@@ -60,7 +60,7 @@ fn raw_header_to_actual_verified_ordinary_metadata_routes_and_unknown_refusal() 
         "/healthz",
         "/readyz",
         "/v1/accounts",
-        "/v1/workspace/events",
+        "/v1/workspace/events/",
         "/v1/search",
         "/v1/preferences/reading?",
         "/v1/preferences/%72eading",
@@ -880,4 +880,84 @@ fn actual_primary_channels_list_stored_owner_scope_post_page_filters_and_refusal
     assert!(reply.body.get("result").is_none());
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
+}
+
+#[test]
+fn raw_workspace_events_retains_owner_cursor_and_read_permission() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id,conversation_kind) VALUES
+      ('fictional-configured-owner','direct','own','route','fixture','local',1,'account','peer','direct'),
+      ('fictional-other-owner','direct','foreign','other-route','fixture','foreign',2,'other-account','other-peer','direct');
+      INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,sender_is_bot) VALUES
+      ('fictional-configured-owner','fixture','m1','direct','fictional sender','fictional body',1.25,1),
+      ('fictional-other-owner','fixture','m1','direct','foreign sender','foreign body',2.25,0);
+      INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id,eligible,reconciled) VALUES
+      (1,'fictional-configured-owner','fixture','m1','direct',1,0),
+      (2,'fictional-other-owner','fixture','m1','direct',1,0),
+      (9,'fictional-configured-owner','fixture','missing','direct',1,0);").unwrap();
+    drop(db);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let route = "/v1/workspace/events?after=0&limit=2";
+    for target in [route, "/v1/workspace/events?owner=fictional-other-owner"] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.body, json!({"error":"read_capability_disabled"}));
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",[]).unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let expected = json!({"schema":"universal.workspace-events.v1","events":[{"seq":1,"source":"fixture","message_id":"m1","conversation_id":"direct","sender":"fictional sender","body":"fictional body","received_at":1.25,"direction":"incoming","sender_is_bot":1,"route_id":"route","account_ref":"account","peer_id":"peer","conversation_kind":"direct"}],"cursor":1,"head":9});
+    for target in [
+        route,
+        "/v1/workspace/events",
+        "/v1/workspace/events?after=&limit=2&limit=&owner=",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, expected);
+    }
+    let req = request(&transport, "GET", "/v1/workspace/events?after=1", &good).unwrap();
+    assert_eq!(
+        transport.serve_received(req).unwrap().body,
+        json!({"schema":"universal.workspace-events.v1","events":[],"head":9,"cursor":1})
+    );
+    for (target, error) in [
+        (
+            "/v1/workspace/events?owner=fictional-other-owner",
+            "invalid workspace event query",
+        ),
+        (
+            "/v1/workspace/events?after=0&after=1",
+            "invalid workspace event query",
+        ),
+        (
+            "/v1/workspace/events?after=-1",
+            "invalid workspace event cursor or limit",
+        ),
+        (
+            "/v1/workspace/events?limit=101",
+            "invalid workspace event cursor or limit",
+        ),
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body, json!({"error":error}));
+    }
+    for headers in ["", "Authorization: Bearer fictional-other\r\n"] {
+        let req = request(&transport, "GET", route, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", route, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", route, &good).unwrap();
+    let f2 = Fixture::new();
+    let (other, _) = fixture(&f2);
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    assert_eq!(fs::read(&path).unwrap(), before);
 }

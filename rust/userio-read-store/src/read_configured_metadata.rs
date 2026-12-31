@@ -29,6 +29,7 @@ enum ConfiguredMetadataTarget {
     IncomingWebhookStatus,
     Conversations,
     AnalysisPolicy,
+    WorkspaceEvents,
 }
 
 impl ConfiguredMetadataTarget {
@@ -42,7 +43,9 @@ impl ConfiguredMetadataTarget {
             "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
             "/v1/conversations" => Some(Self::Conversations),
+            "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
+            _ if raw_target.starts_with("/v1/workspace/events?") => Some(Self::WorkspaceEvents),
             _ if is_analysis_policy_path(raw_target.split('?').next().unwrap_or(raw_target)) => {
                 Some(Self::AnalysisPolicy)
             }
@@ -60,6 +63,7 @@ impl ConfiguredMetadataTarget {
             Self::ConnectionPrincipal => "/v1/connection-principal",
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
             Self::Conversations => "/v1/conversations",
+            Self::WorkspaceEvents => "/v1/workspace/events",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
         }
@@ -74,7 +78,7 @@ impl ConfiguredMetadataTarget {
         }
         // Legacy list consumes the parsed query under the verified owner.
         // All other metadata still requires a literal, query-free target.
-        self == Self::Conversations
+        matches!(self, Self::Conversations | Self::WorkspaceEvents)
             || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
     }
 
@@ -89,7 +93,10 @@ impl ConfiguredMetadataTarget {
             Self::Send => Some(VerifiedOwnerTarget::SendPreference { query: &[] }),
             Self::Context => Some(VerifiedOwnerTarget::ContextPreference { query: &[] }),
             Self::Conversations => Some(VerifiedOwnerTarget::Conversations { query }),
-            Self::ConnectionPrincipal | Self::IncomingWebhookStatus | Self::AnalysisPolicy => None,
+            Self::ConnectionPrincipal
+            | Self::IncomingWebhookStatus
+            | Self::AnalysisPolicy
+            | Self::WorkspaceEvents => None,
         }
     }
 }
@@ -109,7 +116,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::ConnectionPrincipal
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
-            | ConfiguredMetadataTarget::AnalysisPolicy,
+            | ConfiguredMetadataTarget::AnalysisPolicy
+            | ConfiguredMetadataTarget::WorkspaceEvents,
         ) => true,
         None => false,
     }
@@ -382,6 +390,13 @@ impl NativeReadRuntimeHandle {
             VerifiedOwnerTarget::AnalysisPolicy {
                 raw_path: bound.parsed.path,
                 decoded_conversation: decoded_conversation.as_deref(),
+                query: &query,
+            }
+        } else if bound.target == ConfiguredMetadataTarget::WorkspaceEvents {
+            // The existing owner-wide event handler independently compares
+            // this immutable raw target and query before its bounded read.
+            VerifiedOwnerTarget::WorkspaceEvents {
+                raw_target: bound.raw_target,
                 query: &query,
             }
         } else {
