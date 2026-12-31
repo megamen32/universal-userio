@@ -39,6 +39,14 @@ pub(super) struct MatrixHttpResponse {
     pub(super) status: u16,
     pub(super) body: Vec<u8>,
 }
+fn require_success(status: u16) -> Result<(), MatrixHttpError> {
+    match status {
+        200..=299 => Ok(()),
+        300..=399 => Err(MatrixHttpError::RedirectRefused),
+        _ => Err(MatrixHttpError::HttpStatus(status)),
+    }
+}
+
 pub(super) trait MatrixGapRunner {
     fn fetch(
         &mut self,
@@ -177,12 +185,7 @@ impl ExistingMatrixRoomGapClient for MatrixGapHttpClient {
             timeout: Duration::from_secs_f64(request.timeout_seconds()),
         };
         let response = self.runner.fetch(&req, &self.token)?;
-        if (300..400).contains(&response.status) {
-            return Err(MatrixHttpError::RedirectRefused);
-        }
-        if !(200..300).contains(&response.status) {
-            return Err(MatrixHttpError::HttpStatus(response.status));
-        }
+        require_success(response.status)?;
         let page: Value =
             serde_json::from_slice(&response.body).map_err(|_| MatrixHttpError::InvalidJson)?;
         if self.raw_host_pages {
@@ -584,12 +587,7 @@ impl MatrixSyncHttpClient {
             timeout: Duration::from_secs(30),
         };
         let response = self.runner.fetch(&req, &self.token)?;
-        if (300..400).contains(&response.status) {
-            return Err(MatrixHttpError::RedirectRefused);
-        }
-        if !(200..300).contains(&response.status) {
-            return Err(MatrixHttpError::HttpStatus(response.status));
-        }
+        require_success(response.status)?;
         if response.body.len() > MAX_MATRIX_RESPONSE_BYTES {
             return Err(MatrixHttpError::InvalidPage);
         }
