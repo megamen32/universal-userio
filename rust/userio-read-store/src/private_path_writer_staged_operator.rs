@@ -12,12 +12,12 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 
-pub(crate) fn rehearse_restored_writer_stage(
+fn open_restored_writer_stage(
     backup: &Path,
     expected_digest: &str,
     stage_directory: &Path,
     evidence_directory: &Path,
-) -> Result<Value, &'static str> {
+) -> Result<super::StagedWal, &'static str> {
     if !crate::audited_writer_sqlite_compiled_check() {
         return Err("audited SQLite metadata unavailable");
     }
@@ -75,8 +75,19 @@ pub(crate) fn rehearse_restored_writer_stage(
     {
         return Err("restored stage custody changed");
     }
-    let mut staged = stage_wal_after_backup(connection, selected, evidence_directory, 1, policy)
+    let staged = stage_wal_after_backup(connection, selected, evidence_directory, 1, policy)
         .map_err(|_| "staged WAL or backup refused; preserve artifacts and do not retry")?;
+    Ok(staged)
+}
+
+pub(crate) fn rehearse_restored_writer_stage(
+    backup: &Path,
+    expected_digest: &str,
+    stage_directory: &Path,
+    evidence_directory: &Path,
+) -> Result<Value, &'static str> {
+    let mut staged =
+        open_restored_writer_stage(backup, expected_digest, stage_directory, evidence_directory)?;
     let result = staged
         .stage_file_constructor()
         .map_err(|_| "staged constructor refused; preserve artifacts and do not retry")?;
@@ -93,4 +104,18 @@ pub(crate) fn rehearse_restored_writer_stage(
         "schema_marker": result.additives.base.unchanged_marker,
         "missing": missing,
     }))
+}
+
+#[cfg(feature = "raw-http-transport")]
+pub(crate) fn activate_restored_writer_stage(
+    backup: &Path,
+    expected_digest: &str,
+    stage_directory: &Path,
+    evidence_directory: &Path,
+) -> Result<super::activation::ActivatedPrimaryStage, &'static str> {
+    open_restored_writer_stage(backup, expected_digest, stage_directory, evidence_directory)?
+        .activate_selected()
+        .map_err(|_| "selected staged activation refused; preserve artifacts and do not retry")?
+        .attach_read_store()
+        .map_err(|_| "selected staged read custody refused; preserve artifacts and do not retry")
 }

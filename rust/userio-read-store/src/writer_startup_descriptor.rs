@@ -384,3 +384,9 @@ fn main_or_empty_temp(db: &rusqlite::Connection) -> bool {
     feature = "audited-writer-sqlite"
 ))]
 pub(crate) use private_path_writer::rehearse_restored_writer_stage;
+
+#[cfg(all(
+    target_os = "linux", target_pointer_width = "64", any(target_env = "gnu", target_env = "musl"),
+    feature = "audited-writer-sqlite", feature = "raw-http-transport"
+))]
+pub(crate) use private_path_writer::{activate_restored_writer_stage, ActivatedPrimaryStage};

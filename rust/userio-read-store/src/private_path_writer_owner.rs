@@ -298,3 +298,6 @@ mod tests;
 
 #[cfg(feature = "audited-writer-sqlite")]
 pub(crate) use busy_policy::rehearse_restored_writer_stage;
+
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use busy_policy::{activate_restored_writer_stage, ActivatedPrimaryStage};

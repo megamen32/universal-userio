@@ -179,3 +179,6 @@ mod tests;
 
 #[cfg(feature = "audited-writer-sqlite")]
 pub(crate) use runtime_identity::rehearse_restored_writer_stage;
+
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use runtime_identity::{activate_restored_writer_stage, ActivatedPrimaryStage};

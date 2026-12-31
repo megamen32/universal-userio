@@ -120,6 +120,7 @@ struct ObservedSidecar {
     links: u32,
     size: u64,
     descriptors: usize,
+    fds: Vec<i32>,
 }
 impl ObservedSidecar {
     fn projected(&self) -> ProjectedSidecar<'_> {
@@ -132,6 +133,12 @@ impl ObservedSidecar {
     }
 }
 fn observe_sidecar(path: &Path) -> Result<Option<ObservedSidecar>, StagedWalError> {
+    observe_sidecar_roles(path, 1)
+}
+fn observe_sidecar_roles(
+    path: &Path,
+    max_fds: usize,
+) -> Result<Option<ObservedSidecar>, StagedWalError> {
     let metadata = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() => m,
@@ -142,22 +149,25 @@ fn observe_sidecar(path: &Path) -> Result<Option<ObservedSidecar>, StagedWalErro
     if !same_metadata(&identity, &stat) {
         return Err(IndeterminateNeverRetry);
     }
-    let fds = matching_inode_descriptors(&identity).map_err(|_| IndeterminateNeverRetry)?;
-    let [fd] = fds.as_slice() else {
+    let mut fds = matching_inode_descriptors(&identity).map_err(|_| IndeterminateNeverRetry)?;
+    fds.sort_unstable();
+    if fds.is_empty() || fds.len() > max_fds {
         return Err(IndeterminateNeverRetry);
-    };
-    let actual = statx_metadata_at(
-        *fd,
-        CStr::from_bytes_with_nul(b"\0").expect("fixed empty path"),
-        libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT,
-    )
-    .map_err(|_| IndeterminateNeverRetry)?;
-    if !same_metadata(&identity, &actual)
-        || actual.stx_mnt_id != stat.stx_mnt_id
-        || actual.stx_size != stat.stx_size
-        || actual.stx_nlink != stat.stx_nlink
-    {
-        return Err(IndeterminateNeverRetry);
+    }
+    for fd in &fds {
+        let actual = statx_metadata_at(
+            *fd,
+            CStr::from_bytes_with_nul(b"\0").expect("fixed empty path"),
+            libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT,
+        )
+        .map_err(|_| IndeterminateNeverRetry)?;
+        if !same_metadata(&identity, &actual)
+            || actual.stx_mnt_id != stat.stx_mnt_id
+            || actual.stx_size != stat.stx_size
+            || actual.stx_nlink != stat.stx_nlink
+        {
+            return Err(IndeterminateNeverRetry);
+        }
     }
     let metadata = MountPathIdentity {
         path: identity,
@@ -169,6 +179,7 @@ fn observe_sidecar(path: &Path) -> Result<Option<ObservedSidecar>, StagedWalErro
         links: stat.stx_nlink,
         size: stat.stx_size,
         descriptors: fds.len(),
+        fds,
     }))
 }
 
@@ -344,3 +355,8 @@ pub(super) fn stage_fixture_wal(
         policy,
     )
 }
+
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use operator::activate_restored_writer_stage;
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use activation::ActivatedPrimaryStage;

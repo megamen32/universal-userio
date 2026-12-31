@@ -373,7 +373,16 @@ fn observe_main_database_descriptor(
     let [number] = matching.as_slice() else {
         return Err(UnexpectedDatabaseDescriptorCount);
     };
-    let number = *number;
+    observe_database_role_descriptor(facts, *number, libc::O_RDWR)
+}
+
+fn observe_database_role_descriptor(
+    facts: &PrivatePathFacts,
+    number: i32,
+    access: i32,
+) -> Result<RetainedDatabaseDescriptor, PrivatePathWriterError> {
+    use PrivatePathWriterError::*;
+    let selected = facts.chain.last().ok_or(UnsafePath)?;
     let check_stat = || -> Result<(), PrivatePathWriterError> {
         // AT_EMPTY_PATH observes the exact existing numeric descriptor.
         // Unlike the reusable mount ID exposed by proc fdinfo, demand the
@@ -400,7 +409,7 @@ fn observe_main_database_descriptor(
         )
     };
     if status_flags < 0
-        || status_flags & libc::O_ACCMODE != libc::O_RDWR
+        || status_flags & libc::O_ACCMODE != access
         || status_flags & (libc::O_APPEND | libc::O_PATH) != 0
         || descriptor_flags != libc::FD_CLOEXEC
     {
@@ -520,3 +529,6 @@ mod tests;
 
 #[cfg(feature = "audited-writer-sqlite")]
 pub(crate) use owner_preflight::rehearse_restored_writer_stage;
+
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use owner_preflight::{activate_restored_writer_stage, ActivatedPrimaryStage};

@@ -1,13 +1,17 @@
 //! A real committed writer only for the separately restored, protected
 //! staged database. No live ingress, deployment selector or publisher.
 use super::super::super::super::super::super::super::super::begin_staged_migration;
+use super::super::super::super::super::super::super::observe_database_role_descriptor;
 use super::super::super::super::super::super::{observe_owner, OwnerFacts};
 use super::super::check_snapshot_integrity;
 use super::{
     absent, basic_selected_source, constructor::prepare_constructor, inspect_private_main,
-    observe_main_database_descriptor, observe_sidecar, read_retained_header, suffix_path,
-    StagedRehearsalError, StagedWal,
+    matching_inode_descriptors, observe_main_database_descriptor, observe_sidecar,
+    observe_sidecar_roles, read_retained_header, suffix_path, ObservedSidecar, PrivatePathFacts,
+    RetainedDatabaseDescriptor, StagedRehearsalError, StagedWal,
 };
+use crate::ReadStore;
+use rusqlite::{Connection, OpenFlags};
 
 pub(in super::super) struct ActivatedStageWriter {
     stage: StagedWal,
@@ -48,7 +52,9 @@ impl StagedWal {
             owner,
             marker,
         };
-        activated.recheck().map_err(|_| ActivationIndeterminate)?;
+        activated
+            .recheck(None, true)
+            .map_err(|_| ActivationIndeterminate)?;
         Ok(activated)
     }
 }
@@ -56,7 +62,91 @@ impl ActivatedStageWriter {
     pub(in super::super) fn marker(&self) -> i64 {
         self.marker
     }
-    fn recheck(&self) -> Result<(), StagedRehearsalError> {
+    fn main_roles_match(&self, facts: &PrivatePathFacts, read: Option<&StageReadBinding>) -> bool {
+        let writer = &self.stage.descriptor;
+        let Some(read) = read else {
+            return observe_main_database_descriptor(facts).ok().as_ref() == Some(writer);
+        };
+        let Some(main) = facts.chain.last() else {
+            return false;
+        };
+        let Ok(mut fds) = matching_inode_descriptors(&main.path) else {
+            return false;
+        };
+        fds.sort_unstable();
+        let mut expected = [writer.number, read.descriptor.number];
+        expected.sort_unstable();
+        fds.as_slice() == expected.as_slice()
+            && observe_database_role_descriptor(facts, writer.number, libc::O_RDWR)
+                .ok()
+                .as_ref()
+                == Some(writer)
+            && observe_database_role_descriptor(facts, read.descriptor.number, libc::O_RDONLY)
+                .ok()
+                .as_ref()
+                == Some(&read.descriptor)
+            && read.store.connection.path() == self.stage.selected.absolute.to_str()
+            && read.store.connection.is_readonly("main").ok() == Some(true)
+    }
+    pub(in super::super) fn attach_read_store(
+        self,
+    ) -> Result<ActivatedPrimaryStage, StagedRehearsalError> {
+        use StagedRehearsalError::ActivationIndeterminate as Refused;
+        self.recheck(None, false)?;
+        let stage = &self.stage;
+        let reader = Connection::open_with_flags_and_vfs(
+            &stage.selected.absolute,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
+            "unix",
+        )
+        .map_err(|_| Refused)?;
+        reader
+            .busy_timeout(std::time::Duration::from_millis(
+                stage.policy.selected_values().0 as u64,
+            ))
+            .map_err(|_| Refused)?;
+        // Force actual SQLite read-side custody and WAL/SHM observation,
+        // never infer it from a pathname or supplied connection.
+        reader
+            .query_row("SELECT count(*) FROM main.sqlite_schema", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(|_| Refused)?;
+        let now = inspect_private_main(&stage.selected).map_err(|_| Refused)?;
+        let main = now.chain.last().ok_or(Refused)?;
+        let files = matching_inode_descriptors(&main.path).map_err(|_| Refused)?;
+        if files.len() != 2 || !files.contains(&stage.descriptor.number) {
+            return Err(Refused);
+        }
+        let number = *files
+            .iter()
+            .find(|&&n| n != stage.descriptor.number)
+            .ok_or(Refused)?;
+        let descriptor =
+            observe_database_role_descriptor(&now, number, libc::O_RDONLY).map_err(|_| Refused)?;
+        let store = ReadStore { connection: reader };
+        let wal = observe_sidecar_roles(&suffix_path(&stage.selected.absolute, "-wal"), 2)
+            .map_err(|_| Refused)?
+            .ok_or(Refused)?;
+        let shm = observe_sidecar_roles(&suffix_path(&stage.selected.absolute, "-shm"), 2)
+            .map_err(|_| Refused)?
+            .ok_or(Refused)?;
+        let read = StageReadBinding {
+            store,
+            descriptor,
+            wal,
+            shm,
+        };
+        self.recheck(Some(&read), false)?;
+        Ok(ActivatedPrimaryStage { writer: self, read })
+    }
+    fn recheck(
+        &self,
+        read: Option<&StageReadBinding>,
+        integrity: bool,
+    ) -> Result<(), StagedRehearsalError> {
         use StagedRehearsalError::ActivationIndeterminate as Refused;
         let stage = &self.stage;
         let db = &stage.connection;
@@ -68,7 +158,7 @@ impl ActivatedStageWriter {
         // path, inode, protected ancestors, mount and original retained FD.
         if now.chain != stage.before.chain
             || now.file_links != 1
-            || observe_main_database_descriptor(&now).ok().as_ref() != Some(&stage.descriptor)
+            || !self.main_roles_match(&now, read)
         {
             return Err(Refused);
         }
@@ -103,12 +193,18 @@ impl ActivatedStageWriter {
             return Err(Refused);
         }
         let main = now.chain.last().ok_or(Refused)?;
-        let wal = observe_sidecar(&suffix_path(&stage.selected.absolute, "-wal"))
-            .map_err(|_| Refused)?
-            .ok_or(Refused)?;
-        let shm = observe_sidecar(&suffix_path(&stage.selected.absolute, "-shm"))
-            .map_err(|_| Refused)?
-            .ok_or(Refused)?;
+        let wal = observe_sidecar_roles(
+            &suffix_path(&stage.selected.absolute, "-wal"),
+            if read.is_some() { 2 } else { 1 },
+        )
+        .map_err(|_| Refused)?
+        .ok_or(Refused)?;
+        let shm = observe_sidecar_roles(
+            &suffix_path(&stage.selected.absolute, "-shm"),
+            if read.is_some() { 2 } else { 1 },
+        )
+        .map_err(|_| Refused)?
+        .ok_or(Refused)?;
         let valid = |side: &super::ObservedSidecar| {
             let f = &side.metadata;
             f.mount_id == main.mount_id
@@ -130,14 +226,49 @@ impl ActivatedStageWriter {
         {
             return Err(Refused);
         }
-        check_snapshot_integrity(db).map_err(|_| Refused)?;
+        if let Some(read) = read {
+            if wal.metadata != read.wal.metadata
+                || wal.fds != read.wal.fds
+                || shm.metadata != read.shm.metadata
+                || shm.fds != read.shm.fds
+            {
+                return Err(Refused);
+            }
+        }
+        if integrity {
+            check_snapshot_integrity(db).map_err(|_| Refused)?;
+        }
         let scalar = db.query_row("SELECT count(*)=1 AND sum(narg=1 AND flags&2048=2048)=1 FROM pragma_function_list WHERE name='userio_search_text' COLLATE NOCASE", [], |r| r.get::<_,bool>(0)).map_err(|_| Refused)?;
         if !scalar
             || inspect_private_main(&stage.selected).ok().as_ref() != Some(&now)
-            || observe_main_database_descriptor(&now).ok().as_ref() != Some(&stage.descriptor)
+            || !self.main_roles_match(&now, read)
         {
             return Err(Refused);
         }
         Ok(())
+    }
+}
+
+struct StageReadBinding {
+    store: ReadStore,
+    descriptor: RetainedDatabaseDescriptor,
+    wal: ObservedSidecar,
+    shm: ObservedSidecar,
+}
+pub(crate) struct ActivatedPrimaryStage {
+    writer: ActivatedStageWriter,
+    read: StageReadBinding,
+}
+impl ActivatedPrimaryStage {
+    // Only the actual stage producer creates this handle. Every dispatch
+    // receives the exact read connection and still-retained writer together.
+    pub(crate) fn with_primary<R>(
+        &mut self,
+        call: impl FnOnce(&ReadStore, &mut Connection) -> R,
+    ) -> Result<R, StagedRehearsalError> {
+        self.writer.recheck(Some(&self.read), false)?;
+        let result = call(&self.read.store, &mut self.writer.stage.connection);
+        self.writer.recheck(Some(&self.read), false)?;
+        Ok(result)
     }
 }

@@ -432,3 +432,6 @@ mod staged_wal_tests;
 
 #[cfg(feature = "audited-writer-sqlite")]
 pub(crate) use staged_wal::rehearse_restored_writer_stage;
+
+#[cfg(all(feature = "audited-writer-sqlite", feature = "raw-http-transport"))]
+pub(crate) use staged_wal::{activate_restored_writer_stage, ActivatedPrimaryStage};

@@ -15,7 +15,7 @@ use rusqlite::{Connection, Transaction};
 /// Retained file scope or exact isolated snapshot; no constructor marker,
 /// activation or write capability.
 #[derive(Debug)]
-pub(in super::super) enum StagedRehearsalError {
+pub(crate) enum StagedRehearsalError {
     StageChanged,
     Snapshot,
     Scalar,
