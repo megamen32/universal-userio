@@ -72,3 +72,34 @@ def test_actual_yandex_registered_owner_local_route_and_fixed_cookie(monkeypatch
         source=ROOT/"rust/userio-read-store/src/configured_yandex_connected_source.rs"
         assert source.exists() and "ProtectedVault" in source.read_text() and "RetainedCaSource" in source.read_text()
     finally:store.close()
+
+def test_actual_yandex_catalog_text_and_initial_backfill_boundary(monkeypatch,tmp_path):
+    from universal_userio.yandex import sync
+    from universal_userio.service import UserIOService
+    from universal_userio.store import SQLiteUserIOStore
+    store=SQLiteUserIOStore(tmp_path/"fictional-yandex-catalog.db");svc=UserIOService(store,None,None)
+    owner=store.default_user_id
+    account={"account_id":"yandex:123","user_id":owner,"uid":"123","guid":"fixture-self"}
+    store.register_account(account_id=account["account_id"],provider="yandex",display_name="fixture",can_read=True,can_reply=True,credential_ref="connector:"+"a"*48,user_id=owner)
+    def entry(stamp,sender,text):
+        return {"ServerMessage":{"ServerMessageInfo":{"Timestamp":stamp,"From":{"Guid":sender,"DisplayName":"Fixture Author"}},"ClientMessage":{"Plain":{"Text":{"MessageText":text}}}}}
+    catalog={"ChatId":"0/0/fixture-room","ChatInfo":{"Name":"Fixture Group"},"Messages":[entry(1700000000000010,"fixture-self","answer"),entry(1700000000000009,"fixture-other","hello"),entry(1700000000000008,"fixture-other","")]}
+    def read(record,**kw):
+        assert record==account
+        if not kw:return {"user":{"Uid":"123","Guid":"fixture-self"},"chats":[catalog]}
+        assert kw=={"chat_id":"0/0/fixture-room","before":1700000000000008,"limit":50}
+        assert store.user_preference("yandex:backfill:yandex:123:0/0/fixture-room",user_id=owner)=="1700000000000008"
+        assert store.user_preference("yandex:sync-ready:yandex:123",user_id=owner) is None
+        assert [tuple(r) for r in store._connection.execute("SELECT source,message_id,sender,direction,body FROM messages ORDER BY message_id")]==[
+          ("yandex","yandex:123|0/0/fixture-room:1700000000000009","fixture-other","incoming","hello"),
+          ("yandex","yandex:123|0/0/fixture-room:1700000000000010","fixture-self","outgoing","answer")]
+        return {"user":{"Uid":"123","Guid":"fixture-self"},"chats":[]}
+    monkeypatch.setattr(sync,"read",read)
+    try:
+        assert sync.poll(svc,account)["initial_history"]
+        assert store.user_preference("yandex:backfill:yandex:123:0/0/fixture-room",user_id=owner)=="done"
+        assert store.user_preference("yandex:sync-ready:yandex:123",user_id=owner)=="true"
+        source=(ROOT/"rust/userio-read-store/src/configured_yandex_catalog.rs").read_text()
+        cursor=(ROOT/"rust/userio-read-store/src/configured_inbound_cursor.rs").read_text()
+        assert "stage_selected_catalog" in source and "verify_committed" in source and "SelectedPageCursor::YandexCatalog" in cursor
+    finally:store.close()

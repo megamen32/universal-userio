@@ -1,7 +1,9 @@
 //! Actual selected local Yandex Xiva read source. The existing remote
 //! Telemost Python SSH route is not silently replaced by local I/O.
-//! Retained owner/slot/vault/CA with fixed TLS source, no durable ingress
-//! or activation until a verified writer consumes the sealed page.
+//! Retained owner/slot/vault/CA and selected catalog text writer.
+//! Historical backfill and global poll completion remain separately unbound.
+#[path = "configured_yandex_catalog.rs"]
+mod catalog;
 use super::{
     configured_connected_poll_source::SelectedYandexSlot,
     configured_connected_vault::{Error as CustodyError, ProtectedVault, ROOT},
@@ -9,6 +11,7 @@ use super::{
     VerifiedConfiguredOwner,
 };
 use crate::{gmail_tls_context::selected_tls_config, ReadStore};
+pub(crate) use catalog::run_selected_yandex_catalog;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
 use serde::{
@@ -236,6 +239,7 @@ pub(crate) struct RetainedYandex<'a, 'owner, 'store> {
 pub(crate) struct ObservedYandexCatalog<'s, 'a, 'owner, 'store> {
     source: &'s RetainedYandex<'a, 'owner, 'store>,
     value: Value,
+    prior_sync_ready: Option<String>,
 }
 impl<'a, 'owner, 'store> RetainedYandex<'a, 'owner, 'store> {
     pub(crate) fn prepare(
@@ -281,12 +285,22 @@ impl<'a, 'owner, 'store> RetainedYandex<'a, 'owner, 'store> {
         &self,
     ) -> Result<ObservedYandexCatalog<'_, 'a, 'owner, 'store>, Error> {
         self.recheck()?;
+        let prior_sync_ready = catalog::sync_ready(&self.store.connection, &self.row)?;
         let ca = self.ca.read_ca().map_err(|_| Error::Changed)?;
         let tls = selected_tls_config(&ca).map_err(|_| Error::SourceUnavailable)?;
         let session = fresh_id()?;
         let who = fresh_id()?;
         let history = fresh_id()?;
-        let mut verify = || self.recheck().map_err(|_| ReadError::Changed);
+        let mut verify = || {
+            self.recheck().map_err(|_| ReadError::Changed)?;
+            if catalog::sync_ready(&self.store.connection, &self.row)
+                .map_err(|_| ReadError::Changed)?
+                != prior_sync_ready
+            {
+                return Err(ReadError::Changed);
+            }
+            Ok(())
+        };
         let value = open_selected_history(
             tls,
             &self.record.uid,
@@ -304,10 +318,11 @@ impl<'a, 'owner, 'store> RetainedYandex<'a, 'owner, 'store> {
             ReadError::Scope | ReadError::Authentication => Error::Scope,
             _ => Error::ObservationFailed,
         })?;
-        self.recheck()?;
+        verify()?;
         Ok(ObservedYandexCatalog {
             source: self,
             value,
+            prior_sync_ready,
         })
     }
 }

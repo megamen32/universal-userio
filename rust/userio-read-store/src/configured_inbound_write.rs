@@ -50,13 +50,14 @@ pub(super) enum SelectedIngressAccount<'a> {
     },
     Sms,
     Vk{account_ref:&'a str,credential_ref:&'a str,peer_id:&'a str},
+    Yandex{account_ref:&'a str,credential_ref:&'a str,peer_id:&'a str,own_guid:&'a str},
 }
 impl SelectedIngressAccount<'_> {
     fn account_ref(&self) -> &str {
         match self {
             Self::Max { account_ref, .. }
             | Self::Gmail { account_ref, .. }
-            | Self::Matrix { account_ref, .. } | Self::Vk{account_ref,..} => account_ref,
+            | Self::Matrix { account_ref, .. } | Self::Vk{account_ref,..} | Self::Yandex{account_ref,..} => account_ref,
             Self::Sms => "sms",
         }
     }
@@ -64,7 +65,7 @@ impl SelectedIngressAccount<'_> {
         match self {
             Self::Max { credential_ref, .. }
             | Self::Gmail { credential_ref, .. }
-            | Self::Matrix { credential_ref, .. } | Self::Vk{credential_ref,..} => credential_ref,
+            | Self::Matrix { credential_ref, .. } | Self::Vk{credential_ref,..} | Self::Yandex{credential_ref,..} => credential_ref,
             Self::Sms => "sms-native:default",
         }
     }
@@ -75,6 +76,7 @@ impl SelectedIngressAccount<'_> {
             Self::Matrix { .. } => "matrix",
             Self::Sms => "sms",
             Self::Vk{..}=>"vk",
+            Self::Yandex{..}=>"yandex",
         }
     }
     fn source(&self) -> &str {
@@ -82,11 +84,15 @@ impl SelectedIngressAccount<'_> {
             Self::Max { .. } => "max",
             Self::Sms => "sms",
             Self::Vk{..}=>"vk",
+            Self::Yandex{..}=>"yandex",
             Self::Gmail { account_ref, .. } | Self::Matrix { account_ref, .. } => account_ref,
         }
     }
     fn valid_key(&self, peer: &str, id: &str) -> bool {
         match self {
+            Self::Yandex{account_ref,peer_id,own_guid,..}=>account_ref.strip_prefix("yandex:").is_some_and(canonical_positive)
+                && peer==*peer_id && yandex_identity(peer) && yandex_identity(own_guid)
+                && id.strip_prefix(&format!("{account_ref}|{peer}:")).is_some_and(canonical_positive),
             Self::Vk{account_ref,peer_id,..}=>account_ref.strip_prefix("vk:").is_some_and(canonical_positive)
                 && peer==*peer_id && vk_peer(peer)
                 && id.strip_prefix(&format!("{account_ref}|{peer}:")).is_some_and(canonical_positive),
@@ -302,6 +308,9 @@ struct RowEffect {
     state: MessageState,
     body_changed: bool,
 }
+pub(super) fn yandex_identity(value:&str)->bool{
+    !value.is_empty()&&value.len()<=200&&value.bytes().all(|b|b.is_ascii_graphic()&&b!=b'|')
+}
 fn apply_row(
     db: &Connection,
     owner: &str,
@@ -325,6 +334,12 @@ fn apply_row(
 
     if matches!(account,SelectedIngressAccount::Vk{..}) && !vk_peer(row.sender) {
         return Err(Scope);
+    }
+    if let SelectedIngressAccount::Yandex{own_guid,..}=account{
+        if !yandex_identity(row.sender)||(row.direction=="outgoing")!=(row.sender==own_guid)
+            ||row.attachments_present||row.provider_read.is_some()||!row.provider_reply_to.is_empty()||!row.provider_thread_id.is_empty(){
+            return Err(Scope);
+        }
     }
     if let SelectedIngressAccount::Matrix { own_user, .. } = account {
         if !canonical_matrix_user(row.sender)

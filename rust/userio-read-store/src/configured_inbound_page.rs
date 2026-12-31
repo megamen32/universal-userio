@@ -46,7 +46,7 @@ struct ReceiptScope {
     source: String,
     credential_reference: String,
     peer: Option<String>,
-    matrix_own_user: Option<String>,
+    provider_own_user: Option<String>,
 }
 impl ReceiptScope {
     fn capture(
@@ -68,13 +68,14 @@ impl ReceiptScope {
             source: account.source().to_owned(),
             credential_reference: account.credential_ref().to_owned(),
             peer: match account {
-                SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} => Some(peer_id.to_owned()),
+                SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} | SelectedIngressAccount::Yandex{peer_id,..} => Some(peer_id.to_owned()),
                 SelectedIngressAccount::Gmail { .. } | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => {
                     None
                 }
             },
-            matrix_own_user: match account {
+            provider_own_user: match account {
                 SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user.to_owned()),
+                SelectedIngressAccount::Yandex{own_guid,..}=>Some(own_guid.to_owned()),
                 _ => None,
             },
         }
@@ -99,13 +100,14 @@ impl ReceiptScope {
             && self.credential_reference == account.credential_ref()
             && self.peer.as_deref()
                 == match account {
-                    SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} => Some(peer_id),
+                    SelectedIngressAccount::Max { peer_id, .. } | SelectedIngressAccount::Vk{peer_id,..} | SelectedIngressAccount::Yandex{peer_id,..} => Some(peer_id),
                     SelectedIngressAccount::Gmail { .. }
                     | SelectedIngressAccount::Matrix { .. } | SelectedIngressAccount::Sms => None,
                 }
-            && self.matrix_own_user.as_deref()
+            && self.provider_own_user.as_deref()
                 == match account {
                     SelectedIngressAccount::Matrix { own_user, .. } => Some(own_user),
+                    SelectedIngressAccount::Yandex{own_guid,..}=>Some(own_guid),
                     _ => None,
                 }
     }
@@ -345,7 +347,7 @@ fn stage_complete_text_rows_with_sms(
             account,
             msg,
             &mut receipt,
-            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::VkObservedHistory}else{BodyPolicy::LegacyOrdinary(now)},
+            if matches!(account,SelectedIngressAccount::Sms){BodyPolicy::SmsObservedHistory}else if matches!(account,SelectedIngressAccount::Vk{..}){BodyPolicy::VkObservedHistory}else if matches!(account,SelectedIngressAccount::Yandex{..}){BodyPolicy::RequireUnchanged}else{BodyPolicy::LegacyOrdinary(now)},
         )?;
         if let Some(observed)=sms_row {
             if stage_sms_history_receipt(db,owner,msg,&mut outcome.state,observed.outbox_receipt)? {
@@ -367,7 +369,7 @@ fn stage_complete_text_rows_with_sms(
                 apply_contact(db, owner, source, msg.sender, row.sender_name, now, false)?;
             contacts.insert(msg.sender.to_owned(), contact);
         }
-        if matches!(account, SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Vk{..})
+        if matches!(account, SelectedIngressAccount::Max { .. } | SelectedIngressAccount::Vk{..} | SelectedIngressAccount::Yandex{..})
             && !row.conversation_title.is_empty()
         {
             let contact_sender = format!("chat:{}:{}", account.account_ref(), msg.peer_id);

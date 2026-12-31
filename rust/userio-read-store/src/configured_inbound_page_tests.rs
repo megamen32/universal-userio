@@ -795,3 +795,34 @@ fn actual_vk_attachment_metadata_upsert_and_durable_readback(){
     assert_eq!(db.query_row("SELECT provider_ref FROM message_attachments WHERE source='vk' AND idx=0",[],|r|r.get::<_,String>(0)).unwrap(),"photo-7_2_synthetic_key");
     assert_eq!(db.query_row("SELECT provider_ref FROM message_attachments WHERE source='vk' AND idx=1",[],|r|r.get::<_,String>(0)).unwrap(),"doc111_3");
 }
+
+#[test]
+fn actual_yandex_catalog_same_tx_and_initial_backfill_control_timestamp(){
+    let mut db=fixture();
+    db.execute("INSERT INTO main.provider_accounts(user_id,id,provider,enabled,can_read,credential_ref) VALUES('owner','yandex:123','yandex',1,1,'connector:fixture')",[]).unwrap();
+    let account=SelectedIngressAccount::Yandex{account_ref:"yandex:123",credential_ref:"connector:fixture",peer_id:"0/0/fixture-room",own_guid:"fixture-self"};
+    let rows=[
+      CompleteTextIngressRow{message:InboundMessageRow{message_id:"yandex:123|0/0/fixture-room:1700000000000010",peer_id:"0/0/fixture-room",sender:"fixture-self",body:"answer",direction:"outgoing",received_at:1700000000000010u64 as f64/1_000_000.,sender_is_bot:false,edited_at:None,provider_read:None,provider_reply_to:"",provider_thread_id:"",reconciliation:true,attachments_present:false},sender_name:"Fixture Self",conversation_title:"Fixture Group",conversation_kind:"group",attachments:&[]},
+      CompleteTextIngressRow{message:InboundMessageRow{message_id:"yandex:123|0/0/fixture-room:1700000000000009",peer_id:"0/0/fixture-room",sender:"fixture-other",body:"hello",direction:"incoming",received_at:1700000000000009u64 as f64/1_000_000.,sender_is_bot:false,edited_at:None,provider_read:None,provider_reply_to:"",provider_thread_id:"",reconciliation:true,attachments_present:false},sender_name:"Fixture Other",conversation_title:"Fixture Group",conversation_kind:"group",attachments:&[]},
+    ];
+    let raw=[1700000000000010,1700000000000009,1700000000000008];
+    let tx=db.transaction().unwrap();
+    assert!(prepare_cursor(&tx,"owner",account,SelectedPageCursor::YandexCatalog{prior:None,timestamps:&raw[1..]},&rows).is_err());
+    let cursor=prepare_cursor(&tx,"owner",account,SelectedPageCursor::YandexCatalog{prior:None,timestamps:&raw},&rows).unwrap();
+    let page=stage_complete_text_rows(&tx,"owner",account,&rows,&mut ||Ok(1100.)).unwrap();
+    let cursor=apply_cursor(&tx,"owner",cursor,1100.).unwrap();
+    page.recheck(&tx,"owner",account).unwrap();
+    verify_cursor_readback(&tx,"owner",&cursor).unwrap();
+    tx.commit().unwrap();
+    page.recheck(&db,"owner",account).unwrap();
+    verify_cursor_readback(&db,"owner",&cursor).unwrap();
+    assert_eq!(db.query_row("SELECT value FROM user_preferences WHERE key='yandex:backfill:yandex:123:0/0/fixture-room'",[],|r|r.get::<_,String>(0)).unwrap(),"1700000000000008");
+    assert_eq!(db.query_row("SELECT conversation_key FROM conversations WHERE account_ref='yandex:123'",[],|r|r.get::<_,String>(0)).unwrap(),"yandex:yandex:123:0/0/fixture-room");
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM user_preferences WHERE key='yandex:sync-ready:yandex:123'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    let tx=db.transaction().unwrap();
+    let prior=Some("1700000000000008");
+    let next=prepare_cursor(&tx,"owner",account,SelectedPageCursor::YandexCatalog{prior,timestamps:&raw},&rows).unwrap();
+    let next=apply_cursor(&tx,"owner",next,1200.).unwrap();
+    assert!(!next.changed);
+    tx.rollback().unwrap();
+}

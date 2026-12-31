@@ -28,6 +28,7 @@ pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
         page:&'a userio_core::sms_native_history::HistoryPage,
     },
     Vk{prior:Option<&'a str>,candidate:u64},
+    YandexCatalog{prior:Option<&'a str>,timestamps:&'a [u64]},
 }
 #[derive(Clone, PartialEq)]
 struct CursorState {
@@ -228,6 +229,25 @@ pub(super) fn prepare_cursor(
             }
             if candidate<=previous || ids.last().copied()!=Some(candidate) || !ids.windows(2).all(|pair|pair[0]<pair[1]){return Err(Scope);}
             (format!("vk-personal:message-cursor:{account_ref}:{peer_id}"),prior,Some(candidate.to_string()))
+        }
+        (SelectedIngressAccount::Yandex{account_ref,peer_id,..},SelectedPageCursor::YandexCatalog{prior,timestamps})=>{
+            // Actual sealed raw catalog timestamps include non-message control
+            // frames; only canonical supported rows may appear in this page.
+            let mut observed=std::collections::BTreeSet::new();
+            if timestamps.iter().any(|v|*v==0||*v>9_007_199_254_740_991||!observed.insert(*v)){return Err(Scope);}
+            let prefix=format!("{account_ref}|{peer_id}:");
+            let mut ids=std::collections::BTreeSet::new();
+            for row in rows{
+                let msg=&row.message;
+                let id=msg.message_id.strip_prefix(&prefix).and_then(|v|v.parse::<u64>().ok().filter(|n|n.to_string()==v)).ok_or(Scope)?;
+                if msg.peer_id!=peer_id||!observed.contains(&id)||!ids.insert(id)||msg.attachments_present||!row.attachments.is_empty()
+                    ||msg.received_at!=id as f64/1_000_000.0{return Err(Scope);}
+            }
+            if prior.filter(|v|!v.is_empty()).is_some_and(|v|v!="done"&&!v.parse::<u64>().is_ok_and(|n|n>0&&n.to_string()==v)){
+                return Err(Scope);
+            }
+            let candidate=if prior.is_none_or(str::is_empty){Some(observed.first().map(u64::to_string).unwrap_or_else(||"done".into()))}else{None};
+            (format!("yandex:backfill:{account_ref}:{peer_id}"),prior,candidate)
         }
         _ => return Err(Scope),
     };

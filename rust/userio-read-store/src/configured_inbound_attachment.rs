@@ -185,6 +185,7 @@ pub(super) fn prepare_attachment_page(
         SelectedIngressAccount::Gmail { .. }
             | SelectedIngressAccount::Matrix { .. }
             | SelectedIngressAccount::Sms
+            | SelectedIngressAccount::Yandex{..}
     ) {
         if msg.attachments_present || !row.attachments.is_empty() {
             return Err(Unsupported);
