@@ -21,6 +21,9 @@ mod workspace_claims_base_schema;
 // Private proven negative-only workspace migration subset; no marker or grant.
 #[allow(dead_code)]
 mod workspace_policy_negative_migration;
+// Unactivated exact legacy workspace eligibility calculation candidate.
+#[allow(dead_code)]
+mod workspace_eligibility_candidate;
 // Unactivated exact initial Telegram peer recovery proposal.
 #[allow(dead_code)]
 mod legacy_telegram_peer_recovery;
