@@ -135,6 +135,10 @@ impl PendingRollbackPolicy {
     }
 }
 
+#[path = "private_path_writer_wal_transition.rs"]
+#[allow(dead_code)]
+mod wal_transition;
+
 #[cfg(test)]
 #[path = "private_path_writer_busy_policy_tests.rs"]
 mod tests;
