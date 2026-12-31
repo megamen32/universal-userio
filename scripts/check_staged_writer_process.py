@@ -255,6 +255,19 @@ def check_activated_primary(binary: Path) -> None:
             connection.close()
             session_digest=hashlib.sha256(session.encode()).digest()
 
+            def configured_get(path,expected,auth="fictional-stage-service"):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("GET",path,headers={"Authorization":"Bearer "+auth})
+                    response=connection.getresponse(); result=json.loads(response.read())
+                    assert response.status==expected and response.getheader("Cache-Control")=="no-store"
+                    return result
+                finally: connection.close()
+            assert configured_get("/v1/preferences/capabilities",200)=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
+            assert configured_get("/v1/accounts",200)=={"accounts":[]}
+            assert isinstance(configured_get("/v1/preferences/context",200),dict)
+            configured_get("/v1/accounts",503,"fictional-wrong")
+
             issued_digest=hashlib.sha256(issued["token"].encode()).digest()
             health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
             health.request("GET","/readyz")
