@@ -471,22 +471,37 @@ fn require_isolated_transaction(tx: &Transaction<'_>) -> Result<(), SecretaryMig
     if tx.is_autocommit() {
         return Err(SecretaryMigrationError::NotIsolatedTransaction);
     }
-    {
+    let has_temp = {
         let mut statement = tx.prepare("PRAGMA database_list")?;
         let mut rows = statement.query([])?;
         let Some(row) = rows.next()? else {
             return Err(SecretaryMigrationError::NotIsolatedTransaction);
         };
-        if row.get::<_, String>(1)? != "main"
-            || !row.get::<_, String>(2)?.is_empty()
-            || rows.next()?.is_some()
-        {
+        if row.get::<_, String>(1)? != "main" || !row.get::<_, String>(2)?.is_empty() {
             return Err(SecretaryMigrationError::NotIsolatedTransaction);
         }
+        if let Some(row) = rows.next()? {
+            if row.get::<_, String>(1)? != "temp"
+                || !row.get::<_, String>(2)?.is_empty()
+                || rows.next()?.is_some()
+            {
+                return Err(SecretaryMigrationError::NotIsolatedTransaction);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    // ALTER TABLE leaves internal TEMP even after rollback; refuse every TEMP object.
+    if has_temp
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
+        return Err(SecretaryMigrationError::NotIsolatedTransaction);
     }
     Ok(())
 }
-
 /// Only the current metadata branch: old row-copy migrations are explicitly
 /// outside the fixed-structure composition. No job rows are read or copied.
 pub(crate) fn stage_current_secretary_metadata(

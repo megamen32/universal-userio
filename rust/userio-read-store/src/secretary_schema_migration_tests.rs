@@ -533,3 +533,56 @@ fn failed_additive_stage_is_rolled_back_by_owning_transaction() {
         Shape::IntermediateAfterAdditive
     );
 }
+
+#[test]
+fn empty_internal_temp_after_ddl_is_isolated_but_user_temp_and_attachment_refuse() {
+    let mut connection = fixture(PRE_RETRY);
+    // Exact SQLite effect of a previous ALTER TABLE: reserved TEMP exists
+    // even though no caller has created any temporary objects.
+    connection.execute_batch("CREATE TABLE fixture_rename(x); ALTER TABLE fixture_rename RENAME TO fixture_renamed; DROP TABLE fixture_renamed;").unwrap();
+    let temp: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='temp')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(temp);
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Rebuilt
+    );
+    let before = sqlite_schema(&connection);
+    let version = schema_version(&connection);
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Unchanged
+    );
+    assert_eq!(sqlite_schema(&connection), before);
+    assert_eq!(schema_version(&connection), version);
+    connection
+        .execute_batch("CREATE TEMP TABLE fixture_temp(x);")
+        .unwrap();
+    assert!(matches!(
+        migrate_secretary_schema(&mut connection),
+        Err(SecretaryMigrationError::NotIsolatedTransaction)
+    ));
+    assert_eq!(sqlite_schema(&connection), before);
+    connection
+        .execute_batch(
+            "DROP TABLE temp.fixture_temp; ATTACH DATABASE ':memory:' AS fixture_attached;",
+        )
+        .unwrap();
+    assert!(matches!(
+        migrate_secretary_schema(&mut connection),
+        Err(SecretaryMigrationError::NotIsolatedTransaction)
+    ));
+    assert_eq!(sqlite_schema(&connection), before);
+    connection
+        .execute_batch("DETACH DATABASE fixture_attached;")
+        .unwrap();
+    assert_eq!(
+        migrate_secretary_schema(&mut connection).unwrap(),
+        SecretaryMigrationOutcome::Unchanged
+    );
+}
