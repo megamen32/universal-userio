@@ -309,7 +309,18 @@ fn actual_primary_profile_share_list_preserves_full_profile_metadata_scope() {
 
 #[test]
 fn actual_primary_literal_yandex_message_reads_only_exact_retained_source() {
-    for registry in [Some("[]"),Some("[{}]"),None] {
+    // Successfully selected absence defaults to [] in the actual legacy
+    // ConnectorRegistry.from_environment. Invalid text and nonempty
+    // registration do not establish that local fallback is safe.
+    for (registry, local_fallback) in [
+        (Some("[]"), true), (None, true),
+        (Some("[{}]"), false), (Some(""), false),
+        (Some("{"), false), (Some("{}"), false),
+        (
+            Some(r#"[{"user_id":"fictional-other-owner","account_ref":"yandex:fixture","adapter":"synthetic"}]"#),
+            false,
+        ),
+    ] {
         let f=Fixture::new();
         let path=configured_fixture(&f,"native-yandex-literal-message.sqlite");
         let read=select_startup(|name|match name{
@@ -352,9 +363,9 @@ fn actual_primary_literal_yandex_message_reads_only_exact_retained_source() {
                 "Authorization: Bearer fixture-primary-read-disabled\r\nSec-Fetch-Site: same-origin\r\n"
             }else{good};
             let reply=primary_request(&transport,headers,&call(case["arguments"].clone()),true);
-            if registry!=Some("[]") && case["owner"]!="fictional-disabled" {
-                assert_ne!(reply.body["result"]["structuredContent"]["ok"],true);
-                assert!(reply.body["result"]["structuredContent"]["message"].is_null());
+            if !local_fallback && case["owner"] != "fictional-disabled" {
+                assert_eq!(reply.status, 503, "registry {registry:?}, case {case}");
+                assert!(reply.body.get("result").is_none());
                 continue;
             }
             assert_eq!(reply.status,200);
