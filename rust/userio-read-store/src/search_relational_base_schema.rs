@@ -178,3 +178,6 @@ pub(crate) mod attachment_fts_base_schema;
 
 #[path = "search_structure_prefix.rs"]
 pub(crate) mod search_structure_prefix;
+
+#[path = "search_catalog_observation.rs"]
+pub(crate) mod search_catalog_observation;

@@ -186,6 +186,20 @@ fn trigger_exists(
     }
 }
 
+/// Verify only existing source-table and fixed message trigger metadata.
+/// No scalar calls or registration; no data/index readiness proof.
+pub(super) fn validate_existing_message_catalogue(
+    db: &Connection,
+) -> Result<(), SearchMessageTriggersError> {
+    validate_messages(db)?;
+    for &(name, ddl) in TRIGGERS {
+        if !trigger_exists(db, name, ddl)? {
+            return Err(SearchMessageTriggersError::IncompatibleTriggers);
+        }
+    }
+    Ok(())
+}
+
 /// Empty fixed trigger block or exact complete existing block. Partial and
 /// conflicting blocks are refused before writes. The private savepoint
 /// rolls back any DDL error; the caller retains the outer transaction.

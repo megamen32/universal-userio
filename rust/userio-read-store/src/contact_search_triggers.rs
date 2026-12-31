@@ -237,6 +237,20 @@ fn require_isolated(tx: &Transaction<'_>) -> Result<(), ContactSearchTriggerErro
     Ok(())
 }
 
+/// Verify only existing source-table and fixed contact trigger metadata.
+/// Does not register, call or certify the connection-local scalar.
+pub(super) fn validate_existing_contact_catalogue(
+    db: &Connection,
+) -> Result<(), ContactSearchTriggerError> {
+    validate_table(db, "conversations", CONVERSATIONS, 2)?;
+    validate_table(db, "contact_names", CONTACTS, 3)?;
+    validate_table(db, "search_profiles", PROFILES, 2)?;
+    if !validate_catalogue(db)? {
+        return Err(ContactSearchTriggerError::Incompatible);
+    }
+    Ok(())
+}
+
 /// Install only the nine exact derived-contact triggers, never an initial
 /// population. Require the existing document structure, source keys/columns,
 /// and exact shared scalar on this isolated connection.

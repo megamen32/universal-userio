@@ -172,6 +172,37 @@ fn validate_target(
     Ok(())
 }
 
+/// Verify only existing source-table and fixed cleanup/revision trigger
+/// metadata. This performs no DDL or row access.
+pub(in crate::search_relational_base_schema) fn validate_existing_cleanup_catalogue(
+    db: &Connection,
+) -> Result<(), AttachmentCleanupRevisionError> {
+    use AttachmentCleanupRevisionError::*;
+    validate_target(
+        db,
+        "messages",
+        &[
+            ("user_id", "TEXT"),
+            ("source", "TEXT"),
+            ("message_id", "TEXT"),
+        ],
+    )?;
+    validate_target(
+        db,
+        "message_attachments",
+        &[
+            ("user_id", "TEXT"),
+            ("source", "TEXT"),
+            ("message_id", "TEXT"),
+            ("idx", "INTEGER"),
+        ],
+    )?;
+    for &(name, ddl) in TRIGGERS {
+        exact_sql(db, name, "trigger", ddl).map_err(IncompatibleTrigger)?;
+    }
+    Ok(())
+}
+
 /// Register only the entire absent fixed trigger block after validating the
 /// exact prerequisite text/revision tables, FTS structure and source keys.
 /// Existing full definitions are preserved. Partial or conflicting trigger

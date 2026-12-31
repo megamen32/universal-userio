@@ -94,7 +94,7 @@ fn exact_sql(
     Ok(())
 }
 
-fn validate_fts(db: &Connection) -> Result<(), AttachmentFtsBaseError> {
+pub(super) fn validate_fts(db: &Connection) -> Result<(), AttachmentFtsBaseError> {
     for &(name, kind, ddl) in OBJECTS {
         exact_sql(db, name, kind, ddl)?;
     }
