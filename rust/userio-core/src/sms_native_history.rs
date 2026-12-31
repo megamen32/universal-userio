@@ -7,7 +7,7 @@ const LIMIT: usize = 100;
 const PATH: &str = "/v1/history";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct HistoryCursor {
+pub struct HistoryCursor {
     after_id: u64,
     snapshot_id: u64,
     initialized: bool,
@@ -15,7 +15,7 @@ pub(crate) struct HistoryCursor {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HistoryError {
+pub enum HistoryError {
     InvalidCursor,
     InvalidPage,
     UnsupportedTimestamp,
@@ -39,7 +39,7 @@ fn positive_pending(value: Option<&Value>) -> Option<Vec<u64>> {
 impl HistoryCursor {
     /// Supported canonical legacy stored cursor. Missing is initial, but
     /// malformed stored data never resets a cursor or drops pending IDs.
-    pub(crate) fn from_existing_json(raw: Option<&str>) -> Result<Self, HistoryError> {
+    pub fn from_existing_json(raw: Option<&str>) -> Result<Self, HistoryError> {
         let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
             return Ok(Self {
                 after_id: 0,
@@ -76,7 +76,7 @@ impl HistoryCursor {
 
     /// Exact fixed GET path and legacy 65-second deadline, no endpoint/token
     /// or network operation. Pending list order survives URL encoding.
-    pub(crate) fn request(&self) -> HistoryRequest {
+    pub fn request(&self) -> HistoryRequest {
         let mut path = format!(
             "{PATH}?after_id={}&snapshot_id={}&limit={LIMIT}",
             self.after_id, self.snapshot_id
@@ -99,9 +99,17 @@ impl HistoryCursor {
     }
 }
 
-pub(crate) struct HistoryRequest {
-    pub(crate) relative_path: String,
-    pub(crate) timeout_seconds: u64,
+pub struct HistoryRequest {
+    relative_path: String,
+    timeout_seconds: u64,
+}
+impl HistoryRequest {
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+    pub fn timeout_seconds(&self) -> u64 {
+        self.timeout_seconds
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,7 +124,7 @@ struct HistoryMessageMetadata {
     received_at: f64,
 }
 
-struct HistoryPage {
+pub struct HistoryPage {
     previous: HistoryCursor,
     next: HistoryCursor,
     messages: Vec<HistoryMessageMetadata>,
@@ -125,7 +133,7 @@ struct HistoryPage {
 /// Untrusted provider metadata only. The existing ISO timestamp codec refuses
 /// unsupported or unverified local time; the body is never read or retained.
 /// Non-delivered draft/outbox directions are excluded exactly as legacy does.
-fn observe_page(
+pub fn observe_page(
     previous: &HistoryCursor,
     response: &Value,
     timezone: Option<&dyn VerifiedNaiveTimezone>,
@@ -229,7 +237,11 @@ struct CursorCandidate {
 }
 
 impl HistoryPage {
-    fn reconciliation(&self) -> bool {
+    pub fn selected_count(&self) -> usize {
+        self.messages.len()
+    }
+
+    pub fn reconciliation(&self) -> bool {
         !self.previous.initialized
     }
 

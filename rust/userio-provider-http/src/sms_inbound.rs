@@ -11,12 +11,18 @@ use userio_core::sms_gateway_inbound::{
     TimestampedInboundCandidate,
 };
 use userio_core::sms_gateway_timestamp::VerifiedNaiveTimezone;
+use userio_core::sms_native_history::{observe_page, HistoryCursor, HistoryPage};
+
+const MAX_NATIVE_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SmsHttpError {
     InvalidConfig,
     Transport,
     RedirectRefused,
+    HistoryScopeUnavailable,
+    InvalidHistory,
+    HistoryTooLarge,
 }
 
 // Runtime-owned existing configuration, never request JSON or Debug-printed.
@@ -29,6 +35,7 @@ struct SmsHttpRequest {
     url: String,
     timeout: Duration,
     content_type: &'static str,
+    max_response_bytes: Option<usize>,
 }
 
 trait SmsRequestRunner {
@@ -68,10 +75,22 @@ impl SmsRequestRunner for UreqSmsRunner {
         let mut body = Vec::new();
         // Non-success response bodies are not consumed or disclosed.
         if [200, 202].contains(&status) {
-            response
-                .into_reader()
-                .read_to_end(&mut body)
-                .map_err(|_| SmsHttpError::Transport)?;
+            let reader = response.into_reader();
+            if let Some(max) = request.max_response_bytes {
+                reader
+                    .take(max as u64 + 1)
+                    .read_to_end(&mut body)
+                    .map_err(|_| SmsHttpError::Transport)?;
+                if body.len() > max {
+                    return Err(SmsHttpError::HistoryTooLarge);
+                }
+            } else {
+                // Preserve the existing inbound path unchanged.
+                let mut reader = reader;
+                reader
+                    .read_to_end(&mut body)
+                    .map_err(|_| SmsHttpError::Transport)?;
+            }
         }
         Ok(InboundHttpResponse { status, body })
     }
@@ -118,6 +137,41 @@ impl SmsInboundHttpClient {
         })
     }
 
+    /// One already-bound native gateway-account history read. The existing
+    /// configured scope is not selected by the cursor; device scope refuses
+    /// before any request. Returned metadata is untrusted, not delivery/ACK.
+    pub fn read_native_history(
+        &mut self,
+        cursor: &HistoryCursor,
+        timezone: Option<&dyn VerifiedNaiveTimezone>,
+    ) -> Result<HistoryPage, SmsHttpError> {
+        if self.scope != ExistingInboundScope::GatewayAccount {
+            return Err(SmsHttpError::HistoryScopeUnavailable);
+        }
+        let fixed = cursor.request();
+        let response = self.runner.get(
+            &SmsHttpRequest {
+                url: format!("{}{}", self.url, fixed.relative_path()),
+                timeout: Duration::from_secs(fixed.timeout_seconds()),
+                content_type: "application/json",
+                max_response_bytes: Some(MAX_NATIVE_HISTORY_BYTES),
+            },
+            &self.token,
+        )?;
+        if (300..400).contains(&response.status) {
+            return Err(SmsHttpError::RedirectRefused);
+        }
+        if ![200, 202].contains(&response.status) {
+            return Err(SmsHttpError::InvalidHistory);
+        }
+        if response.body.len() > MAX_NATIVE_HISTORY_BYTES {
+            return Err(SmsHttpError::HistoryTooLarge);
+        }
+        let decoded =
+            serde_json::from_slice(&response.body).map_err(|_| SmsHttpError::InvalidHistory)?;
+        observe_page(cursor, &decoded, timezone).map_err(|_| SmsHttpError::InvalidHistory)
+    }
+
     /// The bound native effect feeds the existing typed decode/time path.
     /// No default timezone is invented for naive provider timestamps.
     pub fn read(
@@ -148,6 +202,7 @@ impl ExistingSmsGatewayHttpRunner for SmsInboundHttpClient {
                 url: format!("{}{}", self.url, request.relative_path()),
                 timeout: Duration::from_secs(request.timeout_seconds()),
                 content_type: request.content_type(),
+                max_response_bytes: None,
             },
             &self.token,
         )
@@ -273,5 +328,53 @@ mod tests {
                 InboundHttpError::Transport(SmsHttpError::Transport)
             )))
         );
+    }
+    #[test]
+    fn exact_native_history_gateway_scope_and_fixed_wire() {
+        let cursor = HistoryCursor::from_existing_json(Some(
+            r#"{"after_id":22,"snapshot_id":0,"initialized":true,"pending_ids":[21,22]}"#,
+        ))
+        .unwrap();
+        let body = br#"{"messages":[],"next_after_id":22,"snapshot_id":22,"has_more":false,"pending_ids":[21]}"#;
+        let (mut client, seen) = client(ExistingInboundScope::GatewayAccount, response(200, body));
+        let got = client.read_native_history(&cursor, None).unwrap();
+        assert_eq!(got.selected_count(), 0);
+        assert!(!got.reconciliation());
+        assert_eq!(seen.borrow().as_slice(), &[("https://gateway.invalid/prefix/v1/history?after_id=22&snapshot_id=0&limit=100&pending_ids=21%2C22".into(), Duration::from_secs(65), "application/json".into(), true)]);
+    }
+
+    #[test]
+    fn native_history_device_scope_refuses_before_runner() {
+        let cursor = HistoryCursor::from_existing_json(None).unwrap();
+        let (mut client, seen) = client(
+            ExistingInboundScope::Device("fixture".into()),
+            response(200, b"{}"),
+        );
+        assert!(matches!(
+            client.read_native_history(&cursor, None),
+            Err(SmsHttpError::HistoryScopeUnavailable)
+        ));
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn native_history_response_refuses_redirect_oversize_malformed() {
+        let cursor = HistoryCursor::from_existing_json(None).unwrap();
+        for (status, body, expected) in [
+            (302, Vec::new(), SmsHttpError::RedirectRefused),
+            (500, Vec::new(), SmsHttpError::InvalidHistory),
+            (
+                200,
+                vec![b' '; MAX_NATIVE_HISTORY_BYTES + 1],
+                SmsHttpError::HistoryTooLarge,
+            ),
+            (200, b"{}".to_vec(), SmsHttpError::InvalidHistory),
+        ] {
+            let (mut client, _) = client(
+                ExistingInboundScope::GatewayAccount,
+                response(status, &body),
+            );
+            assert!(matches!(client.read_native_history(&cursor,None),Err(err) if err == expected));
+        }
     }
 }

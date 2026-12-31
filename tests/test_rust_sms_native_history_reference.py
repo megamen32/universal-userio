@@ -59,3 +59,12 @@ def test_private_candidate_source_uses_existing_timestamp_and_never_commits():
     assert "ObservedDeliveryOutcome::Confirmed" in source and "current != &self.previous" in source
     assert "observations.len() != self.messages.len()" in source
     assert "read_to_end(" not in source and "set_cursor(" not in source and ".send_message(" not in source
+
+def test_existing_bound_client_has_fixed_scoped_history_method_and_response_limit():
+    source=(ROOT/"rust/userio-provider-http/src/sms_inbound.rs").read_text()
+    method=source.split("pub fn read_native_history(",1)[1].split("/// The bound native effect",1)[0]
+    assert method.index("self.scope != ExistingInboundScope::GatewayAccount") < method.index("self.runner.get")
+    assert "fixed.relative_path()" in method and "fixed.timeout_seconds()" in method
+    assert "Some(MAX_NATIVE_HISTORY_BYTES)" in method and "observe_page(cursor, &decoded, timezone)" in method
+    assert "HistoryTooLarge" in method and ".redirects(0)" in source
+    assert "read_native_history" not in (ROOT/"rust/userio-native-server/src/main.rs").read_text()

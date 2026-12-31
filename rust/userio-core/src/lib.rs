@@ -89,7 +89,7 @@ mod adapter_read_sdk;
 pub mod sms_message_projection;
 pub mod sms_gateway_inbound;
 #[allow(dead_code)]
-mod sms_native_history;
+pub mod sms_native_history;
 pub mod sms_gateway_http_transport;
 pub mod sms_gateway_timestamp;
 pub use adapter_read_sdk::{project_sms_sender_summaries, SmsChatSummary};
