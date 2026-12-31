@@ -658,9 +658,6 @@ impl NativeReadRuntimeHandle {
             use crate::{
                 read_contract::{legacy_http_inbox_channel, parse_claim_event_path, parse_preflight_event_path},
                 workspace_chat_policy::ReadCapabilityFact,
-                workspace_chat_policy_reader::claim_log::ClaimLogReadError,
-                workspace_claims_base_schema::validate_workspace_claims_read_snapshot,
-                ReadStore,
             };
             // Legacy rejects disabled read before parsing the event. Query
             // pairs do not select an owner; the verified configured owner
@@ -733,25 +730,7 @@ impl NativeReadRuntimeHandle {
                 snapshot.commit().map_err(|_| unavailable())?;
                 return Ok(NativeReadReply { status: 200, body }.into());
             }
-            validate_workspace_claims_read_snapshot(&snapshot).map_err(|_| unavailable())?;
-            let reply = match ReadStore::workspace_claim_log_read_in_snapshot(
-                &owner,
-                event_seq,
-                ReadCapabilityFact::Enabled,
-                &snapshot,
-            ) {
-                // The shared MCP projection adds its success marker. The
-                // legacy HTTP response contains claim and log only.
-                Ok(body) => NativeReadReply {
-                    status: 200,
-                    body: json!({"claim":body["claim"],"log":body["log"]}),
-                },
-                Err(ClaimLogReadError::ClaimNotFound) => NativeReadReply {
-                    status: 404,
-                    body: json!({"error":"'workspace claim not found'"}),
-                },
-                Err(_) => return Err(unavailable()),
-            };
+            let reply=claim_log_rest_reply(&owner,event_seq,&snapshot)?;
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
@@ -763,6 +742,25 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if selected_target==ConfiguredMetadataTarget::WorkspaceClaimLog {
+            // The activated direct REST resolver already observed the real
+            // stored bearer/web session pair and exact path restriction. This
+            // snapshot retains its owner; no query field can select another.
+            if !capabilities.read {
+                return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());
+            }
+            let event_seq=match crate::read_contract::parse_claim_event_path(parsed.path) {
+                Ok(seq)=>seq,
+                Err(err)=>return Ok(NativeReadReply{status:err.status,body:json!({"error":err.error})}.into()),
+            };
+            let store=self.service.store();
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            if !crate::owner_read_router::observed_direct_capabilities(&snapshot,owner.user_id())
+                .map_err(|_|unavailable())?.read(){return Err(unavailable());}
+            let reply=claim_log_rest_reply(owner,event_seq,&snapshot)?;
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(reply.into());
+        }
         // The resource decision carries the exact immutable decoded selection
         // from the original authenticated raw target. The concrete dispatcher
         // independently decodes that target and compares the same pairs
@@ -825,6 +823,20 @@ impl NativeReadRuntimeHandle {
     }
 }
 
+/// Exact legacy claim/log-only REST detail shared by configured and actual
+/// direct stored/web principal paths after their independent read admission.
+fn claim_log_rest_reply(owner:&AdmittedOwner<'_>,event_seq:i64,snapshot:&rusqlite::Transaction<'_>)->Result<NativeReadReply,NativeReadReply>{
+    use crate::{ReadStore,workspace_chat_policy::ReadCapabilityFact,
+        workspace_chat_policy_reader::claim_log::ClaimLogReadError,
+        workspace_claims_base_schema::validate_workspace_claims_read_snapshot};
+    validate_workspace_claims_read_snapshot(snapshot).map_err(|_|unavailable())?;
+    match ReadStore::workspace_claim_log_read_in_snapshot(owner,event_seq,ReadCapabilityFact::Enabled,snapshot){
+        Ok(body)=>Ok(NativeReadReply{status:200,body:json!({"claim":body["claim"],"log":body["log"]})}),
+        Err(ClaimLogReadError::ClaimNotFound)=>Ok(NativeReadReply{status:404,body:json!({"error":"'workspace claim not found'"})}),
+        Err(_)=>Err(unavailable()),
+    }
+}
+
 // Unactivated single-call composition; existing verification stays unchanged.
 #[allow(dead_code)]
 #[path = "read_combined_configured_dispatch.rs"]
@@ -833,3 +845,25 @@ mod combined_dispatch;
 
 #[path="read_staged_direct_metadata.rs"]
 mod staged_direct_metadata;
+
+#[cfg(test)]
+mod claim_log_rest_tests{
+    use super::*;
+    #[test]
+    fn exact_rest_claim_log_detail_owner_and_order_no_token(){
+        let mut db=rusqlite::Connection::open_in_memory().unwrap();
+        let mut tx=db.transaction().unwrap();
+        crate::workspace_claims_base_schema::stage_workspace_claims_base(&mut tx).unwrap();
+        tx.execute_batch("INSERT INTO workspace_claims VALUES('owner',7,'worker','secret-hash','done',20,1,1,20,20,NULL),('foreign',8,'foreign','hidden','done',20,1,1,20,20,NULL);INSERT INTO workspace_claim_log VALUES(2,'owner',7,'worker','completed',20,NULL),(1,'owner',7,'worker','claimed',1,NULL),(3,'foreign',7,'foreign','claimed',2,NULL);").unwrap();
+        let owner=AdmittedOwner::from_admission("owner").unwrap();
+        let reply=claim_log_rest_reply(&owner,7,&tx).unwrap_or_else(|_|panic!("exact REST detail"));
+        assert_eq!(reply.status,200);
+        assert!(reply.body.get("ok").is_none());
+        assert_eq!(reply.body["log"].as_array().unwrap().len(),2);
+        assert_eq!(reply.body["log"][0]["id"],1);
+        assert_eq!(reply.body["log"][1]["id"],2);
+        assert!(!reply.body.to_string().contains("secret-hash"));
+        assert_eq!(claim_log_rest_reply(&owner,8,&tx).unwrap_or_else(|_|panic!("not found reply")).status,404);
+        tx.rollback().unwrap();
+    }
+}
