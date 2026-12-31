@@ -71,6 +71,7 @@ mod inbox_envelope_metadata;
 mod inbox_attachment_descriptors;
 mod inbox_content_normalization;
 mod inbox_envelope;
+mod telegram_direct_frame;
 mod telegram_replay_version;
 mod telegram_replay_readback;
 mod telegram_replay_prior;
