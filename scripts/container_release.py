@@ -460,6 +460,8 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/voice_runtime_selection_tests.rs',
     'rust/userio-native-server/src/process_bootstrap_selection.rs',
     'rust/userio-native-server/src/process_bootstrap_selection_tests.rs',
+    'rust/userio-native-server/src/request_inflight.rs',
+    'rust/userio-native-server/src/request_inflight_tests.rs',
     'rust/userio-native-server/src/worker_lifecycle_tests.rs',
     'rust/userio-native-server/src/worker_supervisor.rs',
     'rust/userio-native-server/src/worker_supervisor_tests.rs',

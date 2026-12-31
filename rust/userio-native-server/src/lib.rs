@@ -7,6 +7,10 @@ mod voice_runtime_selection;
 // Actual nonsecret selection for future full constructor only.
 #[allow(dead_code)]
 mod process_bootstrap_selection;
+#[allow(dead_code)]
+mod request_inflight;
+#[cfg(feature = "configured-metadata-transport")]
+pub use request_inflight::{InFlightError, InFlightRequests, RequestInFlight};
 pub use read_store_startup::BootstrapRuntime;
 
 #[cfg(target_os = "linux")]
