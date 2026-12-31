@@ -666,6 +666,25 @@ fn telegram_source_reply<'py>(
     to_python(py, result)
 }
 
+/// Fixed authoritative QR history reconciliation for an already-selected peer.
+#[pyfunction]
+fn telegram_reconcile<'py>(
+    py: Python<'py>,
+    base: &str,
+    token: &str,
+    account: &str,
+    peer: &str,
+    limit: u32,
+    before_id: u32,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = py
+        .detach(|| userio_provider_http::telegram_reconcile::reconcile(
+            base, token, account, peer, limit, before_id,
+        ))
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("native_telegram_reconcile_unavailable"))?;
+    to_python(py, value)
+}
+
 /// Existing SMS gateway original-status GET: hashes only, never raw SMS body.
 #[pyfunction]
 fn sms_original_status<'py>(
@@ -889,6 +908,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(vk_history, module)?)?;
     module.add_function(wrap_pyfunction!(telegram_source_reply, module)?)?;
+    module.add_function(wrap_pyfunction!(telegram_reconcile, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
     module.add_function(wrap_pyfunction!(sms_history, module)?)?;

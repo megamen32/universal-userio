@@ -345,8 +345,10 @@ class TelegramQrHttpOutbox:
 
     def __init__(self, base_url: str, token: str, *, runner: Any = urllib.request.urlopen,
                  timeout: int = 20, probe: Any = None, status_ttl: float = 30.0,
-                 status_timeout: float = 3.0, native_source_reply_sender=None) -> None:
+                 status_timeout: float = 3.0, native_source_reply_sender=None,
+                 native_reconcile=None) -> None:
         self._native_source_reply_sender = native_source_reply_sender
+        self._native_reconcile = native_reconcile
         self._base_url, self._token, self._runner, self._timeout = base_url.rstrip("/"), token, runner, timeout
         self._probe = probe or _default_connector_probe
         self._status_ttl = status_ttl
@@ -570,20 +572,36 @@ class TelegramQrHttpOutbox:
             raise ValueError("Telegram history reconciliation requires an exact account and peer")
         if type(before_id) is not int or not 0 <= before_id <= 2147483647:
             raise ValueError('Telegram history cursor is invalid')
-        payload = json.dumps({"account_id": account_ref, "peer_id": peer_id,
-                              "limit": max(1, min(200, int(limit))), "before_id": before_id}).encode()
-        request = urllib.request.Request(  # noqa: S310
-            f"{self._base_url}/reconcile", data=payload, method="POST",
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"},
-        )
-        try:
-            with self._runner(request, timeout=20) as response:
-                result = json.loads(response.read().decode() or "{}")
-        except urllib.error.HTTPError as error:
-            retry_after = _telegram_retry_after(error.headers) if error.code == 429 else None
-            raise TelegramQrHttpError(error.code, retry_after) from error
-        except (OSError, urllib.error.URLError) as error:
-            raise RuntimeError("telegram-qr connector is unreachable") from error
+        page_limit = max(1, min(200, int(limit)))
+        if self._native_reconcile is not None:
+            try:
+                native = self._native_reconcile(self._base_url, self._token, account_ref,
+                                                peer_id, page_limit, before_id)
+            except Exception:
+                raise RuntimeError("telegram-qr native reconciliation unavailable") from None
+            if (not isinstance(native, dict) or type(native.get("status")) is not int):
+                raise RuntimeError("telegram-qr native reconciliation answer invalid")
+            status = native["status"]
+            if not 200 <= status < 300:
+                retry_after = (_telegram_retry_after({"Retry-After": native.get("retry_after")})
+                               if status == 429 else None)
+                raise TelegramQrHttpError(status, retry_after)
+            result = native.get("body")
+        else:
+            payload = json.dumps({"account_id": account_ref, "peer_id": peer_id,
+                                  "limit": page_limit, "before_id": before_id}).encode()
+            request = urllib.request.Request(  # noqa: S310
+                f"{self._base_url}/reconcile", data=payload, method="POST",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._token}"},
+            )
+            try:
+                with self._runner(request, timeout=20) as response:
+                    result = json.loads(response.read().decode() or "{}")
+            except urllib.error.HTTPError as error:
+                retry_after = _telegram_retry_after(error.headers) if error.code == 429 else None
+                raise TelegramQrHttpError(error.code, retry_after) from error
+            except (OSError, urllib.error.URLError) as error:
+                raise RuntimeError("telegram-qr connector is unreachable") from error
         if (not isinstance(result, dict) or str(result.get("account_id") or "") != account_ref
                 or str(result.get('peer_id') or '') != peer_id):
             raise RuntimeError("telegram-qr history reconciliation identity mismatch")

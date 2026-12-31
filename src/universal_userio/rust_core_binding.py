@@ -115,6 +115,11 @@ def native_telegram_source_reply_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_telegram_reconcile_for(evaluate):
+    selected = _native_companion_for(evaluate, "telegram_reconcile")
+    return selected[1] if selected is not None else None
+
+
 def native_sms_original_status_reader_for(evaluate):
     """Fixed private SMS journal GET companion of the selected runtime."""
     selected = _native_companion_for(evaluate, "sms_original_status")
