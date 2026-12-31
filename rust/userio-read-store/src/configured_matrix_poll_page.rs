@@ -1,7 +1,8 @@
 //! Receipt-owned registered Matrix polling composition. This consumes one
 //! captured sync page, the exact stored prior cursor and protected endpoint.
 //! Existing core ordinary/gap projection is reused in original room order.
-//! No partial output, sink, cursor commit, route, ACK, or public content getter.
+//! No partial output or external content getter; the private complete-page
+//! consumer must commit and prove all selected effects before progress.
 use super::matrix_transport::{
     self, ExistingMatrixReadConfig, MatrixGapHttpClient, MatrixSyncTimeline,
 };
@@ -232,11 +233,9 @@ impl CapturedMatrixSync<'_, '_, '_, '_, '_, '_> {
         Ok(value)
     }
 }
-struct MissingVerifiedIngressReceipt;
 pub(crate) struct ProjectedMatrixPollPage<'read, 'a, 'endpoint, 'r, 'owner, 'store> {
     captured: CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>,
     projection: Projection,
-    ingress_receipt: MissingVerifiedIngressReceipt,
 }
 impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
     CapturedMatrixSync<'read, 'a, 'endpoint, 'r, 'owner, 'store>
@@ -272,7 +271,6 @@ impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
         Ok(ProjectedMatrixPollPage {
             captured: self,
             projection,
-            ingress_receipt: MissingVerifiedIngressReceipt,
         })
     }
 }

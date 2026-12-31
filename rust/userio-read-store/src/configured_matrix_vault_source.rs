@@ -273,12 +273,10 @@ fn decode_record(bytes: &[u8], row: &MatrixPollRow) -> Result<VaultRecord, Error
     Ok(decoded)
 }
 
-struct MissingTrustedEndpointResolution;
-struct MissingVerifiedIngressReceipt;
 pub(crate) struct PreparedMatrixPollRead<'a, 'owner, 'store> {
     source: &'a ConfiguredMatrixPollSource<'owner, 'store>,
     row: &'a MatrixPollRow,
-    selected_check: Box<dyn Fn() -> Result<(), Error> + 'a>,
+    selected_check: Box<dyn Fn(Option<&str>) -> Result<(), Error> + 'a>,
     vault: ProtectedVault,
     config: ExistingMatrixReadConfig,
     scope: ExistingMatrixSyncScope,
@@ -286,8 +284,6 @@ pub(crate) struct PreparedMatrixPollRead<'a, 'owner, 'store> {
     include_own: bool,
     reconciliation: bool,
     limit: i64,
-    endpoint_binding: MissingTrustedEndpointResolution,
-    ingress_receipt: MissingVerifiedIngressReceipt,
 }
 impl<'source, 'owner, 'store, 'p, 'po, 'ps>
     RetainedMatrixPollSlot<'source, 'owner, 'store, 'p, 'po, 'ps>
@@ -322,7 +318,7 @@ impl<'source, 'owner, 'store, 'p, 'po, 'ps>
         let prepared = PreparedMatrixPollRead {
             source: self.source,
             row,
-            selected_check: Box::new(move || self.recheck()),
+            selected_check: Box::new(move |expected| self.recheck_expected_cursor(expected)),
             vault,
             config: ExistingMatrixReadConfig {
                 homeserver: decoded.homeserver,
@@ -336,8 +332,6 @@ impl<'source, 'owner, 'store, 'p, 'po, 'ps>
             include_own: true,
             reconciliation: row.cursor.is_none(),
             limit: 1000,
-            endpoint_binding: MissingTrustedEndpointResolution,
-            ingress_receipt: MissingVerifiedIngressReceipt,
         };
         prepared.recheck()?;
         Ok(prepared)
@@ -345,8 +339,10 @@ impl<'source, 'owner, 'store, 'p, 'po, 'ps>
 }
 impl PreparedMatrixPollRead<'_, '_, '_> {
     pub(crate) fn recheck(&self) -> Result<(), Error> {
-        (self.selected_check)()?;
-        self.source.recheck()?;
+        self.recheck_expected_cursor(self.row.cursor.as_deref())
+    }
+    fn recheck_expected_cursor(&self, expected: Option<&str>) -> Result<(), Error> {
+        (self.selected_check)(expected)?;
         select_process_source(self.row, |key| std::env::var_os(key))?;
         let current = self.vault.read_record(self.row)?;
         if current.homeserver != self.config.homeserver
@@ -355,11 +351,96 @@ impl PreparedMatrixPollRead<'_, '_, '_> {
         {
             return Err(Error::Changed);
         }
-        self.source.recheck()?;
         self.vault.recheck()?;
-        (self.selected_check)()?;
+        (self.selected_check)(expected)?;
         Ok(())
     }
+}
+
+use super::super::configured_connected_poll_source::{
+    ConnectedSlotRunFailure, ConnectedSlotRunFailureReason as Failure, ConnectedSlotRunReceipt,
+    SelectedMatrixSlot,
+};
+use super::{ReadStore, VerifiedConfiguredOwner};
+use crate::configured_owner_principal::configured_inbound_write::InboundWriteError;
+use rusqlite::{Connection, TransactionBehavior};
+
+fn source_failure(error: Error) -> Failure {
+    match error {
+        Error::Changed | Error::ReadUnavailable | Error::OwnerUnavailable => {
+            Failure::CustodyChanged
+        }
+        _ => Failure::SourceUnavailable,
+    }
+}
+
+/// Actual one selected ordinary Matrix sync/gap/ingress execution. Existing
+/// protected vault and pinned endpoint only, same retained writer. No
+/// activation here, no caller event/endpoint/token/cursor, no send authority.
+pub(crate) fn run_selected_matrix_slot<'a, 'owner, 'store>(
+    store: &'store ReadStore,
+    owner: &'owner VerifiedConfiguredOwner<'store>,
+    slot: SelectedMatrixSlot<'a, 'owner, 'store>,
+    writer: &mut Connection,
+) -> Result<ConnectedSlotRunReceipt, ConnectedSlotRunFailure> {
+    let mut verified = ConnectedSlotRunReceipt::default();
+    let source = owner
+        .observe_configured_matrix_poll_sources(store)
+        .map_err(|e| verified.failure(source_failure(e)))?;
+    let selected = source
+        .retain_selected_matrix_slot(slot)
+        .map_err(|e| verified.failure(source_failure(e)))?;
+    let prepared = selected
+        .prepare_private_selected_matrix_read()
+        .map_err(|e| verified.failure(source_failure(e)))?;
+    let endpoint = prepared
+        .resolve_private_matrix_endpoint()
+        .map_err(|e| verified.failure(source_failure(e)))?;
+    let mut binding = endpoint
+        .bind_private_pinned_matrix_sync()
+        .map_err(|e| verified.failure(source_failure(e)))?;
+    let captured = binding.read_current_private_sync().map_err(|e| {
+        verified.failure(match e {
+            endpoint_binding::PrivateMatrixSyncError::Proof(_) => Failure::CustodyChanged,
+            _ => Failure::ObservationFailed,
+        })
+    })?;
+    let map_projection = |error| {
+        verified.failure(match error {
+            endpoint_binding::PrivateMatrixPollError::Proof(_) => Failure::CustodyChanged,
+            _ => Failure::ObservationFailed,
+        })
+    };
+    let page = captured
+        .compose_private_poll_page()
+        .map_err(map_projection)?;
+    let ingress = page.prepare_private_ingress().map_err(map_projection)?;
+    if ingress.is_empty_noop() {
+        verified.empty_pages += 1;
+        return Ok(verified);
+    }
+    let mut tx = writer
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    let staged = match ingress.stage_selected_complete(&mut tx) {
+        Ok(staged) => staged,
+        Err(error) => {
+            tx.rollback()
+                .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+            return Err(verified.failure(match error {
+                InboundWriteError::Scope => Failure::CustodyChanged,
+                InboundWriteError::Unsupported => Failure::UnsupportedObservation,
+                _ => Failure::IngressUnavailable,
+            }));
+        }
+    };
+    tx.commit()
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    let receipt = staged
+        .verify_committed(writer)
+        .map_err(|_| verified.failure(Failure::CommitOrReadbackFailed))?;
+    verified.record_durable(receipt);
+    Ok(verified)
 }
 
 #[path = "configured_matrix_endpoint_binding.rs"]

@@ -136,7 +136,10 @@ impl<'r, 'owner, 'store> PreparedMatrixPollRead<'r, 'owner, 'store> {
 }
 impl RetainedMatrixEndpoint<'_, '_, '_, '_> {
     pub(super) fn recheck(&self) -> Result<(), Error> {
-        self.reader.recheck()?;
+        self.recheck_expected_cursor(self.reader.row.cursor.as_deref())
+    }
+    fn recheck_expected_cursor(&self, expected: Option<&str>) -> Result<(), Error> {
+        self.reader.recheck_expected_cursor(expected)?;
         if current_trusted_host(&self.host)? != self.trusted {
             return Err(Error::Changed);
         }
@@ -144,7 +147,7 @@ impl RetainedMatrixEndpoint<'_, '_, '_, '_> {
         if !same_address_set(&self.addresses, &current) {
             return Err(Error::Changed);
         }
-        self.reader.recheck()?;
+        self.reader.recheck_expected_cursor(expected)?;
         if current_trusted_host(&self.host)? != self.trusted {
             return Err(Error::Changed);
         }
@@ -260,12 +263,10 @@ fn fetch_pinned_response(
     Ok(MatrixHttpResponse { status, body })
 }
 
-struct MissingVerifiedIngressReceipt;
 pub(crate) struct BoundMatrixSyncClient<'a, 'endpoint, 'r, 'owner, 'store> {
     endpoint: &'a RetainedMatrixEndpoint<'endpoint, 'r, 'owner, 'store>,
     client: MatrixSyncHttpClient,
     attempted: bool,
-    ingress_receipt: MissingVerifiedIngressReceipt,
 }
 impl<'endpoint, 'r, 'owner, 'store> RetainedMatrixEndpoint<'endpoint, 'r, 'owner, 'store> {
     pub(crate) fn bind_private_pinned_matrix_sync<'a>(
@@ -295,7 +296,6 @@ impl<'endpoint, 'r, 'owner, 'store> RetainedMatrixEndpoint<'endpoint, 'r, 'owner
             endpoint: self,
             client,
             attempted: false,
-            ingress_receipt: MissingVerifiedIngressReceipt,
         })
     }
 }
@@ -364,6 +364,7 @@ impl CapturedMatrixSync<'_, '_, '_, '_, '_, '_> {
 
 #[path = "configured_matrix_poll_page.rs"]
 mod poll_page;
+pub(super) use poll_page::PrivateMatrixPollError;
 
 #[cfg(test)]
 mod tests {

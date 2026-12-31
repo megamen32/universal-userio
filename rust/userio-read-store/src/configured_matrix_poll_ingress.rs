@@ -1,6 +1,6 @@
 //! Actual receipt-owned Matrix direct inbox projection. The captured page
-//! remains inside the resulting private object. No sink, admission, ACK,
-//! cursor write, content getter or route execution is available.
+//! remains inside the resulting private object. Only the exact retained
+//! writer can stage/commit the ordinary page. No external ACK or route execution.
 use super::PrivateMatrixPollError;
 use super::ProjectedMatrixPollPage;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,3 +55,151 @@ impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
         })
     }
 }
+
+use crate::configured_owner_principal::configured_inbound_write::{
+    page::{
+        stage_complete_text_page, CompleteTextIngressRow, DurableTextPageReceipt,
+        SelectedPageCursor, StagedCompleteTextPage,
+    },
+    InboundMessageRow, InboundWriteError, SelectedIngressAccount,
+};
+use rusqlite::{Connection, Transaction};
+
+/// No caller-supplied event, room, account, cursor, or proof. These ordinary
+/// rows are derived from the exact selected captured sync+gap projection.
+fn canonical_rows<'a>(
+    messages: &'a [ProjectedConnectedMatrixInbox],
+    account: &str,
+    reconciliation: bool,
+) -> Result<Vec<CompleteTextIngressRow<'a>>, InboundWriteError> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut rows = Vec::with_capacity(messages.len());
+    for projected in messages {
+        let row = projected.row();
+        if row.source != account
+            || row.account_ref != account
+            || row.conversation_kind != "unknown"
+            || row.route_hint != "matrix-read-only"
+            || row.reconciliation != reconciliation
+            || !ids.insert(row.message_id)
+        {
+            return Err(InboundWriteError::Scope);
+        }
+        rows.push(CompleteTextIngressRow {
+            message: InboundMessageRow {
+                message_id: row.message_id,
+                peer_id: row.peer_id,
+                sender: row.sender,
+                body: row.body,
+                direction: row.direction,
+                received_at: row.received_at,
+                sender_is_bot: false,
+                edited_at: None,
+                provider_read: None,
+                provider_reply_to: "",
+                provider_thread_id: "",
+                reconciliation: row.reconciliation,
+                attachments_present: false,
+            },
+            sender_name: "",
+            conversation_title: "",
+            conversation_kind: row.conversation_kind,
+            attachments: &[],
+        });
+    }
+    Ok(rows)
+}
+
+pub(crate) struct StagedSelectedMatrixPage<'ob, 'read, 'a, 'endpoint, 'r, 'owner, 'store> {
+    observation: &'ob PreparedMatrixIngress<'read, 'a, 'endpoint, 'r, 'owner, 'store>,
+    staged: StagedCompleteTextPage,
+}
+impl<'read, 'a, 'endpoint, 'r, 'owner, 'store>
+    PreparedMatrixIngress<'read, 'a, 'endpoint, 'r, 'owner, 'store>
+{
+    fn account(&self) -> SelectedIngressAccount<'_> {
+        let reader = self.page.captured.binding.endpoint.reader;
+        SelectedIngressAccount::Matrix {
+            account_ref: &reader.row.account_id,
+            credential_ref: &reader.row.reference.0,
+            own_user: &reader.own_user,
+        }
+    }
+    fn candidate(&self) -> Option<&str> {
+        let next = self.page.captured.response.next_batch.as_str();
+        (!next.is_empty()).then_some(next)
+    }
+    pub(crate) fn is_empty_noop(&self) -> bool {
+        self.messages.is_empty() && self.candidate().is_none()
+    }
+    pub(crate) fn stage_selected_complete<'ob>(
+        &'ob self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<
+        StagedSelectedMatrixPage<'ob, 'read, 'a, 'endpoint, 'r, 'owner, 'store>,
+        InboundWriteError,
+    > {
+        self.page
+            .captured
+            .recheck()
+            .map_err(|_| InboundWriteError::Scope)?;
+        let reader = self.page.captured.binding.endpoint.reader;
+        let prior = reader.row.cursor.as_deref();
+        let rows = canonical_rows(
+            &self.messages,
+            &reader.row.account_id,
+            reader.reconciliation,
+        )?;
+        let staged = stage_complete_text_page(
+            tx,
+            reader.source.store,
+            reader.source.owner,
+            self.account(),
+            &rows,
+            SelectedPageCursor::Matrix {
+                prior,
+                candidate: self.candidate(),
+            },
+            |_| {
+                self.page
+                    .captured
+                    .recheck()
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )?;
+        Ok(StagedSelectedMatrixPage {
+            observation: self,
+            staged,
+        })
+    }
+}
+impl StagedSelectedMatrixPage<'_, '_, '_, '_, '_, '_, '_> {
+    pub(crate) fn verify_committed(
+        self,
+        db: &Connection,
+    ) -> Result<DurableTextPageReceipt, InboundWriteError> {
+        let observed = self.observation;
+        let endpoint = observed.page.captured.binding.endpoint;
+        let reader = endpoint.reader;
+        let expected = observed.candidate().or(reader.row.cursor.as_deref());
+        let key = format!("source_cursor:{}", reader.row.account_id);
+        if self.staged.cursor_readback().0 != key || self.staged.cursor_readback().1 != expected {
+            return Err(InboundWriteError::Readback);
+        }
+        self.staged.verify_committed(
+            db,
+            reader.source.store,
+            reader.source.owner,
+            observed.account(),
+            |_| {
+                endpoint
+                    .recheck_expected_cursor(expected)
+                    .map_err(|_| InboundWriteError::Scope)
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "configured_matrix_poll_ingress_tests.rs"]
+mod tests;
