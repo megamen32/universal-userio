@@ -44,6 +44,17 @@ participant-name resolution remain in the bound client; no new native
 contact discovery or account/session selection is added. Real client
 binding remains unactivated.
 
+The separate `max_wire` prototype encodes the actual MAX Web version-10
+header and MessagePack body and decodes bounded raw LZ4 blocks, retaining
+numeric extension 1 without lossy JSON number conversion. It uses pinned
+`rmp` and independently generated synthetic legacy frame fixtures. The
+decoder is deliberately bounded (4 MiB, 100000 entries per container, 128
+nested levels, 200001 aggregate declared nodes). It preserves ordered map entries, not Python's final
+duplicate-key/equality semantics. This is a wire-level prototype only:
+the WebSocket, SOCKS/TLS, INIT/LOGIN, sequence/dispatch, existing scoped
+client and durable receipt binding are still separate required work.
+No existing transport selects this codec.
+
 Focused synthetic Rust tests:
 
 ```sh

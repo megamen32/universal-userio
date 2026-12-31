@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use time::OffsetDateTime;
 
 pub mod bound_history;
+pub mod max_wire;
 mod catchup_state;
 pub mod bound_catalog;
 mod ingress_metadata;
