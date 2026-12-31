@@ -241,3 +241,6 @@ pub(crate) mod overview;
 
 #[path="secretary_deep_mutation.rs"]
 pub(crate) mod deep_mutation;
+
+#[path="secretary_worker_progress.rs"]
+pub(crate) mod worker_progress;

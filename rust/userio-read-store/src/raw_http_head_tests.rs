@@ -420,3 +420,22 @@ fn actual_secretary_deep_post_body_retains_exact_selected_path() {
         assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryDeep).is_err());
     }
 }
+
+
+#[test]
+fn actual_secretary_progress_post_path_and_body_are_exact() {
+    use std::{io::Write,net::{TcpListener,TcpStream}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let body=br#"{"phase":"accepted","worker_id":"fixture-worker"}"#;
+    let mut client=TcpStream::connect(address).unwrap();
+    write!(client,"POST /v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+    let (mut stream,_)=listener.accept().unwrap();
+    let RawDispatch::SecretaryProgress(pending)=receive_dispatch_raw(&mut stream).unwrap() else{panic!("exact secretary progress POST")};
+    client.write_all(body).unwrap();
+    assert_eq!(pending.read_body().unwrap().body(),body);
+    for path in ["/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress/","/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","/v1/workspace/secretary/deep-jobs/secretary-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress?owner=foreign"]{
+        let bytes=format!("POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+        assert!(parse_pending_body_head(bytes,b"{}".to_vec(),HOST,BodyPolicy::SecretaryProgress).is_err());
+    }
+}
