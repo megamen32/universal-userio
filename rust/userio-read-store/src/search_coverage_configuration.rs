@@ -123,10 +123,17 @@ fn canonical_dimensions(saved: &str, environment: &str) -> String {
     }
 }
 
-fn effective_fingerprint(
+// Keep only the exact collection and derived identity for the private
+// namespace observation. Endpoints/model fields remain local to projection.
+struct ConfiguredCoverageIdentity {
+    fingerprint: String,
+    collection: String,
+}
+
+fn effective_identity(
     saved: &SavedCoverageFields,
     deployment: &SelectedCoverageDefaults,
-) -> Result<Option<String>, NativeReadReply> {
+) -> Result<Option<ConfiguredCoverageIdentity>, NativeReadReply> {
     // Configured service principal is exactly legacy store.owner(): its
     // saved empty values inherit the selected deployment defaults.
     let fields: [&str; 4] = std::array::from_fn(|i| {
@@ -154,7 +161,18 @@ fn effective_fingerprint(
         material.push_str(&serde_json::to_string(&identity).map_err(|_| unavailable())?);
     }
     let digest = format!("{:x}", Sha256::digest(material.as_bytes()));
-    Ok(Some(digest[..32].to_owned()))
+    Ok(Some(ConfiguredCoverageIdentity {
+        fingerprint: digest[..32].to_owned(),
+        collection: fields[1].to_owned(),
+    }))
+}
+
+#[cfg(test)]
+fn effective_fingerprint(
+    saved: &SavedCoverageFields,
+    deployment: &SelectedCoverageDefaults,
+) -> Result<Option<String>, NativeReadReply> {
+    Ok(effective_identity(saved, deployment)?.map(|identity| identity.fingerprint))
 }
 
 /// Single-request configuration identity bound to actual retained proof.
@@ -162,7 +180,7 @@ fn effective_fingerprint(
 pub(super) struct ObservedSearchCoverageConfiguration<'borrow, 'store, 'request> {
     runtime: &'borrow PrivateCombinedReadRuntime,
     bound: &'borrow BoundConfiguredSearch<'store, 'request>,
-    fingerprint: Option<String>,
+    identity: Option<ConfiguredCoverageIdentity>,
 }
 
 impl ObservedSearchCoverageConfiguration<'_, '_, '_> {
@@ -172,8 +190,10 @@ impl ObservedSearchCoverageConfiguration<'_, '_, '_> {
         &self,
     ) -> Result<CoverageConfiguration<'_>, NativeReadReply> {
         self.runtime.recheck_private_retained_search(self.bound)?;
-        Ok(match self.fingerprint.as_deref() {
-            Some(fingerprint) => CoverageConfiguration::Configured { fingerprint },
+        Ok(match self.identity.as_ref() {
+            Some(identity) => CoverageConfiguration::Configured {
+                fingerprint: &identity.fingerprint,
+            },
             None => CoverageConfiguration::NotConfigured,
         })
     }
@@ -204,12 +224,12 @@ impl PrivateCombinedReadRuntime {
         let store = runtime.service().store();
         let verified = configured_only(&bound.inner)?;
         let saved = read_saved_fields(store, verified)?;
-        let fingerprint = effective_fingerprint(&saved, deployment)?;
+        let identity = effective_identity(&saved, deployment)?;
         self.recheck_private_retained_search(bound)?;
         Ok(ObservedSearchCoverageConfiguration {
             runtime: self,
             bound,
-            fingerprint,
+            identity,
         })
     }
 }
@@ -220,6 +240,9 @@ pub(in crate::read_process_startup::trusted_composition) use text_coverage_cache
 
 #[path = "search_retained_exact_handler.rs"]
 mod retained_exact_handler;
+
+#[path = "semantic_namespace_observation.rs"]
+mod semantic_namespace_observation;
 
 #[cfg(test)]
 #[path = "search_coverage_configuration_tests.rs"]
