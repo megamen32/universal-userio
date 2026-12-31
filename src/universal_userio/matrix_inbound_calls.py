@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .matrix_dot_route import MatrixDotRoute
+
 log = logging.getLogger("userio.matrix_inbound_calls")
 
 MEMBER = "org.matrix.msc3401.call.member"
@@ -442,9 +444,11 @@ class MatrixInboundCallWorker:
                  call_root: str | Path = DEFAULT_CALL_ROOT,
                  control_config: str | Path = "/etc/userio-containers/matrix-call-control.json",
                  reader_factory: Any = None, answers: Any = None, vault: Any = None,
-                 poll_seconds: float = DEFAULT_POLL_SECONDS) -> None:
+                 poll_seconds: float = DEFAULT_POLL_SECONDS,
+                 dot_route: MatrixDotRoute | None = None) -> None:
         self.service = service
         self.allowed_accounts = tuple(allowed_accounts)
+        self.dot_route = dot_route
         self.rtc_auth_url = rtc_auth_url
         self.call_root = Path(call_root)
         self.control_config = Path(control_config)
@@ -622,6 +626,11 @@ class MatrixInboundCallWorker:
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
                 self._cursors[account["id"]] = nxt
                 for call in calls:
+                    route = self.dot_route
+                    if route and route.selects(account["id"], own_user_id) and not route.permits(
+                        account["id"], own_user_id, call.caller
+                    ):
+                        continue
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
                     if reason not in (None, "call_expired"):

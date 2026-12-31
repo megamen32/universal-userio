@@ -102,6 +102,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     content_ready=asyncio.Event()
     loop = asyncio.get_running_loop()
     reply_stream = getattr(brain, 'reply_stream', None)
+    async_reply_stream = getattr(brain, 'reply_stream_async', None) if not fixed_answer else None
     speed = getattr(getattr(speech, 'config', None), 'speech_speed', None)
     speech_open = True
     timing = {}
@@ -110,7 +111,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
     queued_audio_seconds = 0.0
     current_audio_seconds = 0.0
     playback_end_at = 0.0
-    def phrase_ready(phrase):
+    async def enqueue_phrase(phrase):
         if not speech_open:
             return
         spoken = text_for_speech(phrase)
@@ -119,7 +120,10 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 spoken = SpokenProgress(spoken)
             else:
                 timing.setdefault('first_phrase', time.monotonic())
-            asyncio.run_coroutine_threadsafe(bounded_put(phrases, spoken, 'assistant phrase'), loop).result(timeout=35)
+            await bounded_put(phrases, spoken, 'assistant phrase')
+
+    def phrase_ready(phrase):
+        asyncio.run_coroutine_threadsafe(enqueue_phrase(phrase), loop).result(timeout=35)
 
     def first_pcm_sent():
         if 'first_pcm' in timing:
@@ -146,6 +150,8 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
                 timing.setdefault('first_phrase', time.monotonic())
                 await bounded_put(phrases, phrase_ready_async, 'assistant phrase')
                 return fixed_answer
+            if callable(async_reply_stream):
+                return await async_reply_stream(text, enqueue_phrase, hung_up)
             if callable(reply_stream):
                 return await asyncio.to_thread(reply_stream, text, phrase_ready)
             answer = await asyncio.to_thread(brain.reply, text)
@@ -231,7 +237,7 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
 
     model_task = asyncio.create_task(model())
     tts_task = asyncio.create_task(tts())
-    company_task = asyncio.create_task(company()) if callable(reply_stream) and not fixed_answer else None
+    company_task = asyncio.create_task(company()) if (callable(async_reply_stream) or callable(reply_stream)) and not fixed_answer else None
     if company_task is not None:
         model_task.add_done_callback(lambda _: company_task.cancel())
     try:
@@ -285,6 +291,11 @@ async def stream_voice_turn(writer, broker, call_id, text, brain, speech, hung_u
         if not tts_task.done():
             tts_task.cancel()
         await asyncio.gather(tts_task, return_exceptions=True)
+        if callable(async_reply_stream) and not model_task.done():
+            # Unlike a synchronous assistant worker, this call owns the entire
+            # async turn. Let its bounded Herder cleanup finish before returning.
+            hung_up.set()
+            await asyncio.gather(model_task, return_exceptions=True)
         if not model_task.done():
             deadline = max(35, getattr(getattr(brain, 'config', None), 'fast_agent_timeout', 25) + 5) + 2
             await asyncio.wait((model_task,), timeout=deadline)

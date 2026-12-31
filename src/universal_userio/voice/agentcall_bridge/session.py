@@ -82,9 +82,10 @@ async def handle_call(
         _log(f"session call={call_id} prepared={prepared is not None}")
         call_config = config
         call_mode = prepared.agent_context.get('call_mode') if prepared is not None else ''
+        foreign_brain = prepared.brain if prepared is not None else None
         qa_admission = qa_test_admission(call_mode, prepared)
         qa = call_mode == 'qa_incoming' and qa_admission['allowed']
-        if call_mode == 'incoming_guest' and not qa:
+        if call_mode == 'incoming_guest' and not qa and foreign_brain is None:
             promotion = qa_guest_promotion(prepared)
             if promotion['allowed']:
                 qa = True
@@ -112,7 +113,7 @@ async def handle_call(
                 for wait in waits:
                     wait.cancel()
                 recognition_ready.set()
-        if host_answered_incoming and not guest:
+        if host_answered_incoming and not guest and foreign_brain is None:
             loading.append(asyncio.create_task(load_recognition()))  # also while the dot is being asked
         else:
             recognition_ready.set()
@@ -139,8 +140,9 @@ async def handle_call(
                 if time.monotonic() - asked > 90 and recognition_ready.is_set():  # unloaded during a long talk
                     loading.append(asyncio.create_task(load_recognition()))
                     await asyncio.sleep(0)
-        recording = RecordingSession(broker, call_id, peer_fields)
-        writer = await recording.open(writer, incoming=incoming)
+        if foreign_brain is None:
+            recording = RecordingSession(broker, call_id, peer_fields)
+            writer = await recording.open(writer, incoming=incoming)
         if guest:
             # Use a new plain conversation per call, never the owner's prompt,
             # NoticePlace tools, Herder sessions or retained incident history.
@@ -176,7 +178,7 @@ async def handle_call(
                     + prepared.context
                 ),
             )
-        if call_mode == 'incoming' and not call_config.fast_agent_enabled:
+        if call_mode == 'incoming' and not call_config.fast_agent_enabled and foreign_brain is None:
             facts = await asyncio.to_thread(owner_incidents)
             call_config = replace(call_config, system_prompt=call_config.system_prompt + OWNER_CALL_PROMPT + facts)
         pipeline = LocalSpeechPipeline(call_config)
@@ -186,7 +188,7 @@ async def handle_call(
             FastAgentIncidentBrain(
                 call_config, prepared.agent_context, prepared.context
             )
-            if prepared is not None and not guest and not qa
+            if prepared is not None and foreign_brain is None and not guest and not qa
             and (prepared.agent_context.get("session_id") or call_mode in OWNER_MODES and call_config.fast_agent_enabled)
             else None
         )
@@ -198,7 +200,7 @@ async def handle_call(
             code_entry = CodeEntry() if keypad else None
             if phone_keys is not None and keypad:
                 phone_keys.on_key = code_entry.event
-        if prepared is not None and not guest and (os.environ.get('EXMANAGER_VOICE_URL')
+        if prepared is not None and foreign_brain is None and not guest and (os.environ.get('EXMANAGER_VOICE_URL')
                 or Path(os.environ.get('EXMANAGER_VOICE_CONFIG_FILE', '/etc/agentcall-secretary-voice.json')).is_file()):
             from agentcall_secretary_voice import brain_for_call
             # The Secretary voice turn streams a model answer from the SDK and
@@ -213,7 +215,8 @@ async def handle_call(
                 native_secretary = True
         # No LLM generation here: initialize call-owned SDK/MCP and the phone
         # engine while the caller hears the existing cached opening.
-        hold_task = asyncio.create_task(keep_recognition_loaded())
+        if foreign_brain is None:
+            hold_task = asyncio.create_task(keep_recognition_loaded())
         for target,method in ((fast_agent,'prewarm'),(pipeline,'warm_voice')):
             action=getattr(target,method,None)
             if callable(action):warm_tasks.append(asyncio.create_task(asyncio.to_thread(action)))
@@ -231,7 +234,9 @@ async def handle_call(
                     reason='Не удалось сохранить или распознать речь собеседника: ' + str(error), **peer_fields))
                 hung_up.set()
         reader_task = asyncio.create_task(monitored(pump_audio(reader, audio_queue, hung_up,
-            recorder=recording.recorder, on_recording_failure=recording.report_failure, code_entry=code_entry)))
+            recorder=recording.recorder if recording else None,
+            on_recording_failure=recording.report_failure if recording else None,
+            code_entry=code_entry)))
         capture_task = asyncio.create_task(monitored(capture_remote_audio(
             audio_queue, utterances, build_turn_detector(config), turn_gate=stop_playback)))
         recognition_task = asyncio.create_task(monitored(recognize_remote_audio(
@@ -302,7 +307,7 @@ async def handle_call(
 
         termination_reason = await run_dialogue(
             writer=writer, broker=broker, call_id=call_id, config=config, call_config=call_config,
-            turn_brain=fast_agent or pipeline, speech=speech, pipeline=pipeline, fast_agent=fast_agent,
+            turn_brain=foreign_brain or fast_agent or pipeline, speech=speech, pipeline=pipeline, fast_agent=fast_agent,
             access=access, code_entry=code_entry, incoming=incoming, guest=guest, qa=qa,
             prepared=prepared, recognized=recognized, hung_up=hung_up, stop_playback=stop_playback,
             peer_fields=peer_fields, native_secretary=native_secretary, acknowledgements=acknowledgements,

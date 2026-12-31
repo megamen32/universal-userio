@@ -85,7 +85,7 @@ class RTCTransport:
         self._matrix_transport_busy = True
         try:
             try:
-                from .matrix_call_answer_worker import answer_incoming_call
+                from ..matrix_call_answer_worker import answer_incoming_call
             except ImportError:  # pragma: no cover - the flat runtime layout
                 from matrix_call_answer_worker import answer_incoming_call
             receipt = await answer_incoming_call(

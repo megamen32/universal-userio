@@ -25,6 +25,7 @@ async def run_dialogue(
     recognized, hung_up, stop_playback, peer_fields, native_secretary, acknowledgements,
 ):
     termination_reason = 'audio_socket_closed'
+    external = callable(getattr(turn_brain, 'reply_stream_async', None))
     async def say(answer):
         stop_playback.clear()
         await stream_voice_turn(writer, broker, call_id, '', turn_brain, speech, hung_up, stop_playback,
@@ -135,9 +136,10 @@ async def run_dialogue(
         rough = any(getattr(item, 'rough', False) for item in texts)
         if access is not None:
             access.update(rough=rough)  # stays for the turn after the code, which is the phone's and not his
-        _log(f"call={call_id} heard{' by the small model' if rough else ''}: {text[:120]}")
+        if not external:
+            _log(f"call={call_id} heard{' by the small model' if rough else ''}: {text[:120]}")
         end_requested = remote_requests_hangup(text)
-        mode = None if guest else reasoning_command(text)
+        mode = None if guest or external else reasoning_command(text)
         mode_answer = ""
         if mode is not None:
             effort = (config.llm_reasoning_deep_effort if mode == "deep" else config.llm_reasoning_effort)
@@ -148,7 +150,7 @@ async def run_dialogue(
                 fast_agent.config = call_config
             mode_answer = "Включил глубокий режим." if mode == "deep" else "Переключил на быстрый режим."
             _log(f"call={call_id} reasoning effort={effort} mode={mode}")
-        elif not guest:
+        elif not guest and not external:
             mode_answer = reasoning_status_answer(text, call_config.llm_reasoning_effort)
         if mode_answer:
             pipeline.history.extend(({"role": "user", "content": text}, {"role": "assistant", "content": mode_answer}))
@@ -167,7 +169,7 @@ async def run_dialogue(
             await stream_voice_turn(writer, broker, call_id, text, turn_brain, speech,
                 hung_up, stop_playback, peer_fields=peer_fields,
                 fixed_answer=fixed,
-                acknowledgement=(None if fixed or native_secretary and turn_brain is fast_agent
+                acknowledgement=(None if fixed or external or native_secretary and turn_brain is fast_agent
                                  else acknowledgements.next()),
                 caller_timing=caller_timing)
             if (code_entry is not None and turn_brain is fast_agent and access.read()['wanted']

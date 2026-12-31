@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
+
+class AsyncVoiceBrain(Protocol):
+    async def reply_stream_async(self, text, emit, hung_up) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -27,3 +31,4 @@ class PreparedCall:
     dot: tuple | None = None  # agentcall_dot.Dot
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
+    brain: AsyncVoiceBrain | None = None

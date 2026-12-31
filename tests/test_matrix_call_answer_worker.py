@@ -1,5 +1,6 @@
 """The Matrix callee leg: the person comes from the verified registry, not the request."""
 import asyncio
+from dataclasses import replace
 import importlib.util
 import json
 import os
@@ -256,7 +257,7 @@ def test_the_answer_leg_uses_the_server_speech_profile():
     bridge = load("agentcall_realtime_bridge", "universal_userio.voice.agentcall_realtime_bridge")
 
     telephone = bridge.BackendConfig.from_environment()
-    telephone = bridge.replace(telephone, tts_provider='android-phone',
+    telephone = replace(telephone, tts_provider='android-phone',
                                 tts_engine='silero',
                                 tts_url='http://127.0.0.1:30802/synthesize')
     server = worker.server_voice_config(telephone)
@@ -442,7 +443,7 @@ def test_the_transport_receipt_follows_the_broker_contract():
 @pytest.mark.parametrize("variant", ["setup_failure", "exact", "cleanup_put_error",
                                      "cleanup_no_event_id", "disconnect_error", "source_close_error",
     "no_pcm", "silent_pcm", "capture_error", "capture_error_after_pcm", "fatal_event", "stopped_before_frame",
-    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript"])
+    "foreign_event", "missing_event_id", "pcm_before_event", "no_ended", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "third_member", "dot_pcm_without_transcript", "herder_dot"])
 def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp_path, variant):
     """A failure after the membership is published must not leave it behind."""
     import types
@@ -480,6 +481,19 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
         (tmp_path / "switch").write_text(" ".join((
             fixture_caller if variant != "dot_wrong_caller" else "@other-caller:matrix.example",
             fixture_callee if variant != "dot_wrong_callee" else "@other:matrix.example", "First")) + "\n")
+    if variant == "herder_dot":
+        token_file = tmp_path / "herder.token"
+        token_file.write_text("test-only-herder-token")
+        token_file.chmod(0o600)
+        for key, value in {
+            "USERIO_MATRIX_DOT_ACCOUNT_REF": "matrix:1",
+            "USERIO_MATRIX_DOT_CALLEE": fixture_callee,
+            "USERIO_MATRIX_DOT_CALLER": fixture_caller,
+            "AGENTCALL_MATRIX_DOT_TOKEN_FILE": str(token_file),
+            "AGENTCALL_MATRIX_DOT_MCP_URL": "https://herder.example/mcp",
+            "AGENTCALL_MATRIX_DOT_TARGET": "test-instance/session:test-parent",
+        }.items():
+            monkeypatch.setenv(key, value)
     frames = []
     class Source:
         async def capture_frame(self, frame):
@@ -542,6 +556,8 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
 
     def fake_request(server, token, method, path, payload=None):
         requests.append((method, path, payload))
+        if path.endswith("/_matrix/client/v3/account/whoami"):
+            return {"user_id": fixture_callee}
         if path.endswith("/_matrix/client/v3/devices"):
             return {"devices": [{"device_id": "DEV"}]}
         if path.endswith("/state"):
@@ -568,6 +584,7 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
         call_id = next(iter(prepared))
         assert prepared[call_id].matrix_inbound_transport is True
         assert (prepared[call_id].dot is not None) is (variant in {"dot_owner", "dot_pcm_without_transcript"})
+        assert (prepared[call_id].brain is not None) is (variant == "herder_dot")
         # A registered caller who is not the owner gets no commands and no incidents.
         assert prepared[call_id].agent_context["call_mode"] == ("incoming_guest" if variant == "exact" else "incoming")
         if variant == "dot_pcm_without_transcript":
@@ -644,10 +661,12 @@ def test_a_setup_failure_clears_the_call_member_and_disconnects(monkeypatch, tmp
                                                       broker=Broker(), writer=None,
                                                       identities=identities)
             cleanup_ok = variant not in {"cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error"}
-            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee"}
+            media_ok = variant in {"exact", "cleanup_put_error", "cleanup_no_event_id", "disconnect_error", "source_close_error", "recoverable_stt", "dot_owner", "dot_wrong_caller", "dot_wrong_callee", "herder_dot"}
             assert result["cleanup_acknowledged"] is cleanup_ok
             assert result["local_speech_acknowledged"] is media_ok
             assert (result["state"] == "answered") is media_ok
+            if variant == "herder_dot":
+                assert result["text"] == "[текст сохранён в личной цепочке]"
             if variant == "stopped_before_frame":
                 assert not frames
 
@@ -676,9 +695,9 @@ def test_the_incident_worker_environment_carries_the_module_path():
     assert "PYTHONPATH" in environment
     assert "PATH" in environment and "LANG" in environment
     # The worker is really created with this environment.
-    bridge_source = (ROOT / "src/universal_userio/voice/agentcall_realtime_bridge.py").read_text(
+    worker_source = (ROOT / "src/universal_userio/voice/agentcall_bridge/incident_cli.py").read_text(
         encoding="utf-8")
-    assert "environment=worker_environment(api_key)" in bridge_source
+    assert "environment=worker_environment(api_key)" in worker_source
 
 
 def test_every_mcp_server_of_the_worker_keeps_the_module_path():
