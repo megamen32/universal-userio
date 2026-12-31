@@ -50,3 +50,33 @@ def test_actual_matrix_multiroom_opaque_cursor_and_unknown_kind(tmp_path,monkeyp
         assert "SelectedPageCursor::Matrix" in source
     finally:
         store.close()
+
+
+def test_actual_matrix_one_page_original_and_replacements_preserve_final_body(tmp_path,monkeypatch):
+    store=SQLiteUserIOStore(tmp_path/"fictional-matrix-edits.db")
+    try:
+        user=store.default_user_id
+        own="@owner:fixture.invalid"; host="https://fixture.invalid"; sender="@sender:fixture.invalid"
+        account="matrix:"+hashlib.sha256((user+"\0"+host+"\0"+own).encode()).hexdigest()[:28]
+        store.register_account(account_id=account,provider="matrix",display_name=own,can_read=True,can_reply=False,credential_ref="connector:aaaaaaaaaaaaaaaaaaaaaaaa",user_id=user)
+        store.bind_channel_route(user_id=user,source=account,route_id="matrix-read-only")
+        service=UserIOService(store,object(),object())
+        room="!room:fixture.invalid"
+        original={"type":"m.room.message","event_id":"$original","sender":sender,"origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}
+        def edit(id,body,ts):
+            return {"type":"m.room.message","event_id":id,"sender":sender,"origin_server_ts":ts,"content":{"msgtype":"m.text","body":"* "+body,"m.relates_to":{"rel_type":"m.replace","event_id":"$original"},"m.new_content":{"msgtype":"m.text","body":body}}}
+        data={"next_batch":"next-edit","rooms":{"join":{room:{"timeline":{"events":[original,edit("$edit1"," first edit ",2000),edit("$edit2"," final edit ",3000)]}}}}}
+        class Reader(MatrixReader):
+            def poll(self,cursor,*,limit):return super().poll(cursor,limit=limit,data=data)
+        monkeypatch.setattr(ac,"MatrixReader",Reader)
+        monkeypatch.setenv("USERIO_MATRIX_CRYPTO_ACCOUNTS","")
+        ac.UserAccountPoller(service,vault=object()).poll_matrix({"user_id":user,"account_id":account,"homeserver":host,"access_token":"fictional-token","matrix_user_id":own})
+        rows=store._connection.execute("SELECT message_id,sender,body,edited_at FROM messages").fetchall()
+        assert len(rows)==1 and tuple(rows[0])[:3]==(room+":$original",sender,"final edit")
+        assert rows[0][3]>0
+        assert store._connection.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0]==1
+        assert store.user_preference("source_cursor:"+account,user_id=user)=="next-edit"
+        source=(ROOT/"rust/userio-read-store/src/configured_inbound_page.rs").read_text()
+        assert "matrix_sequence" in source and "messages[index]" in source
+    finally:
+        store.close()

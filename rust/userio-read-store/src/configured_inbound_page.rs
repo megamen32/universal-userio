@@ -11,13 +11,15 @@ use attachments::{
 };
 #[path = "configured_inbound_cursor.rs"]
 mod cursor;
-#[path = "configured_inbound_workspace.rs"]
-mod workspace;
 #[path = "configured_inbound_listener_queue.rs"]
 mod listener_queue;
-use listener_queue::{initialize_listener_queue, stage_listener_event, verify_listener_event, ListenerEvent};
+#[path = "configured_inbound_workspace.rs"]
+mod workspace;
 pub(in crate::configured_owner_principal) use cursor::SelectedPageCursor;
 use cursor::{apply_cursor, prepare_cursor, verify_cursor_readback};
+use listener_queue::{
+    initialize_listener_queue, stage_listener_event, verify_listener_event, ListenerEvent,
+};
 use workspace::{
     apply_contact, apply_conversation, apply_workspace, contact_state, conversation_state,
     event_state,
@@ -159,7 +161,10 @@ impl StagedCompleteTextPage {
         }
         let writer_snapshot = db.unchecked_transaction()?;
         let reader_snapshot = store.connection.unchecked_transaction()?;
-        if owner.observe_current_writer_identity(&writer_snapshot).map_err(|_| Scope)? != *selected
+        if owner
+            .observe_current_writer_identity(&writer_snapshot)
+            .map_err(|_| Scope)?
+            != *selected
             || owner.current_identity(store).map_err(|_| Scope)? != selected
         {
             return Err(Scope);
@@ -236,8 +241,8 @@ impl PageEvidence {
                 return Err(Readback);
             }
         }
-        for (id,event) in &self.listeners {
-            verify_listener_event(db,owner,account,id,event)?;
+        for (id, event) in &self.listeners {
+            verify_listener_event(db, owner, account, id, event)?;
         }
         for (sender, state) in &self.contacts {
             if &contact_state(db, owner, source, sender)? != state {
@@ -258,13 +263,20 @@ fn stage_complete_text_rows(
     use InboundWriteError::{Conflict, Readback, Scope, Unsupported};
     account_current(db, owner, account)?;
     let source = account.source();
-    let mut ids = BTreeSet::new();
+    // Matrix replacements project under the original local event ID.
+    // Apply each observed event in order, while retaining only the final
+    // exact persisted state of each ID for page/commit readback. Other
+    // providers' duplicate local IDs remain a hard conflict.
+    let matrix_sequence = matches!(account, SelectedIngressAccount::Matrix { .. });
+    let mut ids = BTreeMap::new();
     let mut messages = Vec::new();
     let mut conversations = BTreeMap::new();
     let mut events = Vec::new();
     let mut contacts = BTreeMap::new();
     let mut listeners = Vec::new();
-    if !rows.is_empty() { initialize_listener_queue(db)?; }
+    if !rows.is_empty() {
+        initialize_listener_queue(db)?;
+    }
     let mut receipt = StagedMessageRows {
         inserted: 0,
         existing: 0,
@@ -272,8 +284,13 @@ fn stage_complete_text_rows(
     };
     for row in rows {
         let msg = &row.message;
-        if !ids.insert(msg.message_id) {
+        let previous = ids.get(msg.message_id).copied();
+        if previous.is_some() && !matrix_sequence {
             return Err(Conflict);
+        }
+        let index = previous.unwrap_or(messages.len());
+        if previous.is_none() {
+            ids.insert(msg.message_id, index);
         }
         let now = clock()?;
         if !now.is_finite() {
@@ -292,7 +309,10 @@ fn stage_complete_text_rows(
             BodyPolicy::LegacyOrdinary(now),
         )?;
         let inserted = receipt.inserted != inserted_before;
-        listeners.push((msg.message_id.to_owned(),stage_listener_event(db,owner,account,&cid,msg,inserted,now)?));
+        let listener = (
+            msg.message_id.to_owned(),
+            stage_listener_event(db, owner, account, &cid, msg, inserted, now)?,
+        );
         let event = apply_workspace(db, owner, account, &cid, row, inserted, &before, clock)?;
         if !row.sender_name.is_empty() {
             let contact =
@@ -326,13 +346,22 @@ fn stage_complete_text_rows(
             now,
         )?;
         conversations.insert(cid, next);
-        events.push((msg.message_id.to_owned(), event));
-        messages.push((
+        let event = (msg.message_id.to_owned(), event);
+        let message = (
             msg.message_id.to_owned(),
             msg.peer_id.to_owned(),
             outcome.state,
             persisted_attachments,
-        ));
+        );
+        if previous.is_some() {
+            messages[index] = message;
+            events[index] = event;
+            listeners[index] = listener;
+        } else {
+            messages.push(message);
+            events.push(event);
+            listeners.push(listener);
+        }
     }
     let evidence = PageEvidence {
         rows: receipt,
@@ -370,7 +399,10 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     if tx.is_autocommit()
         || query_only
         || tx.is_readonly("main")?
-        || owner.observe_current_writer_identity(tx).map_err(|_| InboundWriteError::Scope)? != *selected
+        || owner
+            .observe_current_writer_identity(tx)
+            .map_err(|_| InboundWriteError::Scope)?
+            != *selected
     {
         return Err(InboundWriteError::Scope);
     }
@@ -380,7 +412,10 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     let result =
         stage_complete_text_rows(&phase, selected.user_id(), account, rows, &mut wall_time)?;
     after(&phase)?;
-    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
         || owner
             .current_identity(store)
             .map_err(|_| InboundWriteError::Scope)?
@@ -391,7 +426,11 @@ pub(in crate::configured_owner_principal) fn stage_complete_text_page(
     account_current(&phase, selected.user_id(), account)?;
     let readback = apply_cursor(&phase, selected.user_id(), cursor, wall_time()?)?;
     result.recheck(&phase, selected.user_id(), account)?;
-    if owner.observe_current_writer_identity(&phase).map_err(|_| InboundWriteError::Scope)? != *selected {
+    if owner
+        .observe_current_writer_identity(&phase)
+        .map_err(|_| InboundWriteError::Scope)?
+        != *selected
+    {
         return Err(InboundWriteError::Scope);
     }
     phase.commit()?;

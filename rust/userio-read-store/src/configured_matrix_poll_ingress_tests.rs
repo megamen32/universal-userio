@@ -58,6 +58,12 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
             params![account, own, reference],
         )
         .unwrap();
+    writer
+        .execute(
+            "INSERT INTO user_preferences VALUES('fixture-owner',?1,'prior',0)",
+            params![format!("source_cursor:{account}")],
+        )
+        .unwrap();
     let reader = Connection::open_with_flags(&fixture.0, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let store = ReadStore { connection: reader };
     let owner = store
@@ -84,8 +90,9 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
     let projected=project_connected_inbox(account,own,&["!one:fixture.invalid","!two:fixture.invalid"],&[
         json!({"room_id":"!one:fixture.invalid","event_id":"$one","sender":"@sender:fixture.invalid","body":"  body  ","received_at":3.0,"direction":"incoming"}),
         json!({"room_id":"!two:fixture.invalid","event_id":"$two","sender":own,"body":"out","received_at":4.0,"direction":"outgoing"}),
-    ],false,||None).unwrap();
-    let rows = canonical_rows(&projected, account, true).unwrap();
+            json!({"room_id":"!one:fixture.invalid","event_id":"$one","sender":"@sender:fixture.invalid","body":" final edit ","received_at":5.0,"direction":"incoming"}),
+    ],true,||None).unwrap();
+    let rows = canonical_rows(&projected, account, false).unwrap();
     let account = SelectedIngressAccount::Matrix {
         account_ref: account,
         credential_ref: reference,
@@ -93,6 +100,30 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
     };
     let guard = |_: &Connection| selected.recheck().map_err(|_| InboundWriteError::Scope);
     let next = "opaque:/+?=sync";
+    let wrong = project_connected_inbox("matrix:0000000000000000000000000001",own,&["!one:fixture.invalid"],&[
+        json!({"room_id":"!one:fixture.invalid","event_id":"$wrong","sender":"@sender:fixture.invalid","body":"original","received_at":3.0,"direction":"incoming"}),
+        json!({"room_id":"!one:fixture.invalid","event_id":"$wrong","sender":"@foreign:fixture.invalid","body":"foreign replacement","received_at":4.0,"direction":"incoming"}),
+    ],true,||None).unwrap();
+    let wrong_rows = canonical_rows(&wrong, "matrix:0000000000000000000000000001", false).unwrap();
+    let mut tx = writer.transaction().unwrap();
+    assert!(stage_complete_text_page(
+        &mut tx,
+        &store,
+        &owner,
+        account,
+        &wrong_rows,
+        SelectedPageCursor::Matrix {
+            prior: Some("prior"),
+            candidate: Some(next)
+        },
+        guard
+    )
+    .is_err());
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    tx.rollback().unwrap();
     let mut tx = writer.transaction().unwrap();
     let staged = stage_complete_text_page(
         &mut tx,
@@ -101,7 +132,7 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
         account,
         &rows,
         SelectedPageCursor::Matrix {
-            prior: None,
+            prior: Some("prior"),
             candidate: Some(next),
         },
         guard,
@@ -121,7 +152,7 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
         account,
         &rows,
         SelectedPageCursor::Matrix {
-            prior: None,
+            prior: Some("prior"),
             candidate: Some(next),
         },
         guard,
@@ -135,7 +166,8 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
                 .map_err(|_| InboundWriteError::Scope)
         })
         .unwrap();
-    assert_eq!(durable.counts(), (2, 0, 0));
+    assert_eq!(durable.counts().0, 2);
+    assert_eq!(durable.counts().1, 1);
     assert_eq!(durable.cursor_readback().1, Some(next));
     let bodies: Vec<String> = {
         let mut s = writer
@@ -146,5 +178,25 @@ CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id T
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(bodies, vec!["  body  ", "out"]);
+    assert_eq!(bodies, vec!["final edit", "out"]);
+    let edited: f64 = writer
+        .query_row(
+            "SELECT edited_at FROM messages WHERE message_id='!one:fixture.invalid:$one'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(edited > 0.0);
+    let n: i64 = writer
+        .query_row("SELECT COUNT(*) FROM workspace_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    let listener: i64 = writer
+        .query_row(
+            "SELECT COUNT(*) FROM post_ingress_listener_queue",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(listener, 1);
 }

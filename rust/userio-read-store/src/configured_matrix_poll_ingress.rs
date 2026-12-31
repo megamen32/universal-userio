@@ -72,7 +72,9 @@ fn canonical_rows<'a>(
     account: &str,
     reconciliation: bool,
 ) -> Result<Vec<CompleteTextIngressRow<'a>>, InboundWriteError> {
-    let mut ids = std::collections::BTreeSet::new();
+    // The core deduplicates raw Matrix event IDs, but explicit replacement
+    // events are projected under the same original local event ID in order.
+    // Preserve that sequence for exact ordinary store body edits/readback.
     let mut rows = Vec::with_capacity(messages.len());
     for projected in messages {
         let row = projected.row();
@@ -81,7 +83,6 @@ fn canonical_rows<'a>(
             || row.conversation_kind != "unknown"
             || row.route_hint != "matrix-read-only"
             || row.reconciliation != reconciliation
-            || !ids.insert(row.message_id)
         {
             return Err(InboundWriteError::Scope);
         }
