@@ -43,6 +43,7 @@ fn same_pending_fictional_constructor_stage_then_whole_rollback() {
             WorkspaceQueuedAtMetadata,
             WorkspaceQueueTimeAssignment,
             WorkspaceBatches,
+            ConversationSummariesMaintenance,
             LexicalStructure,
             SemanticV1,
             SemanticV2,

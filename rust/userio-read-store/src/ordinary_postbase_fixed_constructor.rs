@@ -28,6 +28,9 @@ use crate::{
     },
 };
 use rusqlite::Transaction;
+#[path="summary_maintenance_effect.rs"]
+mod summary_maintenance_effect;
+use summary_maintenance_effect::{stage_isolated_summary_maintenance,SummaryEffectError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PostBaseStage {
@@ -44,6 +47,7 @@ pub(crate) enum PostBaseStage {
     WorkspaceQueuedAtMetadata,
     WorkspaceQueueTimeAssignment,
     WorkspaceBatches,
+    ConversationSummariesMaintenance,
     LexicalStructure,
     SemanticV1,
     SemanticV2,
@@ -54,14 +58,12 @@ pub(crate) enum PostBaseStage {
 pub(crate) enum MissingPostBasePhase {
     OwnerBootstrapAndLegacyConversion,
     IndexVersionMarker,
-    ConversationSummariesMaintenance,
     LexicalReadyMarkerAndExistingSchemaProof,
     WritableCustody,
 }
 const MISSING: &[MissingPostBasePhase] = &[
     MissingPostBasePhase::OwnerBootstrapAndLegacyConversion,
     MissingPostBasePhase::IndexVersionMarker,
-    MissingPostBasePhase::ConversationSummariesMaintenance,
     MissingPostBasePhase::LexicalReadyMarkerAndExistingSchemaProof,
     MissingPostBasePhase::WritableCustody,
 ];
@@ -130,7 +132,11 @@ fn stage_fixed_subset(
         .map_err(|_| OrdinaryBaseObservationError::PostBaseStageFailed(WorkspaceQueueTimeAssignment))?;
     observed.push(WorkspaceQueueTimeAssignment);
     fixed!(WorkspaceBatches, stage_workspace_batches_base(tx));
-    // Summary maintenance remains absent. Fresh lexical structure only,
+    fixed!(ConversationSummariesMaintenance, stage_isolated_summary_maintenance(tx, || {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|value|value.as_secs_f64()).map_err(|_|SummaryEffectError::Incoherent)
+    }));
+    // Fresh lexical structure only,
     // no marker and no prior-registration replacement.
     fixed!(LexicalStructure, stage_search_structure_without_scalar(tx));
     fixed!(SemanticV1, stage_semantic_v1_base(tx));

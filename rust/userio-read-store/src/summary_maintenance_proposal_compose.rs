@@ -71,7 +71,7 @@ pub(crate) struct UncommittableSummaryMaintenance<'a> {
 
 // Python str.strip includes U+001C..U+001F as well as Unicode whitespace.
 // The existing core receives the already stripped valid text lexeme.
-fn python_strip(text: &str) -> &str {
+pub(crate) fn python_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 

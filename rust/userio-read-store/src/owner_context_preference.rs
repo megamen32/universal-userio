@@ -185,32 +185,43 @@ pub(crate) fn read_owner_context_window_limits<'a>(
     )
 }
 
+/// Same pure legacy context preference normalization for isolated summary maintenance.
+pub(crate) fn project_summary_settings(
+    raw: &BTreeMap<String, String>,
+) -> Result<Value, ContextPreferenceError> {
+    let field = |key: &str| raw.get(key).map(String::as_str);
+    let summary = clamped_integer(field("summary_token_budget"), 1_200, 4_096)?;
+    let summary = if summary < 64 { 1_200 } else { summary };
+    let retention = clamped_integer(field("summary_retention_days"), 90, 3_650)?;
+    let channels = flags(field("summary_cache_channels"), CACHE_CHANNELS)?;
+    let kinds = flags(field("summary_cache_conversation_kinds"), CACHE_KINDS)?;
+    Ok(
+        json!({"context":{"summary_token_budget":summary,"summary_retention_days":retention,"cache_channels":channels,"cache_conversation_kinds":kinds}}),
+    )
+}
+
 fn project_context(
     raw: &Preferences,
     models: &PublicContextModelLabels,
 ) -> Result<Value, ContextPreferenceError> {
-    let field = |key: &str| raw.get(key).map(String::as_str);
     let ProjectedContextWindowLimits {
         count,
         tokens,
         max_count,
         max_tokens,
     } = project_context_window_limits(raw)?;
-    let summary = clamped_integer(field("summary_token_budget"), 1_200, 4_096)?;
-    let summary = if summary < 64 { 1_200 } else { summary };
-    let retention = clamped_integer(field("summary_retention_days"), 90, 3_650)?;
-    let channels = flags(field("summary_cache_channels"), CACHE_CHANNELS)?;
-    let kinds = flags(field("summary_cache_conversation_kinds"), CACHE_KINDS)?;
+    let settings = project_summary_settings(raw)?;
+    let summary = &settings["context"];
     Ok(json!({
         "context": {
             "message_count": count,
             "max_message_count": max_count,
             "token_budget": tokens,
             "max_token_budget": max_tokens,
-            "summary_token_budget": summary,
-            "summary_retention_days": retention,
-            "cache_channels": channels,
-            "cache_conversation_kinds": kinds,
+            "summary_token_budget": summary["summary_token_budget"],
+            "summary_retention_days": summary["summary_retention_days"],
+            "cache_channels": summary["cache_channels"],
+            "cache_conversation_kinds": summary["cache_conversation_kinds"],
             "models": {
                 "text": models.text(),
                 "image": models.image(),

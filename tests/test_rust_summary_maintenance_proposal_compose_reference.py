@@ -11,7 +11,7 @@ STORE=ROOT/"src/universal_userio/store.py"
 def test_existing_prefix_and_stale_helpers_connected_without_effects():
     source=(RUST/"summary_maintenance_proposal_compose.rs").read_text()
     assert "mod summary_maintenance_proposal_compose;" in (RUST/"summary_retention_private_plan.rs").read_text()
-    assert "pub use context_budget::prefix_for_tokens;" in (CORE/"lib.rs").read_text()
+    assert "prefix_for_tokens" in next(line for line in (CORE/"lib.rs").read_text().splitlines() if line.startswith("pub use context_budget::"))
     for fragment in ("&ExistingBootstrapObservation","owner.configured_facts().user_id()",
         "summary_token_budget","summary_retention_days","prefix_for_tokens(","stale_candidates(",
         "MissingGlobalOwnerEnumeration","MissingVerifiedWriterOwner","MissingCompleteWriterSnapshot",
@@ -20,7 +20,7 @@ def test_existing_prefix_and_stale_helpers_connected_without_effects():
     body=source.split("pub(crate) fn compose_summary_maintenance_proposals",1)[1]
     assert body.index("prefix_for_tokens(")<body.index("stale_candidates(")
     assert "rusqlite" not in source and "execute(" not in source and "UPDATE " not in source and "DELETE " not in source
-    assert "MissingPostBasePhase::ConversationSummariesMaintenance" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
+    assert "MissingPostBasePhase::WritableCustody" in (RUST/"ordinary_postbase_fixed_constructor.rs").read_text()
 
 def legacy(sample):
     tree=ast.parse(STORE.read_text())
