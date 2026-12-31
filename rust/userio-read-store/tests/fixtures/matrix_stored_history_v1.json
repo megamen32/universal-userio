@@ -1,0 +1,211 @@
+{
+  "first": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "matrix:fixture",
+    "conversation_id": "matrix-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "matrix:fixture",
+          "conversation_id": "matrix-chat",
+          "peer_id": "!fixture:example.invalid",
+          "conversation_kind": "group",
+          "message_id": "!fixture:example.invalid:$second",
+          "provider_message_id": "!fixture:example.invalid:$second",
+          "channel": "matrix",
+          "direction": "incoming",
+          "thread_id": "$thread",
+          "reply_to_provider_message_id": "$first",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "@second:example.invalid",
+          "name": "@second:example.invalid",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "second body",
+        "at": 2.0,
+        "edited_at": 2.5,
+        "media": [
+          {
+            "kind": "document",
+            "filename": "fixture.txt",
+            "content_type": "text/plain",
+            "size": 4,
+            "idx": 7,
+            "message_id": "!fixture:example.invalid:$second",
+            "attachment_index": 0,
+            "attachment_id": "fixture-media"
+          }
+        ]
+      },
+      {
+        "source": {
+          "account_ref": "matrix:fixture",
+          "conversation_id": "matrix-chat",
+          "peer_id": "!fixture:example.invalid",
+          "conversation_kind": "group",
+          "message_id": "!fixture:example.invalid:$self",
+          "provider_message_id": "!fixture:example.invalid:$self",
+          "channel": "matrix",
+          "direction": "outgoing",
+          "thread_id": "$thread",
+          "reply_to_provider_message_id": "$second",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "@self:example.invalid",
+          "name": "",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "owner"
+        },
+        "text": "owner body",
+        "at": 2.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "eyJhY2NvdW50X3JlZiI6Im1hdHJpeDpmaXh0dXJlIiwiYXQiOjIuMCwiY29udmVyc2F0aW9uX2lkIjoibWF0cml4LWNoYXQiLCJyb3dpZCI6NTAwMn0=",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": true
+  },
+  "second": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "matrix:fixture",
+    "conversation_id": "matrix-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "matrix:fixture",
+          "conversation_id": "matrix-chat",
+          "peer_id": "!fixture:example.invalid",
+          "conversation_kind": "group",
+          "message_id": "!fixture:example.invalid:$first",
+          "provider_message_id": "!fixture:example.invalid:$first",
+          "channel": "matrix",
+          "direction": "incoming",
+          "thread_id": "$thread",
+          "reply_to_provider_message_id": "",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "@first:example.invalid",
+          "name": "@first:example.invalid",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "first body",
+        "at": 1.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": false
+  },
+  "sms": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "sms:fixture",
+    "conversation_id": "sms-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "sms:fixture",
+          "conversation_id": "sms-chat",
+          "peer_id": "+70000000000",
+          "conversation_kind": "direct",
+          "message_id": "sms-fixture",
+          "provider_message_id": "sms-fixture",
+          "channel": "sms",
+          "direction": "incoming",
+          "thread_id": "",
+          "reply_to_provider_message_id": "",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "+70000000000",
+          "name": "+70000000000",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "sms body",
+        "at": 1.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": false
+  },
+  "wa": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "whatsapp:fixture",
+    "conversation_id": "wa-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "whatsapp:fixture",
+          "conversation_id": "wa-chat",
+          "peer_id": "fixture-wa",
+          "conversation_kind": "direct",
+          "message_id": "wa-fixture",
+          "provider_message_id": "wa-fixture",
+          "channel": "whatsapp",
+          "direction": "incoming",
+          "thread_id": "",
+          "reply_to_provider_message_id": "",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "fixture-wa",
+          "name": "fixture-wa",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "wa body",
+        "at": 1.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": false
+  }
+}
