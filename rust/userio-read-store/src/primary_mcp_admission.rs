@@ -686,17 +686,18 @@ impl NativeReadRuntimeHandle {
             }
             return Ok(reply);
         }
-        if triage_write::is_triage_set(&request) {
+        if let Some(operation) = triage_write::select_write(&request) {
             if !inbound.proves_no_inbound_match_for(policy) {
                 return Err(unavailable());
             }
             // This selected runtime has no activated writer. Actual
             // operation admission can still reject the legacy send gate
             // correctly and never advertises a write capability.
-            let reply = triage_write::serve_triage_set_without_writer(
+            let reply = triage_write::serve_write_without_writer(
                 store,
                 &pair,
                 &request,
+                operation,
                 header(head, "Authorization").ok_or_else(unavailable)?,
                 header(head, "Sec-Fetch-Site") != Some("same-origin"),
             )?;

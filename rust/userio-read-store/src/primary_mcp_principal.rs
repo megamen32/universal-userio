@@ -5,6 +5,7 @@ use super::{forbidden, unavailable, NativeReadReply, PrimaryReadTool};
 use crate::{
     configured_owner_principal::VerifiedConfiguredOwner,
     http_credential_dispatch::ObservedHttpCredential,
+    primary_write_transaction::PrimaryWriteOperation,
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
     private_stored_token::{Scope, StoredGateObservation, VerifiedStoredToken},
     ReadStore,
@@ -77,14 +78,15 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
     /// Exact legacy triage-setting request needs the same verified direct
     /// observations plus the stored token's real operation-tail restriction.
     /// This is identity admission only; it creates no writable owner receipt.
-    pub(super) fn current_triage_write_owner(
+    pub(super) fn current_write_owner(
         &self,
         store: &ReadStore,
         now: f64,
+        operation: PrimaryWriteOperation,
     ) -> Result<String, NativeReadReply> {
         let owner = self.current_owner(store, now, None)?;
         if let Self::Stored(outer, inner) = self {
-            current_tool_receipts(store, outer, inner, now, "userio.workspace.triage.set")?;
+            current_tool_receipts(store, outer, inner, now, operation.tool())?;
         }
         Ok(owner)
     }

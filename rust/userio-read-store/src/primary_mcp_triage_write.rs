@@ -8,16 +8,48 @@ use super::{
 };
 use crate::{
     owner_read_router::{project_capability_status, validate_preference_schema},
+    primary_write_transaction::PrimaryWriteOperation,
     ReadStore,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Number, Value};
 
-const TOOL: &str = "userio.workspace.triage.set";
+pub(super) fn select_write(request: &Value) -> Option<PrimaryWriteOperation> {
+    if request.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    match request.pointer("/params/name").and_then(Value::as_str)? {
+        "userio.workspace.triage.set" => Some(PrimaryWriteOperation::TriageSet),
+        "userio.workspace.policy.set_default" => Some(PrimaryWriteOperation::PolicyDefaultSet),
+        _ => None,
+    }
+}
 
-pub(super) fn is_triage_set(request: &Value) -> bool {
-    request.get("method").and_then(Value::as_str) == Some("tools/call")
-        && request.pointer("/params/name").and_then(Value::as_str) == Some(TOOL)
+fn normalize_default(request: &Value) -> Result<Value, NativeReadReply> {
+    let args = request
+        .pointer("/params/arguments")
+        .and_then(Value::as_object)
+        .ok_or_else(invalid_frame)?;
+    if args.len() != 2 {
+        return Err(invalid_frame());
+    }
+    let kind = args
+        .get("conversation_kind")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid_frame)?;
+    if !matches!(
+        kind,
+        "direct" | "group" | "channel" | "unknown" | "telegram_bot"
+    ) {
+        return Err(invalid_frame());
+    }
+    let enabled = match args.get("enabled").ok_or_else(invalid_frame)? {
+        Value::Bool(v) => *v,
+        Value::String(s) if s.eq_ignore_ascii_case("true") => true,
+        Value::String(s) if s.eq_ignore_ascii_case("false") => false,
+        _ => return Err(invalid_frame()),
+    };
+    Ok(json!({"conversation_kind":kind,"enabled":enabled}))
 }
 
 // The exact legacy schema has these three optional fields only. Null is
@@ -68,17 +100,26 @@ fn send_gate(db: &Connection, owner: &str) -> Result<bool, NativeReadReply> {
     Ok(project_capability_status(value.as_deref()))
 }
 
-pub(super) fn serve_triage_set_without_writer(
+pub(super) fn serve_write_without_writer(
     store: &ReadStore,
     pair: &PrimaryPrincipalPair<'_, '_>,
     request: &Value,
+    operation: PrimaryWriteOperation,
     authorization: &str,
     compact: bool,
 ) -> Result<NativeReadReply, NativeReadReply> {
-    if !is_triage_set(request) {
+    if select_write(request) != Some(operation) {
         return Err(invalid_frame());
     }
-    let _normalized_patch = normalize_patch(request)?;
+    let (_normalized_patch, searched_fields) = match operation {
+        PrimaryWriteOperation::TriageSet => (
+            normalize_patch(request)?,
+            "enabled, threshold, min_confidence",
+        ),
+        PrimaryWriteOperation::PolicyDefaultSet => {
+            (normalize_default(request)?, "conversation_kind, enabled")
+        }
+    };
     // The existing pair was observed twice from the exact retained TCP
     // head. Bind the real framed bearer to both read receipts here, never
     // convert configured service identity into a stored-token write grant.
@@ -115,26 +156,26 @@ pub(super) fn serve_triage_set_without_writer(
         .unchecked_transaction()
         .map_err(|_| unavailable())?;
     let observed = (|| {
-        let owner = pair.current_triage_write_owner(store, current_time()?)?;
+        let owner = pair.current_write_owner(store, current_time()?, operation)?;
         let send = send_gate(&snapshot, &owner)?;
-        if pair.current_triage_write_owner(store, current_time()?)? != owner {
+        if pair.current_write_owner(store, current_time()?, operation)? != owner {
             return Err(unavailable());
         }
         Ok((owner, send))
     })();
     snapshot.rollback().map_err(|_| unavailable())?;
     let (owner, send) = observed?;
-    if pair.current_triage_write_owner(store, current_time()?)? != owner
+    if pair.current_write_owner(store, current_time()?, operation)? != owner
         || send_gate(&store.connection, &owner)? != send
-        || pair.current_triage_write_owner(store, current_time()?)? != owner
+        || pair.current_write_owner(store, current_time()?, operation)? != owner
     {
         return Err(unavailable());
     }
     if !send {
         return tool_response(
             request,
-            TOOL,
-            "enabled, threshold, min_confidence",
+            operation.tool(),
+            searched_fields,
             json!({"ok":false,"error":"send_capability_disabled"}),
             &[],
             compact,

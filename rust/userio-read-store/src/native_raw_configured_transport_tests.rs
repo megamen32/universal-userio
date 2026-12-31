@@ -511,6 +511,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         "params":{"name":"userio.workspace.triage.set","arguments":args}})
     };
     let patch = request(json!({"enabled":"false","threshold":"0.2","min_confidence":null}));
+    let default_patch = json!({"jsonrpc":"2.0","id":10,"method":"tools/call",
+        "params":{"name":"userio.workspace.policy.set_default","arguments":{"conversation_kind":"direct","enabled":"false"}}});
+
     let before = fs::read(&path).unwrap();
     for headers in [direct, configured.as_str()] {
         let reply = primary_request(&transport, headers, &patch, true);
@@ -527,6 +530,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         );
         assert_eq!(unknown.status, 400);
         assert!(unknown.body.get("result").is_none());
+        let reply = primary_request(&transport, headers, &default_patch, true);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["result"]["structuredContent"], json!({"ok":false,"error":"send_capability_disabled"}));
     }
     let readonly = primary_request(
         &transport,
@@ -553,6 +559,9 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         unavailable.body,
         json!({"error":"primary MCP writer unavailable"})
     );
+    let default_refused = primary_request(&transport, &configured, &default_patch, true);
+    assert_eq!(default_refused.status, 503);
+    assert_eq!(default_refused.body, json!({"error":"primary MCP writer unavailable"}));
     let refused = primary_request(&transport, direct, &patch, true);
     assert_eq!(
         refused.body["result"]["structuredContent"]["error"],
@@ -568,6 +577,7 @@ fn actual_primary_triage_set_admission_refuses_without_verified_writer() {
         .body
         .to_string()
         .contains("userio.workspace.triage.set"));
+    assert!(!tools.body.to_string().contains("userio.workspace.policy.set_default"));
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), enabled);
 }

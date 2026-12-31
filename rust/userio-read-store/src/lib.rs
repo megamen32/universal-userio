@@ -176,6 +176,7 @@ mod vk_connector_v1_bridge;
 mod ordinary_stored_history;
 mod owner_read_service;
 mod owner_read_router;
+mod primary_write_transaction;
 // Private binding-independent public account effect; no provider authority.
 #[allow(dead_code)]
 mod owner_account_read_effects;

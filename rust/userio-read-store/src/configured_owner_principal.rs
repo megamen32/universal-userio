@@ -95,7 +95,7 @@ fn lookup_owner(connection: &Connection) -> Result<ConfiguredOwnerFacts, Configu
 /// the caller's held writable transaction. This is operation metadata, not
 /// an activated writer or independent permission. Keep the read-only
 /// observer's original guard on every other path.
-pub(crate) fn observe_configured_triage_owner(
+pub(crate) fn observe_configured_write_owner(
     tx: &Transaction<'_>,
     policy: &SelectedAuthStartup,
     authorization: &str,
