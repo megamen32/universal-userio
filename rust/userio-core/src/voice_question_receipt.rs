@@ -10,6 +10,15 @@ pub type QuestionTalkEvidence = (
     Option<String>,
 );
 
+pub(crate) fn question_terminal_event(state: &str) -> Option<&'static str> {
+    match state {
+        "confirmed" => Some("question_answer"),
+        "no_answer" => Some("no_answer"),
+        "refused" | "not_dialled" => Some("ended"),
+        "unknown" => Some("error"),
+        _ => None,
+    }
+}
 pub fn voice_question_receipt(
     request: &str,
     attempt: &str,
@@ -19,13 +28,7 @@ pub fn voice_question_receipt(
     choices: Vec<(String, String)>,
     talk: Option<QuestionTalkEvidence>,
 ) -> Result<String, &'static str> {
-    let event = match state {
-        "confirmed" => "question_answer",
-        "no_answer" => "no_answer",
-        "refused" | "not_dialled" => "ended",
-        "unknown" => "error",
-        _ => return Err("invalid terminal question state"),
-    };
+    let event = question_terminal_event(state).ok_or("invalid terminal question state")?;
     let mut result = json!({"protocol":"noticeplace.question.v1","event":event,"callId":call_id,
         "call_id":call_id,"request_id":request,"attempt_id":attempt,"actor":actor,"state":state});
     if state == "confirmed" {

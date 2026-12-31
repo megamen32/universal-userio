@@ -25,8 +25,9 @@ import uuid
 
 from .question_call_core import (NOT_READY, PROTOCOL, Config, Conflict, Intent, Refused, TERMINAL, Talk,
                                  call_id_for, config_from_env, config_ready, digest, never_admitted, opening,
-                                 parse_intent, readback_view, selected_dialogue, step)
+                                 parse_intent, selected_dialogue, step)
 from .rust_core_binding import configured_read_evaluator
+from .question_readback import select_question_readback
 
 MAX_EVENTS = 24
 _SCHEMA = f"""
@@ -154,14 +155,17 @@ class QuestionCallRoute:
         if self.adapter is None:
             raise Refused('question_phone_disabled')
         intent = parse_intent(payload, self.config)
-        return {'ok': True, **self._view(self.store.admit(intent, self.clock()))}
+        projection = select_question_readback()
+        return {'ok': True, **self._view(self.store.admit(intent, self.clock()), projection)}
 
     def readback(self, attempt_id) -> dict:
         """Query only, by attempt key."""
         return self._view(self.store.get(attempt_id)) or never_admitted(str(attempt_id))
 
-    def _view(self, row):
-        return readback_view(row, owned=row is not None and row['owner'] == self.owner)
+    def _view(self, row, projection=None):
+        if row is None:
+            return None
+        return (projection or select_question_readback())(row, owned=row['owner'] == self.owner)
 
     def drain(self):
         """Dial queued attempts in order; each claim re-checks not_after."""
@@ -173,14 +177,16 @@ class QuestionCallRoute:
         row = self.store.get(attempt_id)
         if row is None:
             return never_admitted(str(attempt_id))
-        if row['status'] != 'admitted':
-            return self._view(row)
+        projection = select_question_readback()
+        view = self._view(row, projection)
+        if row['status'] != 'admitted' or view['state'] != 'admitted':
+            return view
         # Bind the actual terminal receipt producer before claiming or dialing.
         from .question_terminal_receipt import select_question_receipt
         receipt_for = select_question_receipt()
         if not self.config.enabled:
             self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'), 'disabled', frm=('admitted',))
-            return self.readback(attempt_id)
+            return self._view(self.store.get(attempt_id), projection) or never_admitted(str(attempt_id))
         intent, now = _intent(row), self.clock()
         if self.store.claim(attempt_id, self.owner, now, self.config.store_generation):
             self._call(intent, row['call_id'], receipt_for)
@@ -190,7 +196,7 @@ class QuestionCallRoute:
             if reason:
                 self.store.finish(attempt_id, 'not_dialled', receipt_for(intent, row['call_id'], 'not_dialled'),
                                   reason, frm=('admitted',))
-        return self.readback(attempt_id)
+        return self._view(self.store.get(attempt_id), projection) or never_admitted(str(attempt_id))
 
     def _call(self, intent: Intent, call_id: str, receipt_for):
         def finish(state, talk=None, reason=''):
