@@ -27,6 +27,9 @@ mod secretary_schema_migration;
 // Private rollback-only ordinary startup prefix observation.
 #[allow(dead_code)]
 mod ordinary_schema_prefix;
+// Unactivated fixed typed WAL checkpoint policy; no checkpoint execution.
+#[allow(dead_code)]
+mod wal_checkpoint_policy;
 // Unactivated deterministic SQLite text scalar for isolated fixtures.
 #[allow(dead_code)]
 mod search_text_udf;
