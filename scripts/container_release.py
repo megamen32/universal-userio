@@ -704,6 +704,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/historical_workspace_identity_plan.rs',
+    'rust/userio-core/src/telegram_registry_response.rs',
+    'rust/userio-core/src/telegram_registry_response_tests.rs',
     'rust/userio-core/src/matrix_connected_ingress.rs',
     'rust/userio-core/src/search_fuzzy_driver.rs',
     'rust/userio-core/src/registry_http_endpoint_shape.rs',
