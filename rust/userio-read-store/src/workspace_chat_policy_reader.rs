@@ -558,3 +558,8 @@ mod tests {
         );
     }
 }
+
+// Private existing workspace.policy.get read-only defaults and revision.
+#[allow(dead_code)]
+#[path = "workspace_policy_defaults_read.rs"]
+pub(crate) mod defaults;
