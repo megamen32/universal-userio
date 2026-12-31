@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_worker_boot_route_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_worker_boot_route")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_question_utterance_for(evaluate):
     selected = _native_companion_for(evaluate, "voice_question_utterance")
     return selected[1] if selected is not None else None

@@ -602,10 +602,16 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
     def _ensure_worker(self, route, *, own_server_only=False):
         from agentcall_fast_agent_worker import VoiceWorker
         model, base_url, api_key = route
-        signature = (model, base_url, hashlib.sha256(api_key.encode()).hexdigest(),self.config.llm_reasoning_effort)
+        effort = self.config.llm_reasoning_effort
+        provider_chain = self.config.fast_agent_provider_chain_enabled
+        signature = (model, base_url, hashlib.sha256(api_key.encode()).hexdigest(),
+                     effort, own_server_only, provider_chain)
         with self._worker_lock:
             if self._worker_closed:raise RuntimeError('phone brain already closed')
-            if self._worker is not None and self._worker.alive and self._worker_route == signature:
+            if self._worker_route is None:
+                from universal_userio.voice.agentcall_worker_boot_route import create_worker_boot_route
+                self._worker_route = create_worker_boot_route()
+            if self._worker is not None and self._worker.alive and self._worker_route.matches(signature):
                 return self._worker
             self._dispose_worker()
             context = self._write_context('')
@@ -623,7 +629,7 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
                 with os.fdopen(fd,'w') as handle:handle.write(content)
             python=worker_python(self.config)
             environment=worker_environment(api_key)
-            if self.config.fast_agent_provider_chain_enabled:
+            if provider_chain:
                 environment.update({k:os.environ[k] for k in ("ZAI_API_KEY","CODEX_API_KEY","AGENTCALL_QA_SCOPE") if k in os.environ})
                 environment["MINIMAX_API_KEY"]=self.config.llm_api_key
             if self.agent_context.get('voice_recipient_proof'):
@@ -635,15 +641,15 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
             started=time.monotonic()
             try:
                 self._worker=VoiceWorker(python,{'config':str(config),'card':str(card),'home':self.config.fast_agent_home,
-                    'model':model.split('?',1)[0]+'?reasoning='+self.config.llm_reasoning_effort,
+                    'model':model.split('?',1)[0]+'?reasoning='+effort,
                     'base_url':base_url,'herder_url':self.config.fast_agent_herder_url,
                     'mcp_python':self.config.fast_agent_python,'mcp_script':self.config.fast_agent_mcp_script,
                     'context':str(context),'python_path':environment.get('PYTHONPATH',''),
                     'access':str(self.access.path) if self.access is not None else '',
                     'own_server_only':own_server_only,
-                    'provider_chain':self.config.fast_agent_provider_chain_enabled},
+                    'provider_chain':provider_chain},
                     env=environment,cwd=self.config.fast_agent_home,timeout=30)
-                self._worker_route=signature
+                self._worker_route.remember(signature)
                 _log(f'fast-agent worker_ready elapsed={time.monotonic()-started:.3f}s')
                 return self._worker
             except BaseException:
@@ -658,10 +664,12 @@ class FastAgentIncidentBrain(VoiceProviderRouter):
         except Exception as error:_log(f'fast-agent prewarm unavailable={type(error).__name__}: {str(error)[:240]}')
 
     def _dispose_worker(self):
+        if self._worker_route is not None:
+            self._worker_route.clear()
         if self._worker is not None:
             self._worker.close();self._worker=None
         for path in self._worker_files:path.unlink(missing_ok=True)
-        self._worker_files=[];self._worker_context=None;self._worker_route=None
+        self._worker_files=[];self._worker_context=None
 
     def close(self):
         self._worker_closed=True

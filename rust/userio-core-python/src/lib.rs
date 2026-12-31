@@ -25,6 +25,8 @@ use archive_recording_packets_binding::archive_recording_packets;
 #[cfg(test)]
 mod archive_recording_packets_tests;
 mod message_projection;
+mod voice_worker_boot_route_binding;
+use voice_worker_boot_route_binding::{voice_worker_boot_route,NativeVoiceWorkerBootRoute};
 mod voice_question_utterance_binding;
 use voice_question_utterance_binding::{voice_question_utterance,NativeVoiceQuestionUtterance};
 mod voice_question_admission_binding;
@@ -1185,6 +1187,8 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
     module.add_function(wrap_pyfunction!(voice_sdk_prompt, module)?)?;
     module.add_function(wrap_pyfunction!(voice_phrase_cut, module)?)?;
+    module.add_class::<NativeVoiceWorkerBootRoute>()?;
+    module.add_function(wrap_pyfunction!(voice_worker_boot_route, module)?)?;
     module.add_class::<NativeVoiceQuestionUtterance>()?;
     module.add_function(wrap_pyfunction!(voice_question_utterance, module)?)?;
     module.add_function(wrap_pyfunction!(voice_question_admission, module)?)?;
