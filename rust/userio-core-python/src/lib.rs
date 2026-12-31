@@ -12,6 +12,12 @@ mod archive_track_fd;
 mod archive_track_writer;
 #[cfg(unix)]
 mod archive_track_reservation;
+#[cfg(unix)]
+mod archive_manifest_writer;
+#[cfg(unix)]
+mod archive_manifest_writer_binding;
+#[cfg(unix)]
+use archive_manifest_writer_binding::archive_manifest_write;
 #[path = "archive_recording_packets.rs"]
 mod archive_recording_packet_core;
 mod archive_recording_packets_binding;
@@ -861,6 +867,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_class::<NativeArchiveTrackWriter>()?;
         module.add_function(wrap_pyfunction!(archive_track_writer, module)?)?;
         module.add_function(wrap_pyfunction!(archive_track_reserve, module)?)?;
+        module.add_function(wrap_pyfunction!(archive_manifest_write, module)?)?;
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;

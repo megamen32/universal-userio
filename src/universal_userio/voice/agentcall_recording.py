@@ -65,12 +65,15 @@ class CallRecorder:
             from universal_userio.rust_core_binding import (
                 CoreBindingError, configured_read_evaluator, native_archive_track_writer_for,
                 native_archive_track_reserver_for,
+                native_archive_manifest_writer_for,
             )
             evaluate=configured_read_evaluator()
             self._recording_evaluator=evaluate
             writer_factory=native_archive_track_writer_for(evaluate)
             self._reserve_track=native_archive_track_reserver_for(evaluate)
-            if evaluate is not None and (writer_factory is None or self._reserve_track is None):
+            self._manifest_write=native_archive_manifest_writer_for(evaluate)
+            if evaluate is not None and (writer_factory is None or self._reserve_track is None
+                                         or self._manifest_write is None):
                 raise CoreBindingError()
             self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
             parent=self.root.stat()
@@ -151,7 +154,14 @@ class CallRecorder:
             try:
                 try:os.fchown(fd,*self.owner)
                 except Exception:os.close(fd);raise
-                with os.fdopen(fd,'wb') as file:file.write(payload);file.flush();os.fsync(file.fileno())
+                with os.fdopen(fd,'wb',buffering=0 if self._manifest_write else 65536) as file:
+                    if self._manifest_write is None:  # explicit Python rollback
+                        file.write(payload);file.flush();os.fsync(file.fileno())
+                    else:
+                        got=self._manifest_write(file,payload)
+                        if (type(got) is not int or got!=len(payload)
+                                or os.fstat(file.fileno()).st_size!=len(payload)):
+                            raise ValueError('invalid manifest write readback')
                 os.replace(temporary,self.path/'manifest.json')
                 directory_fd=os.open(self.path,os.O_RDONLY|os.O_DIRECTORY)
                 try:os.fsync(directory_fd)

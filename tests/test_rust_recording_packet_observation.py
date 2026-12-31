@@ -22,6 +22,12 @@ def reserve_fixture(stream, required, expected, target, rate):
     return target
 
 
+def write_manifest_fixture(stream, payload):
+    stream.write(payload)
+    os.fsync(stream.fileno())
+    return len(payload)
+
+
 class SelectedRecordingPacketObservation(TestCase):
     def test_selected_parser_only_observes_accepted_writes_and_retains_fragments(self):
         audio = frame(0x10, b"ab")
@@ -61,6 +67,7 @@ class SelectedRecordingPacketObservation(TestCase):
         core = SimpleNamespace(evaluate=lambda _: self.fail("not a JSON envelope"),
                                archive_track_writer=factory,
                                archive_track_reserve=reserve_fixture,
+                               archive_manifest_write=write_manifest_fixture,
                                archive_recording_packets=observe)
         with tempfile.TemporaryDirectory() as directory, patch.dict(
                 os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
@@ -103,7 +110,7 @@ class SelectedRecordingPacketObservation(TestCase):
         failures = []
         writer = SimpleNamespace(write=sent.append)
         core = SimpleNamespace(evaluate=lambda _: None, archive_track_writer=factory,
-                               archive_track_reserve=reserve_fixture)
+                               archive_track_reserve=reserve_fixture, archive_manifest_write=write_manifest_fixture)
         with tempfile.TemporaryDirectory() as directory, patch.dict(
                 os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
                     sys.modules, {"_userio_core": core}):

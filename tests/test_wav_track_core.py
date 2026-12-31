@@ -14,6 +14,12 @@ import wave
 from universal_userio import call_audio
 
 
+def write_manifest_fixture(stream, payload):
+    stream.write(payload)
+    os.fsync(stream.fileno())
+    return len(payload)
+
+
 class ArchiveTrackCore(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -174,7 +180,7 @@ class ArchiveTrackCore(unittest.TestCase):
             os.ftruncate(stream.fileno(), target)
             return target
         core = SimpleNamespace(evaluate=lambda raw: None, archive_track_writer=archive_track_writer,
-                               archive_track_reserve=archive_track_reserve)
+                               archive_track_reserve=archive_track_reserve, archive_manifest_write=write_manifest_fixture)
         with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
                 sys.modules, {"_userio_core": core}), patch.object(recording, "archive_guard", observed_guard):
             rec = recording.CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
@@ -192,7 +198,8 @@ class ArchiveTrackCore(unittest.TestCase):
         for reserve in (None, lambda *args: args[3]+1):
             call_id = str(uuid.uuid4())
             core = SimpleNamespace(evaluate=lambda raw: None,
-                archive_track_writer=lambda *args: self.fail("unverified reservation opened writer"))
+                archive_track_writer=lambda *args: self.fail("unverified reservation opened writer"),
+                archive_manifest_write=write_manifest_fixture)
             if reserve is not None:
                 core.archive_track_reserve = reserve
             with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
@@ -209,6 +216,70 @@ class ArchiveTrackCore(unittest.TestCase):
                 self.assertFalse(created)
             else:
                 self.assertEqual((self.root / call_id / "caller.wav").stat().st_size, 0)
+
+    def test_selected_manifest_write_before_replace_and_inside_quota(self):
+        from contextlib import contextmanager
+        from universal_userio.voice import agentcall_recording as recording
+        locked=[]; seen=[]; fail_final=[None]
+        original=recording.archive_guard
+        @contextmanager
+        def guard(root, extra=0):
+            with original(root,extra):
+                locked.append(extra)
+                try:yield
+                finally:locked.pop()
+        def factory(stream, rate):
+            writer=wave.open(stream,"wb")
+            writer.setparams((1,2,rate,0,"NONE","not compressed"))
+            def finalize(frames,reserved):
+                writer.close()
+                size=44+2*frames
+                os.ftruncate(stream.fileno(),size)
+                os.fsync(stream.fileno())
+                return size
+            writer.finish_reserved=finalize
+            return writer
+        def reserve(stream, needed, current, target, rate):
+            os.ftruncate(stream.fileno(),target)
+            return target
+        def manifest_write(stream,payload):
+            stat=os.fstat(stream.fileno())
+            self.assertEqual(type(stream).__name__,"FileIO")
+            self.assertEqual(stat.st_mode&0o777,0o600)
+            self.assertEqual(stat.st_size,0)
+            self.assertEqual(locked,[len(payload)])
+            value=json.loads(payload)
+            seen.append(value["state"])
+            if value["state"]!="recording":
+                if fail_final[0]=="partial":
+                    stream.write(payload[:4])
+                    raise RuntimeError("synthetic temp failure")
+                if fail_final[0]=="wrong_receipt":
+                    return len(payload)
+            stream.write(payload)
+            os.fsync(stream.fileno())
+            return len(payload)
+        core=SimpleNamespace(evaluate=lambda _:None, archive_track_writer=factory,
+                             archive_track_reserve=reserve, archive_manifest_write=manifest_write)
+        with patch.dict(os.environ,{"USERIO_CORE_READ_VALIDATION":"rust"}), patch.dict(
+                sys.modules,{"_userio_core":core}), patch.object(recording,"archive_guard",guard):
+            rec=recording.CallRecorder(str(uuid.uuid4()),"outgoing",{},self.root,
+                                       clock=lambda:0.0)
+            rec.outgoing(b"ab")
+            complete=json.loads(rec.finish().read_text())
+            self.assertTrue(complete["complete"])
+            self.assertEqual(seen,["recording","complete"])
+            for mode in ("partial","wrong_receipt"):
+                fail_final[0]=mode
+                rec=recording.CallRecorder(str(uuid.uuid4()),"outgoing",{},self.root,
+                                           clock=lambda:0.0)
+                old=(rec.path/"manifest.json").read_bytes()
+                rec.outgoing(b"ab")
+                with self.assertRaises(RuntimeError):
+                    rec.finish()
+                self.assertEqual((rec.path/"manifest.json").read_bytes(),old)
+                self.assertEqual(list(rec.path.glob(".manifest-*.tmp")),[])
+            self.assertEqual(seen,["recording","complete"]*3)
 
     def test_selected_finalization_consumes_exact_retained_writer_receipt(self):
         from universal_userio.voice.agentcall_recording import CallRecorder, RESERVATION
@@ -231,7 +302,7 @@ class ArchiveTrackCore(unittest.TestCase):
             os.ftruncate(stream.fileno(), target)
             return target
         core = SimpleNamespace(evaluate=lambda _: None, archive_track_writer=factory,
-                               archive_track_reserve=reserve)
+                               archive_track_reserve=reserve, archive_manifest_write=write_manifest_fixture)
         with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
                 sys.modules, {"_userio_core": core}):
             rec = CallRecorder(str(uuid.uuid4()), "outgoing", {}, self.root,
@@ -287,7 +358,7 @@ class ArchiveTrackCore(unittest.TestCase):
             return target
         with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
                 sys.modules, {"_userio_core": SimpleNamespace(evaluate=evaluate,
-                archive_track_writer=archive_track_writer, archive_track_reserve=archive_track_reserve)}):
+                archive_track_writer=archive_track_writer, archive_track_reserve=archive_track_reserve, archive_manifest_write=write_manifest_fixture)}):
             rec = CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
                                clock=lambda: clock[0], sample_rate=8000)
             clock[0] = 0.001
@@ -457,6 +528,23 @@ class ArchiveTrackCore(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     core.archive_track_writer(stream,16000)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_native_manifest_write_actual_abi(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core=importlib.import_module("_userio_core")
+        path=self.folder/"manifest-native.fixture"
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"wb",buffering=0) as stream:
+            payload=b'{"schemaVersion":1}\\n'
+            for invalid in (b"",bytes(16385)):
+                with self.assertRaises(RuntimeError):
+                    core.archive_manifest_write(stream,invalid)
+                self.assertEqual(os.fstat(stream.fileno()).st_size,0)
+            self.assertEqual(core.archive_manifest_write(stream,payload),len(payload))
+            with self.assertRaises(RuntimeError):
+                core.archive_manifest_write(stream,b"repeat")
+        self.assertEqual(path.read_bytes(),payload)
 
     def test_native_finalize_reserved_descriptor_actual_abi(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
