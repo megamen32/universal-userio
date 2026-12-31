@@ -754,6 +754,9 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/primary_mcp_triage_write.rs',
     'rust/userio-read-store/src/private_path_writer_wal_staged_effect.rs',
     'rust/userio-read-store/src/private_path_writer_wal_staged_effect_tests.rs',
+    'rust/userio-read-store/src/workspace_event_backfill_effect.rs',
+    'rust/userio-read-store/src/workspace_event_backfill_effect_candidates.sql',
+    'rust/userio-read-store/src/workspace_event_backfill_effect_tests.rs',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
