@@ -2949,31 +2949,34 @@ class CallController:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, incoming_only=False
     ) -> None:
         try:
-            request = json.loads((await reader.readline()).decode())
-            if incoming_only and request.get('action') != 'prepare_incoming':
-                raise ValueError('The incoming socket only prepares incoming calls')
-            if request.get('action') in {'question_call', 'question_call_probe'}:
-                await self._question_calls().serve(request, reader, writer)
-                return
-            if request.get('action') == 'matrix_transport':
-                await self.stream_matrix_transport(request, reader, writer)
-                return
-            if request.get('action') == 'matrix_answer_transport':
-                await self.stream_matrix_answer_transport(request, reader, writer)
-                return
-            if request.get('action') == 'telegram_transport':
-                await self.stream_telegram_transport(request, reader, writer)
-                return
-            if request.get("action") == "prepare_incoming":
-                result = self.prepare_incoming(str(request.get("caller_number") or ""))
+            line = await reader.readline()
+            if incoming_only:
+                from agentcall_incoming_protocol import decode_incoming_caller
+                response = self.prepare_incoming(decode_incoming_caller(line))
             else:
-                result = await self.prepare(
-                    str(request.get("message") or ""),
-                    context=str(request.get("context") or ""),
-                    agent_context=request.get("agent_context"),
-                    repeat=int(request.get("repeat") or 2),
-                )
-            response = result
+                request = json.loads(line.decode())
+                if request.get('action') in {'question_call', 'question_call_probe'}:
+                    await self._question_calls().serve(request, reader, writer)
+                    return
+                if request.get('action') == 'matrix_transport':
+                    await self.stream_matrix_transport(request, reader, writer)
+                    return
+                if request.get('action') == 'matrix_answer_transport':
+                    await self.stream_matrix_answer_transport(request, reader, writer)
+                    return
+                if request.get('action') == 'telegram_transport':
+                    await self.stream_telegram_transport(request, reader, writer)
+                    return
+                if request.get("action") == "prepare_incoming":
+                    result = self.prepare_incoming(str(request.get("caller_number") or ""))
+                else:
+                    result = await self.prepare(
+                        str(request.get("message") or ""),
+                        context=str(request.get("context") or ""),
+                        agent_context=request.get("agent_context"),
+                        repeat=int(request.get("repeat") or 2),
+                    )
+                response = result
         except Exception as error:
             response = {"ok": False, "error": f"{type(error).__name__}: {error}"}
         try:

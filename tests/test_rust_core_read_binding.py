@@ -382,3 +382,19 @@ def test_compiled_archive_timeline_actual_consumer(monkeypatch):
     fixture.setUp()
     monkeypatch.setattr(timeline, "_timeline_read_evaluator", lambda: _userio_core.evaluate)
     assert timeline.timeline_rows(fixture.tracks) == fixture.expected
+
+def test_native_voice_incoming_caller_actual_abi():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    decode = _userio_core.voice_incoming_caller
+    raw = b'{"action":"prepare_incoming","caller_number":"fixture","host_route_admitted":true}\n'
+    assert decode(raw) == "fixture"
+    assert decode(raw[:-1]) == "fixture"
+    with pytest.raises(ValueError,match="incoming socket only prepares"):
+        decode(b'{"action":"matrix_transport"}\n')
+    for invalid in (b"{}", b"{", b'{"action":"prepare_incoming","caller_number":42}',
+                    b"{}\n{}\n", b" "*65537):
+        with pytest.raises(ValueError):
+            decode(invalid)

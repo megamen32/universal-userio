@@ -121,3 +121,15 @@ fn observed_stream_end_and_boundary_feed_the_existing_json_and_route_parser() {
         Err(FrameError::TooLarge)
     );
 }
+
+#[test]
+fn observed_async_readline_caller_is_a_parse_result_not_host_proof() {
+    let line = b"{\"action\":\"prepare_incoming\",\"caller_number\":\"fixture\",\"host_route_admitted\":true}\n";
+    assert_eq!(decode_observed_incoming_caller(line).unwrap(), "fixture");
+    assert_eq!(decode_observed_incoming_caller(&line[..line.len()-1]).unwrap(), "fixture");
+    assert_eq!(decode_observed_incoming_caller(br#"{"action":"prepare_incoming","caller_number":false}"#).unwrap(), "");
+    assert_eq!(decode_observed_incoming_caller(br#"{"action":"matrix_transport"}"#), Err(FrameError::WrongAction));
+    assert_eq!(decode_observed_incoming_caller(br#"{"action":"prepare_incoming","caller_number":42}"#), Err(FrameError::UnsupportedCaller));
+    assert_eq!(decode_observed_incoming_caller(b"{}\n{}\n"), Err(FrameError::InvalidFraming));
+    assert_eq!(decode_observed_incoming_caller(&vec![b' '; 65537]), Err(FrameError::TooLarge));
+}

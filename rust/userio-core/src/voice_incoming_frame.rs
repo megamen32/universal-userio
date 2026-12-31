@@ -10,7 +10,7 @@ use std::{fmt, io::BufRead};
 mod incoming_receive;
 use incoming_receive::{read_incoming_frame, FrameEnd, FrameReadError, MAX_LINE};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FrameError {
+pub enum FrameError {
     InvalidFraming,
     TooLarge,
     Io,
@@ -65,6 +65,18 @@ fn parse_incoming_request(line: &[u8], end: FrameEnd) -> Result<ParsedIncomingRe
     // claimed host_route_admitted, owner mode, QA and prepared call IDs.
     Ok(ParsedIncomingRequest { caller })
 }
+/// Decode a single line already observed by the existing host-only listener.
+/// The string is a request field, not evidence of host, owner or call
+/// admission; the original callback retains all authority and routing.
+pub fn decode_observed_incoming_caller(line: &[u8]) -> Result<String, FrameError> {
+    let end = if line.ends_with(b"\n") {
+        FrameEnd::Newline
+    } else {
+        FrameEnd::Eof
+    };
+    parse_incoming_request(line, end).map(|request| request.caller)
+}
+
 /// Consume the actual private transport's first complete or EOF-ended line.
 /// Neither framing nor host admission is accepted from request JSON. On
 /// failure the transport must close without preparing or dispatching a call.

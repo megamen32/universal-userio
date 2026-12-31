@@ -544,6 +544,20 @@ fn archive_track_reserve(
         .map_err(|_| unavailable())
 }
 
+/// Pure parse of the original host listener's already-observed readline.
+/// The original callback retains peer admission and preparation authority.
+#[pyfunction]
+fn voice_incoming_caller(raw: &Bound<'_, PyBytes>) -> PyResult<String> {
+    userio_core::decode_observed_incoming_caller(raw.as_bytes()).map_err(|error| {
+        let message = match error {
+            userio_core::VoiceIncomingFrameError::WrongAction =>
+                "The incoming socket only prepares incoming calls",
+            _ => "invalid incoming socket request",
+        };
+        PyValueError::new_err(message)
+    })
+}
+
 /// Existing private configured caller only; unlike evaluate(), this specific
 /// companion performs one fixed provider GET and does not accept a generic
 /// command or URL from a public request.
@@ -870,6 +884,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(archive_manifest_write, module)?)?;
     }
     module.add_function(wrap_pyfunction!(archive_recording_packets, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(vk_history, module)?)?;
