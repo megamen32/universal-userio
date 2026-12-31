@@ -61,7 +61,10 @@ fn args() -> Value {
     json!({"draft_id":DRAFT,"confirm":true,"expected_text":BODY,"expected_chat_id":"fixture-chat","expected_attachments":[]})
 }
 fn journal(db: &Connection) -> (String, String, i64, Option<String>, String) {
-    db.query_row("SELECT status,delivery_state,delivery_attempt_generation,outbox_receipt,delivery_evidence_json FROM drafts WHERE user_id=?1 AND id=?2",params![OWNER,DRAFT],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap()
+    journal_for(db,DRAFT)
+}
+fn journal_for(db: &Connection,draft:&str) -> (String, String, i64, Option<String>, String) {
+    db.query_row("SELECT status,delivery_state,delivery_attempt_generation,outbox_receipt,delivery_evidence_json FROM drafts WHERE user_id=?1 AND id=?2",params![OWNER,draft],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap()
 }
 fn mock(path: PathBuf, journal_ok: bool) -> (String, std::thread::JoinHandle<Vec<String>>) {
     mock_reconciliation(path, journal_ok, false)
@@ -71,6 +74,9 @@ fn mock_reconciliation(
     journal_ok: bool,
     reconcile: bool,
 ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    mock_for_draft(path,journal_ok,reconcile,DRAFT.to_owned())
+}
+fn mock_for_draft(path:PathBuf,journal_ok:bool,reconcile:bool, draft:String)->(String,std::thread::JoinHandle<Vec<String>>){
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
@@ -105,7 +111,7 @@ fn mock_reconciliation(
                 if let Some(v) = lower.strip_prefix("content-length:") {
                     len = v.trim().parse::<usize>().unwrap();
                 }
-                if lower.starts_with("idempotency-key: fixture-draft") {
+                if lower.trim_end()==format!("idempotency-key: {draft}") {
                     idempotency = true;
                 }
                 if lower.starts_with("authorization: bearer synthetic-gateway") {
@@ -118,7 +124,7 @@ fn mock_reconciliation(
             drop(reader);
             let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
-            let observed = journal(&db);
+            let observed = journal_for(&db,&draft);
             if methods.len() < 2 {
                 assert_eq!(observed.0, "sending");
                 assert_eq!(observed.1, "claimed");
@@ -388,4 +394,42 @@ fn wrong_snapshot_or_unselected_account_does_not_claim() {
     .is_err());
     assert_eq!(journal(&writer).0, "proposed");
     assert_eq!(journal(&writer).2, 0);
+}
+
+#[cfg(all(unix,feature="raw-http-transport",target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[test]
+fn actual_direct_personal_immediate_send_committed_original_and_no_replay() {
+    for confirmed in [true,false] {
+        let (fixture,mut writer)=fixture();
+        let request_id="fixture-direct-request";
+        let draft=crate::draft_prepare_store::manual_draft_id(OWNER,request_id);
+        writer.execute("UPDATE drafts SET id=?1 WHERE user_id=?2 AND id=?3",params![draft,OWNER,DRAFT]).unwrap();
+        writer.execute_batch("CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);").unwrap();
+        writer.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope)VALUES('full',?1,?2,'personal','access','full_access')",params![OWNER,crate::private_token_digest::credential_digest("synthetic-personal").as_slice()]).unwrap();
+        let read_db=Connection::open_with_flags(&fixture.0,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        read_db.execute_batch("PRAGMA query_only=ON").unwrap();
+        let read=ReadStore{connection:read_db};
+        let (base,join)=mock_for_draft(fixture.0.clone(),confirmed,false,draft.clone());
+        let policy=crate::auth_startup_config::fictional_sms_auth_startup("synthetic-service",&base,"synthetic-gateway",OWNER,ACCOUNT).unwrap();
+        let target="/v1/conversations/fixture-chat/send";
+        let payload=json!({"body":BODY,"request_id":request_id});
+        let headers=[("Authorization","Bearer synthetic-personal"),("Host","127.0.0.1:8123")];
+        let configured=[("Authorization","Bearer synthetic-service"),("Host","127.0.0.1:8123")];
+        let denied=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,target,&configured,||panic!("configured principal must not read body"),||10.);
+        assert_eq!(denied.status,403);
+        assert_eq!(journal_for(&writer,&draft).0,"proposed");
+        let result=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,target,&headers,||Ok(payload.to_string().into_bytes()),||10.);
+        assert_eq!(join.join().unwrap(),vec!["POST","GET"]);
+        if confirmed {
+            assert_eq!(result.status,200);assert_eq!(result.body,json!({"id":draft,"status":"approved","receipt":RECEIPT}));
+            let replay=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,target,&headers,||Ok(payload.to_string().into_bytes()),||11.);
+            assert_eq!(replay.status,200);assert_eq!(replay.body,result.body);
+        }else{
+            assert_eq!(result.status,409);assert_eq!(result.body["retry_allowed"],false);
+            assert_eq!(journal_for(&writer,&draft).0,"delivery_unknown");
+            let replay=crate::primary_write_transaction::direct_immediate_send_with_clock(&read,&mut writer,&policy,target,&headers,||Ok(payload.to_string().into_bytes()),||11.);
+            assert_ne!(replay.status,200);
+        }
+        assert_eq!(journal_for(&writer,&draft).2,1);
+    }
 }
