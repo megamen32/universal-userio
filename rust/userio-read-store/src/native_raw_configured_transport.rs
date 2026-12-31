@@ -35,6 +35,8 @@ mod preferences_write;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_auto_reply_rules.rs"]
 mod auto_reply_rules;
+#[path="native_raw_conversation_account_pin.rs"]
+mod conversation_account_pin;
 #[path="native_raw_secretary_deep.rs"]
 mod secretary_deep;
 #[path="native_raw_secretary_progress.rs"]
@@ -116,14 +118,14 @@ impl NativeConfiguredDispatchRequest<'_, '_> {
     pub fn method(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.method(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().method(),
         }
     }
 
     pub fn raw_target(&self) -> &str {
         match &self.request {
             RawDispatch::Metadata(head) => head.raw_target(),
-            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
+            RawDispatch::Primary(pending) | RawDispatch::PasswordLogin(pending) | RawDispatch::WebSessionLogin(pending) | RawDispatch::WorkspaceClaim(pending) | RawDispatch::PassiveTelegram(pending) | RawDispatch::PreferencesWrite(pending) | RawDispatch::AutoReplyRules(pending) | RawDispatch::ConversationAccountPin(pending) | RawDispatch::SecretaryDeep(pending) | RawDispatch::SecretaryProgress(pending) | RawDispatch::DraftPatch(pending) | RawDispatch::MessagesPrepare(pending) | RawDispatch::PersonalSend(pending) | RawDispatch::LocalRead(pending) => pending.head().raw_target(),
         }
     }
 }
@@ -459,6 +461,15 @@ impl NativeConfiguredMetadataTransport {
                     Ok(mut stage)=>stage.with_primary(|store,writer|secretary_deep::serve_secretary_deep(pending,store,writer,policy))
                         .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})}),
                     Err(_)=>NativeReadReply{status:503,body:json!({"error":"secretary writer unavailable"})},
+                },
+            }),
+            RawDispatch::ConversationAccountPin(pending) => Some(match &self.runtime {
+                TransportRuntime::Read(_) => NativeReadReply{status:503,body:json!({"error":"account assignment writer unavailable"})},
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+                TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut(){
+                    Ok(mut stage)=>stage.with_primary(|store,writer|conversation_account_pin::serve_account_pin(pending,store,writer,policy))
+                        .unwrap_or_else(|_|NativeReadReply{status:503,body:json!({"error":"account assignment writer unavailable"})}),
+                    Err(_)=>NativeReadReply{status:503,body:json!({"error":"account assignment writer unavailable"})},
                 },
             }),
             RawDispatch::AutoReplyRules(pending) => Some(match &self.runtime {
