@@ -21,6 +21,8 @@ raw-http-transport = ["dep:httparse"]
 
 whatsapp-native-draft-send = ["dep:userio-provider-http", "dep:url"]
 
+sms-native-draft-send = ["dep:userio-provider-http", "dep:url"]
+
 [dependencies]
 rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"], optional = true }
 userio-max-adapter = { path = "../userio-max-adapter", optional = true }

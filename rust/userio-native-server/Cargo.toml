@@ -22,6 +22,8 @@ configured-metadata-transport = ["userio-read-store/raw-http-transport"]
 
 whatsapp-native-draft-send = ["userio-read-store/whatsapp-native-draft-send"]
 
+sms-native-draft-send = ["userio-read-store/sms-native-draft-send"]
+
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

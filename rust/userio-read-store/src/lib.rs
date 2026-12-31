@@ -193,6 +193,8 @@ mod primary_draft_status;
 mod primary_approved_replay;
 #[cfg(feature = "whatsapp-native-draft-send")]
 mod primary_whatsapp_send;
+#[cfg(feature = "sms-native-draft-send")]
+mod primary_sms_send;
 // Private binding-independent public account effect; no provider authority.
 #[allow(dead_code)]
 mod owner_account_read_effects;
