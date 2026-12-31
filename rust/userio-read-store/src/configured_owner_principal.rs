@@ -154,3 +154,7 @@ pub(crate) mod configured_sms_enrollment_observation;
 #[path = "configured_gmail_registration_observation.rs"]
 #[allow(dead_code)]
 pub(crate) mod configured_gmail_registration_observation;
+
+#[path = "configured_matrix_poll_source.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_matrix_poll_source;

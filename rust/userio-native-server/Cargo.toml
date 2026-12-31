@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [features]
+matrix-native-provider-config = ["userio-read-store/matrix-native-provider-config"]
 gmail-mailbox-config = ["dep:toml", "userio-read-store/gmail-mailbox-config"]
 semantic-provider-endpoint = ["userio-read-store/semantic-provider-endpoint"]
 sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
