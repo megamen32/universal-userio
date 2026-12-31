@@ -9,7 +9,9 @@ RUST=ROOT/"rust/userio-read-store/src"
 STORE=ROOT/"src/universal_userio/store.py"
 
 STAGES=[
+    ("TaskEndpointMetadata","stage_task_endpoint_metadata",968),
     ("SearchLimits","stage_search_limits_additive",979),
+    ("TaskImmutableTriggers","stage_task_immutable_triggers",980),
     ("ConversationAccountRef","migrate_conversation_account_ref_schema",1030),
     ("ConversationKindPeer","migrate_conversation_schema",1067),
     ("WorkspaceReconciled","stage_workspace_reconciled_flag",1071),
@@ -29,9 +31,10 @@ def test_actual_same_transaction_additives_order_and_explicit_gaps():
     assert calls==[(name,fn) for name,fn,_ in STAGES]
     assert "stage_workspace_event_flags(" not in stage
     assert "transaction.commit()" not in stage and "into_transaction" not in text
-    for missing in ("TaskEndpointMetadata","TaskImmutableTriggers","ConversationAccountRefBackfill",
-                    "LaterPolicyAndDerivedPhases"):
-        assert missing in text
+    for missing in ("ConversationAccountRefBackfill","LaterPolicyAndDerivedPhases"):
+        assert "MissingOrdinaryAdditivePhase::"+missing in text
+    for resolved in ("TaskEndpointMetadata","TaskImmutableTriggers"):
+        assert "MissingOrdinaryAdditivePhase::"+resolved not in text
     legacy=STORE.read_text().splitlines()
     assert "limits_json" in legacy[978] or "limits_json" in legacy[979]
     assert "account_ref" in legacy[1029]
@@ -47,7 +50,7 @@ def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
         for _,sql in base["legacy_statements"]():
             db.execute(sql)
         # Exact fixed additions extracted from the corresponding source stages.
-        files=("ai_search_settings_base_schema.rs","conversation_schema_migration.rs",
+        files=("task_endpoint_metadata_additive.rs","ai_search_settings_base_schema.rs","conversation_schema_migration.rs",
                "workspace_events_additive_migration.rs","attachment_metadata_schema_migration.rs",
                "message_history_metadata_migration.rs","draft_schema_migration.rs",
                "secretary_metadata_additive.rs")
@@ -59,6 +62,7 @@ def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
                 statements=[sql for sql in statements if "ADD COLUMN reconciled " in sql]
             additions.extend(statements)
         expected = [
+            ("task_contact_identity_bindings","endpoint_id"),("task_contact_qualifications","endpoint_id"),
             ("user_search_settings","limits_json"),
             ("conversations","account_ref"),("conversations","conversation_kind"),("conversations","peer_id"),
             ("workspace_events","reconciled"),
@@ -73,7 +77,13 @@ def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
         workspace=(RUST/"workspace_events_additive_migration.rs").read_text()
         reconciled=workspace.split("pub(crate) fn stage_workspace_reconciled_flag(",1)[1].split("/// Stage only",1)[0]
         assert "ADD_RECONCILED" in reconciled and "ADD_ELIGIBLE" not in reconciled
-        for sql in additions:
+        triggers=re.findall(r'r#"(CREATE TRIGGER IF NOT EXISTS main\..*? END)"#',
+                            (RUST/"task_immutable_trigger_schema.rs").read_text(),re.S)
+        assert len(triggers)==12
+        for position,sql in enumerate(additions):
+            if position==3:  # endpoint metadata, then limits, then immutable triggers
+                for trigger in triggers:
+                    db.execute(trigger)
             match=re.search(r"ALTER TABLE main\.(\w+) ADD COLUMN (\w+)",sql)
             if not match:
                 continue
@@ -83,6 +93,7 @@ def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
                 db.execute(sql)
         assert db.execute("SELECT count(*) FROM pragma_table_info('conversations') WHERE name IN ('account_ref','peer_id','conversation_kind')").fetchone()==(3,)
         assert db.execute("SELECT count(*) FROM pragma_table_info('drafts') WHERE name IN ('schedule_date','media_ids')").fetchone()==(2,)
+        assert db.execute("SELECT count(*) FROM sqlite_schema WHERE type='trigger'").fetchone()==(12,)
         assert db.execute("PRAGMA user_version").fetchone()==(7,)
         db.rollback()
         assert db.execute("SELECT count(*) FROM sqlite_schema").fetchone()==(0,)

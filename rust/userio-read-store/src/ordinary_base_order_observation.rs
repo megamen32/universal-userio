@@ -30,7 +30,10 @@ use crate::{
         stage_secretary_jobs_base_schema, stage_workspace_events_base_schema,
     },
     task_mandate_operations_base_schema::{
-        qualification_claims::stage_task_mandate_qualification_claims_base,
+        qualification_claims::{
+            stage_task_endpoint_metadata, stage_task_immutable_triggers,
+            stage_task_mandate_qualification_claims_base,
+        },
         stage_task_mandate_operations_base,
     },
     webhook_settings_base_schema::stage_webhook_settings_base,
@@ -264,7 +267,9 @@ pub(crate) fn observe_ordinary_base(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OrdinaryAdditiveStage {
+    TaskEndpointMetadata,
     SearchLimits,
+    TaskImmutableTriggers,
     ConversationAccountRef,
     ConversationKindPeer,
     WorkspaceReconciled,
@@ -276,15 +281,11 @@ pub(crate) enum OrdinaryAdditiveStage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MissingOrdinaryAdditivePhase {
-    TaskEndpointMetadata,
-    TaskImmutableTriggers,
     ConversationAccountRefBackfill,
     LaterPolicyAndDerivedPhases,
 }
 
 const MISSING_ADDITIVES: &[MissingOrdinaryAdditivePhase] = &[
-    MissingOrdinaryAdditivePhase::TaskEndpointMetadata,
-    MissingOrdinaryAdditivePhase::TaskImmutableTriggers,
     MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill,
     MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases,
 ];
@@ -306,10 +307,12 @@ fn stage_additive_subset(
             completed.push($name);
         }};
     }
-    // Exact relative order of already ported fixed ordinary _data_schema
-    // additions. The earlier task endpoint metadata and immutable triggers
-    // are not completed here. No account-ref row recovery is performed.
+    // Exact relative order of fixed ordinary _data_schema metadata
+    // additions and immutable trigger declarations. No account-ref row
+    // recovery is performed; no authority or constructor completion implied.
+    additive!(TaskEndpointMetadata, stage_task_endpoint_metadata(tx)); // 968
     additive!(SearchLimits, stage_search_limits_additive(tx)); // 979
+    additive!(TaskImmutableTriggers, stage_task_immutable_triggers(tx)); // 980
     additive!(
         ConversationAccountRef,
         migrate_conversation_account_ref_schema(tx)

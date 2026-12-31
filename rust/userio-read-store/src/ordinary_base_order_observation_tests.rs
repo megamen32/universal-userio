@@ -334,7 +334,9 @@ fn actual_ordinary_additives_hold_same_pending_transaction_and_rollback() {
     assert_eq!(
         pending.observed(),
         &[
+            OrdinaryAdditiveStage::TaskEndpointMetadata,
             OrdinaryAdditiveStage::SearchLimits,
+            OrdinaryAdditiveStage::TaskImmutableTriggers,
             OrdinaryAdditiveStage::ConversationAccountRef,
             OrdinaryAdditiveStage::ConversationKindPeer,
             OrdinaryAdditiveStage::WorkspaceReconciled,
@@ -344,7 +346,25 @@ fn actual_ordinary_additives_hold_same_pending_transaction_and_rollback() {
             OrdinaryAdditiveStage::SecretaryMetadata,
         ]
     );
-    assert_eq!(pending.missing(), MISSING_ADDITIVES);
+    assert_eq!(
+        pending.missing(),
+        &[
+            MissingOrdinaryAdditivePhase::ConversationAccountRefBackfill,
+            MissingOrdinaryAdditivePhase::LaterPolicyAndDerivedPhases
+        ]
+    );
+    assert_eq!(
+        pending
+            .base
+            .transaction
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='trigger'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        12
+    );
     for (table, column) in [
         ("conversations", "account_ref"),
         ("conversations", "conversation_kind"),
@@ -402,5 +422,26 @@ fn staged_additives_drop_never_commit_incomplete_constructor() {
     let pending = stage_ordinary_base(tx).unwrap().stage_additives().unwrap();
     assert!(exists(&pending.base.transaction, "conversations"));
     drop(pending);
+    assert!(catalogue(&db).is_empty());
+}
+
+#[test]
+fn immutable_trigger_metadata_conflict_rolls_back_entire_pending_base() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    let pending = stage_ordinary_base(tx).unwrap();
+    pending
+        .transaction
+        .execute_batch(
+            "CREATE TRIGGER task_mandates_immutable_update
+        BEFORE UPDATE ON task_mandates BEGIN SELECT 1; END",
+        )
+        .unwrap();
+    assert!(matches!(
+        pending.stage_additives(),
+        Err(OrdinaryBaseObservationError::AdditiveStageFailed(
+            OrdinaryAdditiveStage::TaskImmutableTriggers
+        ))
+    ));
     assert!(catalogue(&db).is_empty());
 }
