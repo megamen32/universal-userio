@@ -191,6 +191,8 @@ mod owner_read_router;
 mod primary_write_transaction;
 mod primary_draft_status;
 mod primary_approved_replay;
+#[cfg(feature = "whatsapp-native-draft-send")]
+mod primary_whatsapp_send;
 // Private binding-independent public account effect; no provider authority.
 #[allow(dead_code)]
 mod owner_account_read_effects;

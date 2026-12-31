@@ -20,6 +20,8 @@ sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
 sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]
 configured-metadata-transport = ["userio-read-store/raw-http-transport"]
 
+whatsapp-native-draft-send = ["userio-read-store/whatsapp-native-draft-send"]
+
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
