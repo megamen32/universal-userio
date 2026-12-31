@@ -94,6 +94,11 @@ impl UntrustedSemanticEndpoint {
     pub fn confirms_embedding_target(&self, target: &str) -> bool {
         self.operation == SemanticHttpOperation::Embedding && self.exact_target == target
     }
+    /// Negative exact-target consistency check for the fixed Qdrant leg.
+    /// No retained endpoint getter or executable permission.
+    pub fn confirms_qdrant_target(&self, target: &str) -> bool {
+        self.operation == SemanticHttpOperation::QdrantSearch && self.exact_target == target
+    }
     // Reserved for a future actual trusted provider transport in this crate.
     // The value remains untrusted shape; no public operation is attached.
     pub(crate) fn exact_target(&self) -> &str {
@@ -157,6 +162,20 @@ pub fn qdrant_search_endpoint(
     base: &str,
     collection: &str,
 ) -> Result<UntrustedSemanticEndpoint, SemanticHttpShapeError> {
+    checked_endpoint(
+        qdrant_search_target_text(base, collection)?,
+        QDRANT_SEARCH_TIMEOUT_SECONDS,
+        SemanticHttpOperation::QdrantSearch,
+    )
+}
+
+/// Pure fixed target text from the caller's own supplied base/collection,
+/// not a getter of any retained endpoint or request permission. The actual
+/// retained caller independently checks the validated opaque endpoint.
+pub fn qdrant_search_target_text(
+    base: &str,
+    collection: &str,
+) -> Result<String, SemanticHttpShapeError> {
     let base = python_strip(base).trim_end_matches('/');
     if collection.is_empty()
         || matches!(collection, "." | "..")
@@ -166,11 +185,7 @@ pub fn qdrant_search_endpoint(
     {
         return Err(SemanticHttpShapeError::InvalidEndpoint);
     }
-    checked_endpoint(
-        format!("{base}/collections/{collection}/points/search"),
-        QDRANT_SEARCH_TIMEOUT_SECONDS,
-        SemanticHttpOperation::QdrantSearch,
-    )
+    Ok(format!("{base}/collections/{collection}/points/search"))
 }
 
 /// Legacy resolve_settings integer fallback for already parsed selected

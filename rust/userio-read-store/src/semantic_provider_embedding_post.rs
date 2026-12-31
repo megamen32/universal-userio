@@ -161,6 +161,8 @@ pub(super) struct BoundEmbeddingPostReceipt<
     >,
     status: u16,
     vector: Vec<f64>,
+    // One Qdrant attempt may consume this exact response; no replay.
+    qdrant_attempted: std::cell::Cell<bool>,
 }
 
 impl<'body, 'agents, 'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'request>
@@ -265,6 +267,7 @@ impl<'body, 'agents, 'tls, 'client, 'borrow, 'embedding, 'query, 'store, 'reques
             request: self,
             status,
             vector,
+            qdrant_attempted: std::cell::Cell::new(false),
         })
     }
 }
@@ -274,6 +277,9 @@ impl BoundEmbeddingPostReceipt<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
         self.request.recheck().map_err(EmbeddingPostError::Proof)
     }
 }
+
+#[path = "semantic_provider_qdrant_post.rs"]
+mod qdrant_post;
 
 #[cfg(test)]
 mod tests {
