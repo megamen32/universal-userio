@@ -87,10 +87,11 @@ pub(super) fn read_task_scopes(
     Ok(scopes)
 }
 
-/// Actual stored non-MAX task scopes, bound to the existing owner and
-/// current transaction. MAX still needs its separate exact receipt schema
-/// and operation/mirror proof; never dispatch it through the empty branch.
-pub(super) fn resolve_verified_nonmax(
+/// Actual stored task scopes and receipts, bound to the existing owner and
+/// current transaction. The exact MAX positive link additionally requires
+/// its existing canonical operation, receipt, scope and outgoing mirror
+/// witnesses. Unproven candidates still refuse the whole page.
+pub(super) fn resolve_verified_reply(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     row: &InboxRow,
@@ -101,8 +102,7 @@ pub(super) fn resolve_verified_nonmax(
         task_mandate_operations_base_schema::qualification_claims::validate_task_reply_scope_read_snapshot,
     };
     use AssociationUnavailable::ScopeEvidenceUnavailable;
-    if row.conversation_source.eq_ignore_ascii_case("max")
-        || db.is_autocommit()
+    if db.is_autocommit()
         || !db
             .is_readonly("main")
             .map_err(|_| ScopeEvidenceUnavailable)?

@@ -1907,3 +1907,103 @@ fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema() 
     drop(transport);
     assert_eq!(fs::read(&path).unwrap(), changed);
 }
+
+#[test]
+fn actual_primary_inbox_max_exact_receipt_link_and_mirror_refusal() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let linked = add_primary_fixture(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!(
+        "../tests/fixtures/mcp_inbox_verified_reply_schema.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
+        "../tests/fixtures/mcp_inbox_verified_max_rows.sql"
+    ))
+    .unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let good = "Authorization: Bearer fixture-primary-full\r\nSec-Fetch-Site: same-origin\r\n";
+    let call = json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"userio.inbox.list_new","arguments":{"channel":"max"}}});
+    let reply = primary_request(&transport, good, &call, true);
+    assert_eq!(reply.status, 200);
+    let body = &reply.body["result"]["structuredContent"];
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["messages"][0]["message_id"], "max:fixture|200:92002");
+    assert_eq!(
+        body["messages"][0]["task_reply_association"],
+        json!({
+        "status":"linked","reason":"exact_replied_to_operation","task_id":"task-max",
+        "operation_id":"fixture-operation-0001","contact_id":"contact-max","source_namespace":"namespace-max",
+        "source_id":"source-max","provider_message_id":"92001"})
+    );
+    assert!(!body.to_string().contains("foreign"));
+    for headers in [
+        format!("Authorization: Bearer {linked}\r\n"),
+        format!("{good}Origin: https://unverified.invalid\r\n"),
+        "Authorization: Bearer fixture-primary-readonly\r\n".to_owned(),
+    ] {
+        let reply = primary_request(&transport, &headers, &call, false);
+        assert!(matches!(reply.status, 403 | 503));
+        assert!(reply.body.get("result").is_none());
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE messages SET body='mismatched mirror' WHERE user_id='fictional-other-owner' AND message_id='max:fixture|200:92001'").unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call, true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    assert_eq!(fs::read(&path).unwrap(), changed);
+    // Keep a valid canonical operation and exact full mirror, but exceed
+    // the legacy hydrated body limit by exactly one Unicode codepoint.
+    use sha2::{Digest, Sha256};
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let owner = "fictional-other-owner";
+    let long_body = "я".repeat(65_537);
+    let operation_json: String = db
+        .query_row(
+            "SELECT operation_json FROM task_mandate_operations WHERE user_id=?1",
+            [owner],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut op: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&operation_json).unwrap();
+    op.insert(
+        "content_sha256".into(),
+        json!(format!("{:x}", Sha256::digest(long_body.as_bytes()))),
+    );
+    let canonical = serde_json::to_string(&op).unwrap();
+    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    db.execute(
+        "UPDATE task_mandate_operations SET operation_json=?1,operation_hash=?2 WHERE user_id=?3",
+        rusqlite::params![canonical, digest, owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE task_mandate_draft_claims SET operation_hash=?1 WHERE user_id=?2",
+        rusqlite::params![digest, owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE drafts SET body=?1 WHERE user_id=?2",
+        rusqlite::params![long_body, owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET body=?1 WHERE user_id=?2 AND message_id='max:fixture|200:92001'",
+        rusqlite::params![long_body, owner],
+    )
+    .unwrap();
+    drop(db);
+    let changed = fs::read(&path).unwrap();
+    let reply = primary_request(&transport, good, &call, true);
+    assert_eq!(reply.status, 503);
+    assert!(reply.body.get("result").is_none());
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), changed);
+}

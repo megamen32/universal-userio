@@ -313,9 +313,9 @@ impl ReadStore {
     }
 
     /// The actual retained primary owner-read gate already checked both
-    /// token receipts at this point. Canonical no-reply pages and
-    /// exact non-MAX task scope replies share this retained snapshot.
-    /// Unavailable scope/receipt evidence (including MAX) refuses the page,
+    /// token receipts at this point. Canonical no-reply pages,
+    /// exact non-MAX scope and verified MAX positive receipt links share
+    /// this retained snapshot. Unavailable scope/receipt evidence refuses the page,
     /// not an inferred absence or a partial response.
     pub(crate) fn owner_primary_mcp_inbox_in_snapshot(
         &self,
@@ -353,7 +353,7 @@ impl ReadStore {
             snapshot,
             owner,
             &selection,
-            nonmax_association::resolve_verified_nonmax,
+            nonmax_association::resolve_verified_reply,
         )? {
             PrivateInboxPage::Complete(body) => Ok(body),
             PrivateInboxPage::PendingAssociation(_) => Err(Unavailable),

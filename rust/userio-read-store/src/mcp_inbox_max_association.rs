@@ -257,6 +257,12 @@ fn verified_link(
         return None;
     }
     let receipt = exact_receipt(db, owner, row, native_id)?;
+    // Legacy Store.message() truncates the outgoing mirror body to 65,536
+    // Unicode codepoints before comparison with the full draft. Do not
+    // link a longer otherwise valid canonical receipt.
+    if receipt.body.chars().take(65_537).count() > 65_536 {
+        return None;
+    }
     let op = canonical_operation(&receipt.operation_json)?;
     if [
         &receipt.task_id,

@@ -256,11 +256,11 @@ def test_native_primary_transport_dispatches_exact_bounded_no_reply_inbox():
 
 def test_primary_nonmax_reply_validates_same_snapshot_scope_schema():
     source=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
-    assert "resolve_verified_nonmax" in source
+    assert "resolve_verified_reply" in source
     assert "validate_task_reply_scope_read_snapshot" in source
     assert "validate_draft_read_snapshot" in source
     body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
-    assert "nonmax_association::resolve_verified_nonmax" in body
+    assert "nonmax_association::resolve_verified_reply" in body
 
 def test_verified_nonmax_fixture_uses_exact_legacy_schema_and_owner_scope_sql():
     import re
@@ -283,3 +283,60 @@ def test_verified_nonmax_fixture_uses_exact_legacy_schema_and_owner_scope_sql():
     assert len(db.execute(scoped,("fictional-other-owner","scoped","telegram:10","telegram")).fetchall())==1
     assert not db.execute(scoped,("fictional-other-owner","orphan","telegram:10","telegram")).fetchall()
     assert len(db.execute(scoped,("fictional-configured-owner","orphan","telegram:10","telegram")).fetchall())==1
+
+def test_primary_max_reply_uses_same_snapshot_schema_and_exact_link_resolver():
+    source=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    assert "resolve_verified_reply" in source
+    assert "validate_task_reply_scope_read_snapshot" in source
+    assert "validate_draft_read_snapshot" in source
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "nonmax_association::resolve_verified_reply" in body
+    assert "PrivateInboxPage::PendingAssociation" in body
+
+def test_exact_legacy_max_receipt_link_on_full_native_scope_fixture():
+    store=SQLiteUserIOStore.__new__(SQLiteUserIOStore)
+    store._lock=RLock()
+    store._in_memory=True
+    store._core_read_evaluator=None
+    db=store._connection=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        for table in json.loads((FIXTURES/"core_read_schema.json").read_text()):
+            db.execute(table["ddl"])
+        db.executescript((FIXTURES/"mcp_inbox_verified_reply_schema.sql").read_text())
+        db.executescript((FIXTURES/"mcp_inbox_verified_max_rows.sql").read_text())
+        # Legacy message() hydrates attachments even though the receipt
+        # comparison uses only body/direction/conversation. No rows needed.
+        import re
+        legacy=(ROOT/"src/universal_userio/store.py").read_text()
+        attachment_ddl=re.search(r"CREATE TABLE IF NOT EXISTS message_attachments\b.*?;",legacy,re.S).group(0)
+        db.executescript(attachment_ddl)
+        service=UserIOService.__new__(UserIOService)
+        service._store=store
+        owner="fictional-other-owner"
+        expected={"status":"linked","reason":"exact_replied_to_operation","task_id":"task-max",
+                  "operation_id":"fixture-operation-0001","contact_id":"contact-max","source_namespace":"namespace-max",
+                  "source_id":"source-max","provider_message_id":"92001"}
+        result=service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)
+        assert result==expected
+        db.execute("UPDATE messages SET body='mismatched mirror' WHERE user_id=? AND message_id='max:fixture|200:92001'",(owner,))
+        result=service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)
+        assert result["status"]!="linked"
+        # The real legacy outgoing mirror body is truncated to 65536
+        # codepoints. A longer otherwise canonical receipt cannot link.
+        import hashlib
+        long_body="я"*65537
+        operation=json.loads(db.execute("SELECT operation_json FROM task_mandate_operations WHERE user_id=?",(owner,)).fetchone()[0])
+        operation["content_sha256"]=hashlib.sha256(long_body.encode()).hexdigest()
+        canonical=json.dumps(operation,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+        digest=hashlib.sha256(canonical.encode()).hexdigest()
+        db.execute("UPDATE task_mandate_operations SET operation_json=?, operation_hash=? WHERE user_id=?",(canonical,digest,owner))
+        db.execute("UPDATE task_mandate_draft_claims SET operation_hash=? WHERE user_id=?",(digest,owner))
+        db.execute("UPDATE drafts SET body=? WHERE user_id=?",(long_body,owner))
+        db.execute("UPDATE messages SET body=? WHERE user_id=? AND message_id='max:fixture|200:92001'",(long_body,owner))
+        assert service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)["status"]!="linked"
+        max_source=(SOURCE.parent/"mcp_inbox_max_association.rs").read_text()
+        assert "receipt.body.chars().take(65_537).count() > 65_536" in max_source
+    finally:
+        db.close()
