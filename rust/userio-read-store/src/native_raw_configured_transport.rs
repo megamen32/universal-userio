@@ -214,6 +214,16 @@ impl NativeConfiguredMetadataTransport {
         Self { runtime: TransportRuntime::Staged { primary: std::cell::RefCell::new(primary), policy } }
     }
 
+    /// Optional exact operator-selected synthetic loopback acceptance on
+    /// the already-held stage owner/writer. No HTTP request activates it.
+    #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="sms-native-provider-config"))]
+    pub fn poll_staged_sms_acceptance(&self,clock:impl FnMut()->f64)->Result<(),&'static str>{
+        match &self.runtime{
+            TransportRuntime::Read(_)=>Ok(()),
+            TransportRuntime::Staged{primary,..}=>primary.try_borrow_mut().map_err(|_|"SMS worker custody unavailable")?.poll_sms_acceptance(clock),
+        }
+    }
+
     fn passive_only(&self) -> bool {
         match &self.runtime {
             TransportRuntime::Read(_) => false,

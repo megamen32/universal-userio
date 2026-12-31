@@ -467,7 +467,7 @@ def check_activated_primary(binary: Path) -> None:
         db.close()
         assert hashlib.sha256(backup.read_bytes()).hexdigest()==digest
         assert not (root/"must-not-open.sqlite3").exists()
-        check_sms_acceptance(binary, root, backup, intent)
+        check_sms_acceptance(candidate_binary, root, backup, intent)
 
 
 def check_sms_acceptance(binary, root, original, original_intent):

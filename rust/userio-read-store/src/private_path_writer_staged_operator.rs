@@ -122,7 +122,9 @@ pub(crate) fn activate_restored_writer_stage(
         expected_digest,
     )
     .map_err(|_| "exact staged activation intent refused")?;
-    let active =
+    #[cfg(feature="sms-native-provider-config")]
+    let sms_acceptance=intent.sms_acceptance_endpoint().map(super::activation::SmsStageAcceptance::select).transpose()?;
+    let mut active =
         open_restored_writer_stage(backup, expected_digest, stage_directory, evidence_directory)?
             .activate_selected()
             .map_err(|_| "selected staged activation refused; preserve artifacts and do not retry")?
@@ -136,5 +138,7 @@ pub(crate) fn activate_restored_writer_stage(
     intent.publish(marker, staged_backup_digest).map_err(|_| {
         "staged activation receipt unavailable; preserve artifacts and do not retry"
     })?;
+    #[cfg(feature="sms-native-provider-config")]
+    active.set_sms_acceptance(sms_acceptance);
     Ok(active)
 }

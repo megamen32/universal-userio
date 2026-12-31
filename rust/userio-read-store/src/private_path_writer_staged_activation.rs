@@ -143,7 +143,7 @@ impl ActivatedStageWriter {
             shm,
         };
         self.recheck(Some(&read), false)?;
-        Ok(ActivatedPrimaryStage { writer: self, read })
+        Ok(ActivatedPrimaryStage { writer: self, read, #[cfg(feature="sms-native-provider-config")] sms_acceptance:None })
     }
     fn recheck(
         &self,
@@ -261,6 +261,38 @@ struct StageReadBinding {
 pub(crate) struct ActivatedPrimaryStage {
     writer: ActivatedStageWriter,
     read: StageReadBinding,
+    #[cfg(feature="sms-native-provider-config")]
+    sms_acceptance:Option<SmsStageAcceptance>,
+}
+#[cfg(feature="sms-native-provider-config")]
+pub(super) struct SmsStageAcceptance {
+    endpoint:String,
+    interval:f64,
+    next_due:f64,
+    failures:u32,
+    poisoned:bool,
+}
+#[cfg(feature="sms-native-provider-config")]
+impl SmsStageAcceptance {
+    pub(super) fn select(endpoint:&str)->Result<Self,&'static str>{
+        let selected=std::env::var("USERIO_SMS_GATEWAY_URL").map_err(|_|"selected SMS fixture unavailable")?;
+        if selected!=endpoint || std::env::var("USERIO_SMS_GATEWAY_TOKEN").ok().filter(|v|!v.is_empty()).is_none(){
+            return Err("selected SMS fixture changed");
+        }
+        let interval=std::env::var("USERIO_SMS_POLL_INTERVAL_SECONDS").unwrap_or_else(|_|"5".to_owned()).trim().parse::<f64>().map_err(|_|"invalid SMS fixture interval")?;
+        if !interval.is_finite()||interval<=0.0||interval>3600.0{return Err("invalid SMS fixture interval");}
+        Ok(Self{endpoint:endpoint.to_owned(),interval,next_due:0.,failures:0,poisoned:false})
+    }
+    fn observe(&mut self, completed_at:f64, failed:bool)->Result<(),&'static str>{
+        if !completed_at.is_finite(){self.poisoned=true;return Err("SMS worker clock unavailable");}
+        let delay=if failed{
+            self.failures=self.failures.saturating_add(1);
+            self.interval.max(2_f64.powi(self.failures.min(6) as i32)).min(60.)
+        }else{self.failures=0;self.interval};
+        self.next_due=completed_at+delay;
+        if !self.next_due.is_finite(){self.poisoned=true;return Err("SMS worker clock unavailable");}
+        Ok(())
+    }
 }
 impl ActivatedPrimaryStage {
     pub(in super::super) fn activation_evidence(
@@ -295,6 +327,34 @@ impl ActivatedPrimaryStage {
         owner.current_identity(store)
             .map_err(|_| StagedRehearsalError::ActivationIndeterminate)?;
         Ok(result)
+    }
+
+    #[cfg(feature="sms-native-provider-config")]
+    pub(super) fn set_sms_acceptance(&mut self, worker:Option<SmsStageAcceptance>){self.sms_acceptance=worker;}
+
+    /// Only the exact private activation intent can select this isolated
+    /// worker. Ordinary stage rehearsal/listener never polls from env alone.
+    #[cfg(all(feature="raw-http-transport",feature="sms-native-provider-config"))]
+    pub(crate) fn poll_sms_acceptance(&mut self,mut clock:impl FnMut()->f64)->Result<(),&'static str>{
+        let Some(mut worker)=self.sms_acceptance.take() else{return Ok(());};
+        let now=clock();
+        let outcome=(||{
+            if worker.poisoned || !now.is_finite(){return Err("SMS worker requires recovery");}
+            if now<worker.next_due{return Ok(());}
+            if std::env::var("USERIO_SMS_GATEWAY_URL").ok().as_deref()!=Some(worker.endpoint.as_str()){
+                worker.poisoned=true;return Err("selected SMS fixture changed");
+            }
+            let actual=self.with_connected_owner(|store,owner,writer|crate::configured_owner_principal::configured_sms_enrollment_observation::run_selected_sms_history(store,owner,writer,None)).map_err(|_|"SMS worker custody changed")?;
+            let failed=match actual{
+                Ok(_)=>false,
+                Err(error) if error.reason.fatal()=>{worker.poisoned=true;return Err("SMS worker commit or readback indeterminate");}
+                Err(_)=>true,
+            };
+            worker.observe(clock(),failed)
+        })();
+        if outcome.is_err(){worker.poisoned=true;}
+        self.sms_acceptance=Some(worker);
+        outcome
     }
 
     pub(crate) fn with_read_runtime<R>(&self,call:impl FnOnce(&NativeReadRuntimeHandle)->R)

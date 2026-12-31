@@ -274,9 +274,13 @@ fn run_transport(
         stdout.flush()?;
     }
     let inflight = InFlightRequests::new();
+    #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="sms-native-provider-config"))]
+    let worker_epoch=Instant::now();
     receiver_finally::run_accept_and_drain(
         || {
             while !STOP.load(Ordering::Relaxed) {
+                #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="sms-native-provider-config"))]
+                runtime.poll_staged_sms_acceptance(||worker_epoch.elapsed().as_secs_f64()).map_err(io::Error::other)?;
                 match listener.accept() {
                     Ok((stream, _)) if !STOP.load(Ordering::Relaxed) => {
                         let _request = inflight
