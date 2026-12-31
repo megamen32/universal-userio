@@ -262,6 +262,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/question_consent_binding_tests.rs',
     'rust/userio-read-store/src/read_contract.rs',
     'rust/userio-read-store/src/read_configured_metadata.rs',
+    'rust/userio-read-store/src/read_configured_metadata_completion.rs',
     'rust/userio-read-store/src/read_configured_metadata_tests.rs',
     'rust/userio-read-store/src/read_combined_runtime_custody.rs',
     'rust/userio-read-store/src/read_combined_runtime_custody_tests.rs',
