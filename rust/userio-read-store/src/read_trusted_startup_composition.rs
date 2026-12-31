@@ -483,6 +483,9 @@ fn compose_read_runtime(
 #[path = "read_configured_metadata.rs"]
 mod configured_metadata;
 
+#[path = "read_configured_search_admission.rs"]
+mod configured_search_admission;
+
 #[cfg(test)]
 #[path = "read_trusted_startup_composition_tests.rs"]
 pub(super) mod tests;
