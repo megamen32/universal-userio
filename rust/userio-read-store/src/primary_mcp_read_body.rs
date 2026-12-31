@@ -3,6 +3,7 @@
 use super::principal::PrimaryPrincipalPair;
 use super::{current_time, forbidden, read_gate, unavailable, NativeReadReply, PrimaryReadTool};
 use crate::{
+    auth_startup_config::SelectedAuthStartup,
     mcp_channels_list::McpListError,
     mcp_channels_read_plain::PlainReadError,
     mcp_inbox_list::InboxError,
@@ -18,6 +19,7 @@ use serde_json::{json, Value};
 
 pub(super) fn read_primary_body(
     store: &ReadStore,
+    policy: &SelectedAuthStartup,
     pair: &PrimaryPrincipalPair<'_, '_>,
     tool: PrimaryReadTool,
     arguments: &Value,
@@ -47,6 +49,48 @@ pub(super) fn read_primary_body(
                 PrimaryReadTool::ProfileShareList => store
                     .owner_primary_profile_shares_in_snapshot(&owner, &snapshot)
                     .map_err(|_| unavailable())?,
+                PrimaryReadTool::StoredSmsEvents => {
+                    // This is the existing full-personal, dual-observed
+                    // read-only snapshot; configured service remains absent
+                    // from the exact per-tool admission allowlist.
+                    use crate::mcp_stored_messenger_history::{
+                        project_admitted_sms_account_events, StoredMessengerHistoryError,
+                    };
+                    let account = arguments
+                        .get("account_ref")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty());
+                    let after = match arguments.get("after") {
+                        None | Some(Value::Null) => Some(None),
+                        Some(value) => value.as_i64().filter(|v| *v >= 0).map(Some),
+                    };
+                    let limit = match arguments.get("limit") {
+                        None => Some(50),
+                        Some(value) => value
+                            .as_u64()
+                            .filter(|v| (1..=100).contains(v))
+                            .map(|v| v as usize),
+                    };
+                    match (account, after, limit) {
+                        (Some(account), Some(after), Some(limit)) => {
+                            match project_admitted_sms_account_events(
+                                &snapshot, policy, &owner, account, after, limit,
+                            ) {
+                                Ok(mut body) => {
+                                    body["ok"] = json!(true);
+                                    body
+                                }
+                                Err(StoredMessengerHistoryError::Refused(reason)) => {
+                                    json!({"ok":false,"error":reason})
+                                }
+                                Err(_) => return Err(unavailable()),
+                            }
+                        }
+                        (None, _, _) => json!({"ok":false,"error":"account_not_found"}),
+                        (_, None, _) => json!({"ok":false,"error":"invalid_event_cursor"}),
+                        (_, _, None) => json!({"ok":false,"error":"limit_must_be_1_to_100"}),
+                    }
+                }
                 PrimaryReadTool::Triage => {
                     let settings = store
                         .owner_workspace_triage_settings_in_snapshot(

@@ -57,6 +57,7 @@ pub(super) enum PrimaryReadTool {
     UnreadResource,
     RecentConversationsResource,
     ProfileShareList,
+    StoredSmsEvents,
 }
 
 impl PrimaryReadTool {
@@ -88,6 +89,7 @@ impl PrimaryReadTool {
             Some("userio.inbox.list_new") => Ok(Self::StoredInbox),
             Some("userio.workspace.poll") => Ok(Self::WorkspacePoll),
             Some("userio.profile_share.list") => Ok(Self::ProfileShareList),
+            Some("userio.messenger.events") => Ok(Self::StoredSmsEvents),
             _ => Err(forbidden()),
         }
     }
@@ -109,6 +111,7 @@ impl PrimaryReadTool {
             Self::StoredInbox => "userio.inbox.list_new",
             Self::WorkspacePoll => "userio.workspace.poll",
             Self::ProfileShareList => "userio.profile_share.list",
+            Self::StoredSmsEvents => "userio.messenger.events",
             Self::UnreadResource | Self::RecentConversationsResource => "resources/read",
         }
     }
@@ -132,6 +135,7 @@ impl PrimaryReadTool {
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
             Self::WorkspacePoll => "after, limit",
+            Self::StoredSmsEvents => "account_ref, after, limit",
             Self::UnreadResource | Self::RecentConversationsResource => "",
             Self::StoredChannelRead => "channel, chat_id, message_id, before_id, history_limit, ignored_chats, include_images",
             Self::LiteralContactResolve => "account_ref, identifier",
@@ -418,7 +422,7 @@ fn finish_private_primary_mcp_pending(
         if !inbound.proves_no_inbound_match_for(policy) {
             return Err(unavailable());
         }
-        let body = read_primary_body(store, &pair, tool, &json!({}))?;
+        let body = read_primary_body(store, policy, &pair, tool, &json!({}))?;
         return Ok(resource_response(&request, uri, body));
     }
 
@@ -468,7 +472,8 @@ fn finish_private_primary_mcp_pending(
             | PrimaryReadTool::CompanyFetch
             | PrimaryReadTool::WorkspacePolicyChatsList
             | PrimaryReadTool::StoredInbox
-            | PrimaryReadTool::WorkspacePoll,
+            | PrimaryReadTool::WorkspacePoll
+            | PrimaryReadTool::StoredSmsEvents,
             Some(_),
         ) => (),
         _ => return Err(forbidden()),
@@ -505,7 +510,7 @@ fn finish_private_primary_mcp_pending(
         }
         body
     } else {
-        read_primary_body(store, &pair, tool, &arguments)?
+        read_primary_body(store, policy, &pair, tool, &arguments)?
     };
     let compact = header(head, "Sec-Fetch-Site") != Some("same-origin");
     response(&request, tool, body, &ignored, compact)
