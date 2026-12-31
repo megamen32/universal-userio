@@ -69,6 +69,15 @@ pub(super) fn select_current_process_read_and_auth_startup(
 #[path = "read_combined_runtime_custody.rs"]
 pub(super) mod combined_runtime;
 
+// Fixture-only reuse of the exact selected-pair constructor.
+#[cfg(test)]
+pub(super) fn fictional_pair(
+    read: ProcessSelectedReadStartup,
+    auth: SelectedAuthStartup,
+) -> Result<ProcessSelectedReadAndAuth, CombinedStartupSelectionError> {
+    select_from(|| Ok(read), || Ok(auth))
+}
+
 #[cfg(test)]
 #[path = "read_combined_startup_selection_tests.rs"]
 mod tests;

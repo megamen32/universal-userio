@@ -1,0 +1,30 @@
+"""Same-crate private source composition; no public receiver or authority."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "rust/userio-read-store/src/read_combined_configured_dispatch.rs"
+
+
+def test_dispatch_borrows_only_retained_pair_and_preserves_existing_verified_path():
+    rust = MODULE.read_text()
+    assert "impl PrivateCombinedReadRuntime" in rust
+    assert "let (runtime, policy) = self.retained_pair()" in rust
+    assert "runtime.verify_private_configured_metadata(policy, method, raw_target, headers, now)" in " ".join(rust.split())
+    assert "runtime.serve_private_configured_metadata(bound)" in rust
+    assert "SystemTime::now()" in rust
+    assert "AdmittedOwner" not in rust and "VerifiedCapabilityMask" not in rust
+    assert "pub fn " not in rust
+    assert ".open_read_runtime(" not in rust
+    original = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
+    assert "ConfiguredMetadataTarget::from_raw(raw_target)" in original
+    assert "current_identity(store)" in original
+    assert "current_capabilities(store, inner)" in original
+
+
+def test_native_listener_stays_probe_only_and_no_new_export():
+    main = (ROOT / "rust/userio-native-server/src/main.rs").read_text()
+    startup = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
+    lib = (ROOT / "rust/userio-read-store/src/lib.rs").read_text()
+    assert "runtime.route(request.method().as_str(), request.url())" in main
+    assert "unavailable_readiness()" in startup
+    assert "serve_private_configured_request" not in main + startup + lib

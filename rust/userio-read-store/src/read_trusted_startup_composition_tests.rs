@@ -5,7 +5,7 @@ mod reading_preference;
 #[path = "read_runtime_analysis_policy_tests.rs"]
 mod analysis_policy;
 #[path = "read_configured_metadata_tests.rs"]
-mod configured_metadata;
+pub(in super::super) mod configured_metadata;
 use crate::{
     core_read_dependency_plan::ReadCoreRequirement,
     core_read_schema::{ReadSchemaIssue, ReadSchemaTable},

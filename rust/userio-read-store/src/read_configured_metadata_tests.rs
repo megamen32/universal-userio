@@ -9,7 +9,7 @@ const AI_ROUTE: &str = "/v1/preferences/ai";
 const CAPABILITIES_ROUTE: &str = "/v1/preferences/capabilities";
 const SEND_ROUTE: &str = "/v1/preferences/send";
 
-fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
+pub(in super::super::super) fn configured_fixture(fixture: &Fixture, name: &str) -> PathBuf {
     fixture.schema_database(
         name,
         "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);

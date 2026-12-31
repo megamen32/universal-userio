@@ -264,3 +264,8 @@ impl NativeReadRuntimeHandle {
         Ok(self.serve_verified(Some(self.bind_verified_request(fact))))
     }
 }
+
+// Unactivated single-call composition; existing verification stays unchanged.
+#[allow(dead_code)]
+#[path = "read_combined_configured_dispatch.rs"]
+mod combined_dispatch;
