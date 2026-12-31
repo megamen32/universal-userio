@@ -1,5 +1,5 @@
-//! Private proof for seven existing configured-service ordinary owner metadata
-//! GET paths only. No public receiver, other target, or fallback principal.
+//! Private proof for configured-service ordinary exact owner GET paths.
+//! Metadata plus the existing verified owner-bound conversation list. No public receiver, other target, or fallback principal.
 //! The request proof is minted by actual verification, not by caller identity,
 //! inferred scope, or lack of a refusal.
 use super::{NativeReadReply, NativeReadRuntimeHandle, VerifiedRawReadFact};
@@ -9,14 +9,14 @@ use crate::{
     configured_owner_principal::VerifiedConfiguredOwner,
     http_credential_dispatch::ObservedHttpCredential,
     principal_resolution::{PrincipalOrigin, ResolvedPrincipal},
-    private_read_target::parse_read_target,
+    private_read_target::{parse_read_target, ParsedReadTarget},
     verified_read_admission::{VerifiedCapabilityMask, VerifiedOwnerTarget, VerifiedReadDecision},
     AdmittedOwner, ReadStore,
 };
 use serde_json::json;
 
-/// Closed exact origin-form metadata target; no path/query/caller-supplied
-/// owner or scope can select another operation.
+/// Closed origin-form metadata and conversation-list targets. Only the
+/// conversation list accepts query pairs, never a caller-selected owner.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ConfiguredMetadataTarget {
     Reading,
@@ -26,6 +26,7 @@ enum ConfiguredMetadataTarget {
     Context,
     ConnectionPrincipal,
     IncomingWebhookStatus,
+    Conversations,
 }
 
 impl ConfiguredMetadataTarget {
@@ -38,6 +39,8 @@ impl ConfiguredMetadataTarget {
             "/v1/preferences/context" => Some(Self::Context),
             "/v1/connection-principal" => Some(Self::ConnectionPrincipal),
             "/v1/webhooks/incoming" => Some(Self::IncomingWebhookStatus),
+            "/v1/conversations" => Some(Self::Conversations),
+            _ if raw_target.starts_with("/v1/conversations?") => Some(Self::Conversations),
             _ => None,
         }
     }
@@ -51,22 +54,37 @@ impl ConfiguredMetadataTarget {
             Self::Context => "/v1/preferences/context",
             Self::ConnectionPrincipal => "/v1/connection-principal",
             Self::IncomingWebhookStatus => "/v1/webhooks/incoming",
+            Self::Conversations => "/v1/conversations",
         }
     }
 
-    fn verified_owner_target(self) -> Option<VerifiedOwnerTarget<'static>> {
+    fn matches_raw(self, raw_target: &str, parsed: &ParsedReadTarget<'_>) -> bool {
+        if parsed.path != self.raw_target() {
+            return false;
+        }
+        // Legacy list consumes the parsed query under the verified owner.
+        // All other metadata still requires a literal, query-free target.
+        self == Self::Conversations
+            || (raw_target == self.raw_target() && parsed.decoded_query.is_empty())
+    }
+
+    fn verified_owner_target<'r>(
+        self,
+        query: &'r [(&'r str, &'r str)],
+    ) -> Option<VerifiedOwnerTarget<'r>> {
         match self {
             Self::Reading => Some(VerifiedOwnerTarget::ReadingPreference { query: &[] }),
             Self::Ai => Some(VerifiedOwnerTarget::AiPreference { query: &[] }),
             Self::Capabilities => Some(VerifiedOwnerTarget::CapabilityPreferences { query: &[] }),
             Self::Send => Some(VerifiedOwnerTarget::SendPreference { query: &[] }),
             Self::Context => Some(VerifiedOwnerTarget::ContextPreference { query: &[] }),
+            Self::Conversations => Some(VerifiedOwnerTarget::Conversations { query }),
             Self::ConnectionPrincipal | Self::IncomingWebhookStatus => None,
         }
     }
 }
 
-// The opt-in raw transport accepts only explicitly reviewed metadata. Context
+// The opt-in raw transport accepts only explicitly reviewed targets. Context
 // uses the existing same-store owner proof and retained public startup labels;
 // no model call, credential projection or new readiness signal.
 #[cfg(feature = "raw-http-transport")]
@@ -79,7 +97,8 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Send
             | ConfiguredMetadataTarget::Context
             | ConfiguredMetadataTarget::ConnectionPrincipal
-            | ConfiguredMetadataTarget::IncomingWebhookStatus,
+            | ConfiguredMetadataTarget::IncomingWebhookStatus
+            | ConfiguredMetadataTarget::Conversations,
         ) => true,
         None => false,
     }
@@ -105,6 +124,7 @@ pub(super) struct BoundConfiguredMetadata<'s, 'r> {
     inner: ResolvedPrincipal<ObservedHttpCredential<'s>>,
     capabilities: ObservedMetadataCapabilities,
     raw_target: &'r str,
+    parsed: ParsedReadTarget<'r>,
     target: ConfiguredMetadataTarget,
 }
 
@@ -191,7 +211,7 @@ impl NativeReadRuntimeHandle {
         }
         let target = ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?;
         let parsed = parse_read_target(raw_target).map_err(|_| forbidden())?;
-        if parsed.path != target.raw_target() || !parsed.decoded_query.is_empty() {
+        if !target.matches_raw(raw_target, &parsed) {
             return Err(forbidden());
         }
         if !now.is_finite() {
@@ -257,6 +277,7 @@ impl NativeReadRuntimeHandle {
             inner,
             capabilities,
             raw_target,
+            parsed,
             target,
         })
     }
@@ -274,7 +295,9 @@ impl NativeReadRuntimeHandle {
         &self,
         bound: BoundConfiguredMetadata<'_, '_>,
     ) -> Result<NativeReadReply, NativeReadReply> {
-        if !std::ptr::eq(self, bound.runtime) || bound.raw_target != bound.target.raw_target() {
+        if !std::ptr::eq(self, bound.runtime)
+            || !bound.target.matches_raw(bound.raw_target, &bound.parsed)
+        {
             return Err(forbidden());
         }
         if !bound.inbound.proves_no_inbound_match_for(bound.policy) {
@@ -330,6 +353,11 @@ impl NativeReadRuntimeHandle {
         // the existing crate-private admitted owner. No self-display or
         // other route can reuse that target or substitute owner/mask.
         let owner = AdmittedOwner::from_admission(inner_facts.user_id()).ok_or_else(unavailable)?;
+        // The list decision carries the exact immutable decoded selection
+        // from the original authenticated raw target. The concrete dispatcher
+        // independently decodes that target and compares the same pairs
+        // before requiring read capability and querying this owner.
+        let query = bound.parsed.query_pairs();
         let fact = VerifiedRawReadFact::from_existing_authority(
             "GET",
             bound.raw_target,
@@ -340,7 +368,10 @@ impl NativeReadRuntimeHandle {
                     send: capabilities.send,
                     download: capabilities.download,
                 },
-                target: bound.target.verified_owner_target().ok_or_else(forbidden)?,
+                target: bound
+                    .target
+                    .verified_owner_target(&query)
+                    .ok_or_else(forbidden)?,
             },
         );
         Ok(self.serve_verified(Some(self.bind_verified_request(fact))))

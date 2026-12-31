@@ -117,7 +117,8 @@ fn actual_configured_metadata_requires_verified_identity_and_keeps_read_disabled
         "/v1/preferences/%72eading",
         "/v1/preferences/unknown",
         "/v1/workspace/events",
-        "/v1/conversations",
+        "/v1/conversations/",
+        "/v1/conversations/same",
         "/v1/accounts",
     ] {
         let reply = runtime
@@ -335,6 +336,8 @@ fn configured_raw_transport_keeps_exact_metadata_targets() {
         CONTEXT_ROUTE,
         PRINCIPAL_ROUTE,
         "/v1/webhooks/incoming",
+        "/v1/conversations",
+        "/v1/conversations?source=telegram",
     ] {
         assert!(super::super::configured_metadata_target_supported(target));
     }
@@ -343,6 +346,8 @@ fn configured_raw_transport_keeps_exact_metadata_targets() {
         "/v1/preferences/context?",
         "/v1/accounts",
         "/v1/workspace/events",
+        "/v1/conversations/same",
+        "/v1/%63onversations",
     ] {
         assert!(!super::super::configured_metadata_target_supported(target));
     }
@@ -412,5 +417,45 @@ fn configured_webhook_receipt_refuses_changed_owner_before_projection() {
     let reply = runtime.serve_private_configured_metadata(ticket);
     assert_eq!(reply.status, 503);
     assert!(!reply.body.to_string().contains("foreign"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn configured_conversation_bound_query_refuses_stale_read_or_owner() {
+    let fixture = Fixture::new();
+    let path = configured_fixture(&fixture, "configured-conversation-query.sqlite");
+    let selection = selected(path.to_str().unwrap(), None);
+    let runtime =
+        compose_read_runtime(&selection, Some(proof(&selection, &path, None, None))).unwrap();
+    let policy = fictional_auth_startup("fictional-configured-reading", "").unwrap();
+    let target = "/v1/conversations?source=telegram&conversation_ids=same";
+    let stale = runtime
+        .verify_private_configured_metadata(&policy, "GET", target, &HEADER, 10.0)
+        .unwrap();
+    // A read-disabled ticket cannot turn into a read grant when the retained
+    // preference changes after verification.
+    let edit = Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(runtime.serve_private_configured_metadata(stale).status, 503);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let stale = runtime
+        .verify_private_configured_metadata(&policy, "GET", target, &HEADER, 10.0)
+        .unwrap();
+    let edit = Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE settings SET value='fictional-other-owner' WHERE key='service_owner_user_id'",
+        [],
+    )
+    .unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(runtime.serve_private_configured_metadata(stale).status, 503);
     assert_eq!(fs::read(&path).unwrap(), before);
 }

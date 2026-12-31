@@ -593,3 +593,130 @@ fn real_dispatch_preserves_metadata_probe_fallback_and_foreign_receipt_refusal()
     drop(transport);
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn raw_conversation_list_retains_owner_query_and_actual_read_policy() {
+    let f = Fixture::new();
+    let path = configured_fixture(&f, "raw-configured-conversations.sqlite");
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    // Same toy collision/preview/policy facts as the legacy list fixture,
+    // with the actual startup schema's additional required columns.
+    edit.execute_batch(
+        "INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,
+           identity_id,updated_at,account_ref,peer_id,conversation_kind) VALUES
+           ('fictional-configured-owner','same','own-same','route','telegram','local','fixture-id',2,'telegram:10','20','direct'),
+           ('fictional-configured-owner','other-account','own-other','route','telegram','local-other',NULL,98,'telegram:11','21','group'),
+           ('fictional-other-owner','same','other-same','route','telegram','foreign',NULL,900,'telegram:10','20','direct'),
+           ('fictional-other-owner','foreign-only','other-only','route','telegram','foreign-only',NULL,901,'telegram:999','22','direct');
+         INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) VALUES
+           ('fictional-configured-owner','telegram','m','same','local','[image]',3),
+           ('fictional-configured-owner','telegram','earlier','same','local','actual fixture text 😀',1),
+           ('fictional-configured-owner','telegram','other','other-account','local-other','local other account',97),
+           ('fictional-other-owner','telegram','m','same','foreign','foreign content',900),
+           ('fictional-other-owner','telegram','other','foreign-only','foreign-only','foreign account content',901);
+         INSERT INTO telegram_read_state(user_id,account_ref,peer_id,unread_count,unread_observed_at) VALUES
+           ('fictional-configured-owner','telegram:10','20',2,3.5),
+           ('fictional-other-owner','telegram:10','20',99,900.5);
+         INSERT INTO contact_names(user_id,source,sender,name,is_explicit,updated_at) VALUES
+           ('fictional-configured-owner','telegram','local','Fixture display',1,0),
+           ('fictional-other-owner','telegram','foreign','Foreign display',1,0);
+         INSERT INTO workspace_chat_rules(user_id,conversation_id,action,reason,created_at,updated_at) VALUES
+           ('fictional-configured-owner','same','allow','fixture rule',0,0),
+           ('fictional-other-owner','same','ignore','foreign rule',0,0);
+         INSERT INTO user_preferences VALUES
+           ('fictional-configured-owner','workspace_policy_revision','7',0),
+           ('fictional-other-owner','workspace_policy_revision','99',0);",
+    ).unwrap();
+    drop(edit);
+    let read = select_startup(|name| match name {
+        "USERIO_DB_PATH" => Some(path.as_os_str().to_owned()),
+        "USERIO_RELEASE_FILE" | "USERIO_AI_MODEL" | "USERIO_AI_IMAGE_MODEL" => None,
+        _ => panic!("unexpected fictional selector"),
+    })
+    .unwrap();
+    let auth = fictional_auth_startup("fictional-native-raw", "").unwrap();
+    let runtime = fictional_pair(read, auth)
+        .unwrap()
+        .open_combined_read_runtime()
+        .unwrap();
+    let transport = NativeConfiguredMetadataTransport { runtime };
+    let other_f = Fixture::new();
+    let (other, _) = fixture(&other_f);
+    let good = format!("Authorization: {AUTH}\r\n");
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/private_read_http_list.json"
+    ))
+    .unwrap();
+    let case = &reference["cases"][0];
+    let route = format!("/v1/conversations?{}", case["raw_query"].as_str().unwrap());
+    // Resource list checks read before query validity, unlike self metadata.
+    let before = fs::read(&path).unwrap();
+    let req = request(
+        &transport,
+        "GET",
+        "/v1/conversations?conversation_ids=",
+        &good,
+    )
+    .unwrap();
+    let denied = transport.serve_received(req).unwrap();
+    assert_eq!(denied.status, 403);
+    assert_eq!(denied.body, json!({"error":"read_capability_disabled"}));
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let edit = rusqlite::Connection::open(&path).unwrap();
+    edit.execute(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'",
+        [],
+    ).unwrap();
+    drop(edit);
+    let before = fs::read(&path).unwrap();
+    for target in [
+        route.clone(),
+        format!("{route}&owner=fictional-other-owner"),
+        "/v1/conversations?source=&source=%20Telegram%20&source=foreign&account_ref=telegram%3A10&conversation_ids=same".to_owned(),
+    ] {
+        let req = request(&transport, "GET", &target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, case["python_response"]["body"]);
+        assert!(!reply.body.to_string().contains("foreign"));
+    }
+    for target in [
+        "/v1/conversations?conversation_ids=foreign-only",
+        "/v1/conversations?account_ref=telegram%3A999",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        assert_eq!(
+            transport.serve_received(req).unwrap().body,
+            json!({"conversations":[]})
+        );
+    }
+    for target in [
+        "/v1/conversations?conversation_ids=",
+        "/v1/conversations?conversation_ids=same&conversation_ids=foreign-only",
+        "/v1/conversations?conversation_ids=invalid%20id",
+    ] {
+        let req = request(&transport, "GET", target, &good).unwrap();
+        let reply = transport.serve_received(req).unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body, json!({"error":"invalid conversation_ids"}));
+    }
+    for headers in ["Authorization: Bearer fictional-other\r\n", ""] {
+        let req = request(&transport, "GET", &route, headers).unwrap();
+        assert_eq!(transport.serve_received(req).unwrap().status, 503);
+    }
+    let req = request(&transport, "POST", &route, &good).unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status, 403);
+    let req = request(&transport, "GET", &route, &good).unwrap();
+    assert_eq!(other.serve_received(req).unwrap().status, 403);
+    for alias in [
+        "/v1/%63onversations?source=telegram",
+        "/v1/conversations/",
+        "/v1/conversations/same",
+    ] {
+        let req = request(&transport, "GET", alias, &good).unwrap();
+        assert!(transport.serve_received(req).is_none());
+    }
+    drop(transport);
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

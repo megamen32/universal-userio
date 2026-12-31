@@ -73,6 +73,7 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
     // One bounded raw request and one JSON response; only the private exact
     // primary POST may read its retained body after admission checks. Never
     // reuse or pipeline the connection.
+    // The existing owner list bounds row count and previews for GET.
     if stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .is_ok()
