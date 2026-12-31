@@ -307,6 +307,11 @@ def check_activated_primary(binary: Path) -> None:
             preference_post(send,{"enabled":True},403,{"Authorization":"Bearer fictional-readonly"})
             assert preference_post(caps,{"capabilities":{"subscribe":True,"send":True}},200)=={"capabilities":{"read":True,"subscribe":True,"download":True,"send":True}}
             preference_post(send,{"enabled":False},403,{"Cookie":value,"Origin":"https://fictional.invalid"})
+            # Actual raw direct ordinary detail (separate from MCP envelope).
+            status,loc,ck,body=web_lifecycle("GET","/v1/conversations/nonexistent",{"Cookie":value})
+            assert (status,loc,ck,json.loads(body))==(404,None,None,{"error":"conversation not found"})
+            assert web_lifecycle("GET","/v1/conversations/nonexistent",{"Authorization":"Bearer fictional-readonly"})[0]==404
+            assert web_lifecycle("GET","/v1/conversations/nonexistent",{"Authorization":"Bearer fictional-wrong"})[0] in (401,503)
             session_digest=hashlib.sha256(session.encode()).digest()
 
             def configured_get(path,expected,auth="fictional-stage-service"):

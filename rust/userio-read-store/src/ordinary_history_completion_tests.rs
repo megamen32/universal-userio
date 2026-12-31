@@ -501,3 +501,18 @@ fn actual_primary_conversation_get_ordinary_complete_and_owner_expiry() {
         json!({"ok":true,"conversation":null})
     );
 }
+
+#[test]
+fn actual_ordinary_http_shape_uses_only_completed_stored_effects() {
+    let store=fixture();
+    let owner=AdmittedOwner::from_admission("owner-a").unwrap();
+    let cases:Value=serde_json::from_str(include_str!("../tests/fixtures/ordinary_history_completion.json")).unwrap();
+    let expected=cases.as_array().unwrap().iter().find(|case|case["id"]=="max-group").unwrap()["body"].clone();
+    let mut actual=direct_http_ordinary_projection(&store,&owner,"max-group").unwrap().unwrap();
+    assert!(actual.as_object_mut().unwrap().remove("drafts").is_some());
+    assert_eq!(actual,expected);
+    assert!(direct_http_ordinary_projection(&store,&owner,"foreign-only").unwrap().is_none());
+    assert!(direct_http_ordinary_projection(&store,&owner,"tg%2Fdetail").is_err());
+    assert!(direct_http_ordinary_projection(&store,&owner,"matrix-audio").is_err());
+    assert!(direct_http_ordinary_projection(&store,&owner,"phone").is_err());
+}
