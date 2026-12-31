@@ -75,6 +75,7 @@ fn tool_manifest(
         PrimaryReadTool::Triage,
         PrimaryReadTool::ProfileShareList,
         PrimaryReadTool::ProfileShareAudit,
+        PrimaryReadTool::DiagnosticRead,
     ];
     // Existing stored channel operations currently implement only strict
     // partial argument subsets; don't advertise those wider legacy schemas

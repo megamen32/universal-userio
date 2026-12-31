@@ -54,6 +54,15 @@ pub(super) fn read_primary_body(
                     store.owner_primary_profile_audit_in_snapshot(&owner, &snapshot, share_id)
                         .map_err(|_| unavailable())?
                 },
+                PrimaryReadTool::DiagnosticRead => {
+                    let id = arguments.get("conversation_id").and_then(Value::as_str).unwrap_or("");
+                    crate::ordinary_stored_history::enrichment::completion::diagnostic_chat_read::
+                        diagnostic_read_in_snapshot(store, &snapshot, &owner, id, current_time()?)
+                        .map_err(|_| unavailable())?
+                        .unwrap_or_else(|| json!({"ok":false,"error":"diagnostic_chat_not_found",
+                            "next_step":"Fix the reported argument and call the same tool again.",
+                            "retry_allowed":true}))
+                },
                 PrimaryReadTool::StoredSmsEvents => {
                     // This is the existing full-personal, dual-observed
                     // read-only snapshot; configured service remains absent
@@ -386,7 +395,13 @@ pub(super) fn read_primary_body(
         } else {
             // Exact legacy required read capability failure; no triage or
             // conversations SQL, selection, provider or content on this branch.
-            json!({"ok":false,"error":"read_capability_disabled"})
+            if matches!(tool, PrimaryReadTool::DiagnosticRead) {
+                json!({"ok":false,"error":"read_capability_disabled",
+                    "next_step":"Use an account or token with the required permission.",
+                    "retry_allowed":false})
+            } else {
+                json!({"ok":false,"error":"read_capability_disabled"})
+            }
         };
         if pair.current_owner(store, current_time()?, Some(tool))? != owner_id {
             return Err(unavailable());

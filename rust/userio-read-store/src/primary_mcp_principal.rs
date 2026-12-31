@@ -73,6 +73,7 @@ impl<'r, 's> PrimaryPrincipalPair<'r, 's> {
                     | PrimaryReadTool::WorkspacePolicyEvaluate
                     | PrimaryReadTool::WorkspacePolicyChatsList
                     | PrimaryReadTool::WorkspacePoll
+                    | PrimaryReadTool::DiagnosticRead
             ),
         }
     }

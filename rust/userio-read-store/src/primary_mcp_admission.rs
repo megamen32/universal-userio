@@ -60,6 +60,7 @@ pub(super) enum PrimaryReadTool {
     RecentConversationsResource,
     ProfileShareList,
     ProfileShareAudit,
+    DiagnosticRead,
     StoredSmsEvents,
 }
 
@@ -93,6 +94,7 @@ impl PrimaryReadTool {
             Some("userio.workspace.poll") => Ok(Self::WorkspacePoll),
             Some("userio.profile_share.list") => Ok(Self::ProfileShareList),
             Some("userio.profile_share.audit") => Ok(Self::ProfileShareAudit),
+            Some("userio.diagnostic.get") => Ok(Self::DiagnosticRead),
             Some("userio.messenger.events") => Ok(Self::StoredSmsEvents),
             _ => Err(forbidden()),
         }
@@ -116,6 +118,7 @@ impl PrimaryReadTool {
             Self::WorkspacePoll => "userio.workspace.poll",
             Self::ProfileShareList => "userio.profile_share.list",
             Self::ProfileShareAudit => "userio.profile_share.audit",
+            Self::DiagnosticRead => "userio.diagnostic.get",
             Self::StoredSmsEvents => "userio.messenger.events",
             Self::UnreadResource | Self::RecentConversationsResource => "resources/read",
         }
@@ -137,6 +140,7 @@ impl PrimaryReadTool {
             Self::Triage | Self::WorkspaceExclusionsList | Self::WorkspacePolicyGet | Self::ProfileShareList => "",
             Self::WorkspaceClaimLog => "event_seq",
             Self::ProfileShareAudit => "share_id",
+            Self::DiagnosticRead => "conversation_id",
             Self::WorkspacePolicyEvaluate => "conversation_id",
             Self::WorkspacePolicyChatsList => "source, account_ref, peer_id, conversation_kind, action, query, limit, offset",
             Self::StoredInbox => "limit, channel, ignored_chats",
@@ -455,6 +459,8 @@ fn finish_private_primary_mcp_pending(
             | PrimaryReadTool::ProfileShareList,
             Some(args),
         ) if args.is_empty() => (),
+        (PrimaryReadTool::DiagnosticRead, Some(args))
+            if args.len() == 1 && args.contains_key("conversation_id") => (),
         (PrimaryReadTool::ProfileShareAudit, Some(args))
             if args.len() == 1 && args.contains_key("share_id") => (),
         (PrimaryReadTool::AccountsAdd, Some(args))
