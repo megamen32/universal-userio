@@ -31,6 +31,7 @@ enum ConfiguredMetadataTarget {
     AnalysisPolicy,
     WorkspaceEvents,
     WorkspaceClaimLog,
+    AutoReplyRules,
     WorkspacePreflight,
     Inbox,
     SourceCursor,
@@ -53,6 +54,7 @@ impl ConfiguredMetadataTarget {
             "/v1/conversations" => Some(Self::Conversations),
             "/v1/workspace/events" => Some(Self::WorkspaceEvents),
             "/v1/inbox" => Some(Self::Inbox),
+            "/v1/auto-replies" => Some(Self::AutoReplyRules),
             "/v1/accounts" => Some(Self::Accounts),
             "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
@@ -61,6 +63,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/workspace/claims/") => Some(Self::WorkspaceClaimLog),
             _ if raw_target.starts_with("/v1/workspace/preflight/") => Some(Self::WorkspacePreflight),
             _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
+            _ if raw_target.starts_with("/v1/auto-replies?") => Some(Self::AutoReplyRules),
             _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
@@ -91,6 +94,7 @@ impl ConfiguredMetadataTarget {
             Self::WorkspaceClaimLog => "/v1/workspace/claims/",
             Self::WorkspacePreflight => "/v1/workspace/preflight/",
             Self::Inbox => "/v1/inbox",
+            Self::AutoReplyRules => "/v1/auto-replies",
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
@@ -121,6 +125,7 @@ impl ConfiguredMetadataTarget {
             Self::Conversations
                 | Self::WorkspaceEvents
                 | Self::Inbox
+                | Self::AutoReplyRules
                 | Self::Accounts
                 | Self::SecretaryJobs
                 | Self::Runtime
@@ -152,6 +157,7 @@ impl ConfiguredMetadataTarget {
             | Self::WorkspaceClaimLog
             | Self::WorkspacePreflight
             | Self::Inbox
+            | Self::AutoReplyRules
             | Self::SourceCursor
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
@@ -179,6 +185,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::WorkspacePreflight
             | ConfiguredMetadataTarget::Inbox
+            | ConfiguredMetadataTarget::AutoReplyRules
             | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob
@@ -479,6 +486,11 @@ impl NativeReadRuntimeHandle {
         // Self-display reports this exact verified identity but cannot
         // manage connections, irrespective of the observed read setting.
         // It never constructs an admitted resource-owner capability.
+        if bound.target==ConfiguredMetadataTarget::AutoReplyRules {
+            // Existing personal-login-only settings surface; a configured
+            // service identity receives the legacy refusal even if read is on.
+            return Ok(NativeReadReply{status:403,body:json!({"error":"personal_login_required"})}.into());
+        }
         if bound.target == ConfiguredMetadataTarget::ConnectionPrincipal {
             return Ok(NativeReadReply {
                 status: 200,
@@ -742,6 +754,17 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if selected_target==ConfiguredMetadataTarget::AutoReplyRules {
+            // Direct stored/web principal already admitted by the actual
+            // staged REST verifier. Legacy does not add a resource read gate
+            // for this personal settings list.
+            let store=self.service.store();
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            let body=crate::auto_reply_schema::auto_reply_rules_in_snapshot(&snapshot,owner)
+                .map_err(|_|unavailable())?;
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(NativeReadReply{status:200,body}.into());
+        }
         if selected_target==ConfiguredMetadataTarget::Inbox {
             if !capabilities.read {
                 return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());

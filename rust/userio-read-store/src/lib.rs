@@ -18,6 +18,8 @@ mod workspace_batches_base_schema;
 // Private fixed empty claim/log schema only; no claims or activation.
 #[allow(dead_code)]
 mod workspace_claims_base_schema;
+#[path = "auto_reply_schema.rs"]
+mod auto_reply_schema;
 // Private proven negative-only workspace migration subset; no marker or grant.
 #[allow(dead_code)]
 mod workspace_policy_negative_migration;

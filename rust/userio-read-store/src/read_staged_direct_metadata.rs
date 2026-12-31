@@ -64,6 +64,7 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::Inbox
+            | ConfiguredMetadataTarget::AutoReplyRules
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::Runtime
     )

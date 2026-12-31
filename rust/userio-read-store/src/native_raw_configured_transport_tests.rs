@@ -3303,3 +3303,30 @@ fn actual_direct_rest_inbox_first_raw_channel_exact_owner() {
     assert_eq!(disabled.status,403);
     assert_eq!(fs::read(&path).unwrap(),before);
 }
+
+#[test]
+fn actual_direct_rest_auto_reply_rules_personal_only_no_read_gate() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let mut db=rusqlite::Connection::open(&path).unwrap();
+    let tx=db.transaction().unwrap();
+    crate::auto_reply_schema::stage_auto_reply_schema(&tx).unwrap();
+    tx.execute_batch("INSERT OR REPLACE INTO user_preferences VALUES('fictional-other-owner','capability:read','0',0),('fictional-configured-owner','capability:read','1',0);INSERT INTO auto_reply_rules VALUES('fictional-other-owner','own-b','chat','keyword','hello','','reply',1,0,2,1,1),('fictional-other-owner','own-a','chat','regex','x','','reply2',0,1,1,1,1),('fictional-configured-owner','foreign','chat','keyword','private','','foreign reply',1,0,1,1,1);").unwrap();
+    tx.commit().unwrap();drop(db);
+    let before=fs::read(&path).unwrap();
+    let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
+    let (runtime,policy)=runtime.retained_pair();
+    let headers=[("Authorization","Bearer fixture-primary-full"),("Host","127.0.0.1:8123")];
+    let reply=runtime.serve_stage_raw_request(policy,"GET","/v1/auto-replies",&headers);
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body["rules"].as_array().unwrap().len(),2);
+    assert_eq!(reply.body["rules"][0]["id"],"own-a");
+    assert_eq!(reply.body["rules"][1]["id"],"own-b");
+    assert_eq!(reply.body["capabilities"]["chatgpt_live"],false);
+    assert!(!reply.body.to_string().contains("foreign reply"));
+    let service=runtime.serve_stage_raw_request(policy,"GET","/v1/auto-replies",&[("Authorization",AUTH),("Host","127.0.0.1:8123")]);
+    assert_eq!(service.status,403);
+    assert_eq!(service.body,json!({"error":"personal_login_required"}));
+    assert_eq!(fs::read(&path).unwrap(),before);
+}
