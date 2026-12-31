@@ -16,6 +16,9 @@ pub(super) mod raw_http_head;
 #[path="native_raw_password_login.rs"]
 mod password_login;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="native_raw_web_session.rs"]
+mod web_session_login;
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_self_principal.rs"]
 mod self_principal;
 use raw_http_head::{
@@ -247,7 +250,7 @@ impl NativeConfiguredMetadataTransport {
             TransportRuntime::Read(_)=>unavailable(),
             #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
             TransportRuntime::Staged{primary,..}=>match primary.try_borrow_mut() {
-                Ok(mut stage)=>stage.with_primary(|store,writer|password_login::serve_web_session(pending,store,writer)).unwrap_or_else(|_|unavailable()),
+                Ok(mut stage)=>stage.with_primary(|store,writer|web_session_login::serve_web_session(pending,store,writer)).unwrap_or_else(|_|unavailable()),
                 Err(_)=>unavailable(),
             },
         }
