@@ -90,3 +90,4 @@ include!("private_path_writer_wal_staged_raw_max_history_tests.rs");
 include!("private_path_writer_wal_staged_raw_yandex_history_tests.rs");
 include!("private_path_writer_wal_staged_raw_help_tests.rs");
 include!("private_path_writer_wal_staged_raw_account_shell_tests.rs");
+include!("private_path_writer_wal_staged_raw_source_cursor_tests.rs");
