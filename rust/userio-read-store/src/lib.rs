@@ -121,6 +121,9 @@ mod summary_anchor_order;
 // Private empty search document/FTS structure; no markers or activation.
 #[allow(dead_code)]
 mod search_document_base_schema;
+// Private fixed empty semantic V1 schema only, no vectors or activation.
+#[allow(dead_code)]
+mod semantic_v1_base_schema;
 // Private existing contact document triggers; no initial population or activation.
 #[allow(dead_code)]
 mod contact_search_triggers;
