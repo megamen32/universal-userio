@@ -13,6 +13,12 @@ pub(in crate::configured_owner_principal) enum SelectedPageCursor<'a> {
         prior: Option<&'a str>,
         candidate: Option<&'a str>,
     },
+    /// Exact selected initial empty mailbox observation, never a normal
+    /// message-page UID candidate. Only the sealed provider chooses this.
+    GmailEmptyInitial {
+        prior: Option<&'a str>,
+        candidate: &'a str,
+    },
 }
 #[derive(Clone, PartialEq)]
 struct CursorState {
@@ -57,6 +63,42 @@ fn gmail_value(raw: &str) -> Option<(u32, u32)> {
     let (v, n) = raw.split_once(':')?;
     Some((uid(v)?, uid(n)?))
 }
+// The actual retained IMAP observation accepts stored UID zero. Candidate
+// message IDs themselves remain strictly positive/canonical.
+fn gmail_position(raw: &str) -> Option<u32> {
+    if raw.is_empty() {
+        Some(0)
+    } else if raw.bytes().all(|b| b.is_ascii_digit()) {
+        raw.parse().ok()
+    } else {
+        None
+    }
+}
+fn gmail_prior(prior: Option<&str>, validity: u32) -> Result<(bool, u32), InboundWriteError> {
+    use InboundWriteError::Scope;
+    let Some(raw) = prior else {
+        return Ok((true, 0));
+    };
+    let (stored_epoch, stored_uid) = raw.split_once(':').unwrap_or(("", raw));
+    let epoch = if stored_epoch.is_empty() {
+        None
+    } else {
+        Some(
+            gmail_position(stored_epoch)
+                .filter(|v| *v > 0)
+                .ok_or(Scope)?,
+        )
+    };
+    let changed = epoch.is_some_and(|v| v != validity);
+    // Legacy/new selected IMAP observation ignores the old UID when the
+    // server proves a new UIDVALIDITY epoch; no invented prior position.
+    let position = if changed {
+        0
+    } else {
+        gmail_position(stored_uid).ok_or(Scope)?
+    };
+    Ok((changed, position))
+}
 pub(super) fn prepare_cursor(
     db: &Connection,
     owner: &str,
@@ -93,19 +135,8 @@ pub(super) fn prepare_cursor(
         ) => {
             if let Some(value) = candidate {
                 let (validity, last_uid) = gmail_value(value).ok_or(Scope)?;
-                let old = match prior.filter(|s| !s.is_empty()) {
-                    None => None,
-                    Some(s) if s.contains(':') => {
-                        Some(gmail_value(s).map(|(v, n)| (Some(v), n)).ok_or(Scope)?)
-                    }
-                    Some(s) => Some((None, uid(s).ok_or(Scope)?)),
-                };
-                if old.is_some_and(|(v, n)| (v.is_none() || v == Some(validity)) && last_uid < n) {
-                    return Err(Scope);
-                }
-                if old.is_some_and(|(v, _)| v.is_some() && v != Some(validity))
-                    && rows.iter().any(|r| !r.message.reconciliation)
-                {
+                let (initial, position) = gmail_prior(prior, validity)?;
+                if last_uid < position || rows.iter().any(|r| r.message.reconciliation != initial) {
                     return Err(Scope);
                 }
                 let prefix = format!("{account_ref}:");
@@ -127,6 +158,23 @@ pub(super) fn prepare_cursor(
                 format!("source_cursor:{account_ref}"),
                 prior,
                 candidate.map(str::to_owned),
+            )
+        }
+        (
+            SelectedIngressAccount::Gmail { account_ref, .. },
+            SelectedPageCursor::GmailEmptyInitial { prior, candidate },
+        ) => {
+            let (epoch, raw_uid) = candidate.split_once(':').ok_or(Scope)?;
+            let validity = uid(epoch).ok_or(Scope)?;
+            let last_uid = gmail_position(raw_uid).ok_or(Scope)?;
+            let (initial, _) = gmail_prior(prior, validity)?;
+            if !rows.is_empty() || !initial || last_uid != 0 || raw_uid != "0" {
+                return Err(Scope);
+            }
+            (
+                format!("source_cursor:{account_ref}"),
+                prior,
+                Some(candidate.to_owned()),
             )
         }
         _ => return Err(Scope),
