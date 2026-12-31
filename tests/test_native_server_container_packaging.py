@@ -493,7 +493,7 @@ def test_optional_provider_actual_historical_context_gate(tmp_path):
     for relative in (*runtime_release._REQUIRED_PATHS, CORE_MARKER, MARKER, *paths):
         write(root,relative)
     before=commit(root,"provider sources without optional native link")
-    with patch.object(container_release,"ROOT",root), patch.object(container_release,"_dispatcher_input",lambda:(b"fixture","fixture-sha")), patch.dict(sys.modules,{"runtime_release":runtime_release}):
+    with patch.object(container_release,"ROOT",root), patch.dict(sys.modules,{"runtime_release":runtime_release}):
         old=runtime_release.build_manifest(root,revision=before,container_native=True)
         old_context=tmp_path/"old.tar"
         container_release.build_context(old_context,revision=before)
