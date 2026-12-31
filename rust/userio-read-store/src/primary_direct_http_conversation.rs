@@ -215,15 +215,16 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
         // admitted transaction. No fabricated MCP credential or tool receipt.
         stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
             .map_err(|_| unavailable())?;
-        // A selected v1 archive lookup shares the actual immediate writer
+        // A selected phone archive lookup shares the actual immediate writer
         // transaction with the durable claim and scoped live-message check.
-        // Old/unproven archive ownership is unavailable; no fabricated
+        // Only exact claim-free historical SSH receipts may supply metadata;
+        // unproven ownership is unavailable, no fabricated
         // recording absence or path authority.
         let mut phone_audio=Vec::new();
         if let (Some(id),Some(page))=(phone.as_deref(),before_phone.as_ref()){
             for (position,message) in page["messages"].as_array().ok_or_else(unavailable)?.iter().enumerate(){
                 if let Some(audio)=crate::call_audio_projection::read_history_recording_if_possible("phone",message,||
-                    crate::phone_archive_read::read_v1_recording(&tx,&owner,id,message)).map_err(|_|unavailable())?{
+                    crate::phone_archive_read::read_history_recording(&tx,&owner,id,message)).map_err(|_|unavailable())?{
                     phone_audio.push((position,audio));
                 }
             }
@@ -237,7 +238,7 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
                 let detail=crate::ordinary_stored_history::enrichment::completion::direct_local_created_projection_in_snapshot(&tx,&owner,id).map_err(|_|unavailable())?.ok_or_else(unavailable)?;
                 for(position,message) in detail["messages"].as_array().ok_or_else(unavailable)?.iter().enumerate(){
                     if let Some(audio)=crate::call_audio_projection::read_history_recording_if_possible("phone",message,||
-                        crate::phone_archive_read::read_v1_recording(&tx,&owner,id,message)).map_err(|_|unavailable())?{
+                        crate::phone_archive_read::read_history_recording(&tx,&owner,id,message)).map_err(|_|unavailable())?{
                         phone_audio.push((position,audio));
                     }
                 }

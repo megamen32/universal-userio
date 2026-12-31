@@ -1,5 +1,5 @@
-//! Actual read-only phone v1 archive, using the existing durable global
-//! claim and exact live owner/message coordinates held in an immediate tx.
+//! Actual read-only phone archive observations. V1 uses the existing durable
+//! global claim and exact live owner/message coordinates held in an immediate tx.
 //! No legacy receipt upgrade, raw PCM output, provider or arbitrary path.
 use crate::{
     call_audio_projection::{project_verified_call_audio, OwnedAudioScope, VerifiedAudioMetadata},
@@ -248,6 +248,43 @@ fn read_v1_from_root(
 ) -> Result<Value, ArchiveReadError> {
     Ok(observe_v1_from_root(tx, owner, conversation, message, root, host)?.metadata)
 }
+fn current_phone_archive_message<'m>(
+    tx: &Transaction<'_>,
+    owner: &AdmittedOwner<'_>,
+    conversation: &str,
+    message: &'m Value,
+) -> Result<
+    (
+        crate::conversation_identity::ConversationIdentity,
+        &'m str,
+        &'m str,
+    ),
+    ArchiveReadError,
+> {
+    if tx.is_autocommit() {
+        return Err(ArchiveReadError);
+    }
+    let current = lookup_conversation_identity(tx, owner, conversation)
+        .map_err(|_| ArchiveReadError)?
+        .ok_or(ArchiveReadError)?;
+    let call = message["sender"]
+        .as_str()
+        .filter(|s| canonical_call_id(s))
+        .ok_or(ArchiveReadError)?;
+    let id = message["message_id"].as_str().ok_or(ArchiveReadError)?;
+    let live=tx.query_row("SELECT sender,body,direction,received_at FROM messages WHERE user_id=?1 AND conversation_id=?2 AND source='phone' AND message_id=?3 AND deleted_at IS NULL",params![owner.user_id(),current.id,id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,f64>(3)?))).map_err(|_|ArchiveReadError)?;
+    if current.source != "phone"
+        || message["source"].as_str() != Some(current.source.as_str())
+        || live.0 != call
+        || message["body"].as_str() != Some(live.1.as_str())
+        || message["direction"].as_str() != Some(live.2.as_str())
+        || message["received_at"].as_f64() != Some(live.3)
+    {
+        return Err(ArchiveReadError);
+    }
+    Ok((current, call, id))
+}
+
 fn observe_v1_from_root(
     tx: &Transaction<'_>,
     owner: &AdmittedOwner<'_>,
@@ -256,12 +293,7 @@ fn observe_v1_from_root(
     root: &File,
     host: &str,
 ) -> Result<ObservedArchive, ArchiveReadError> {
-    if tx.is_autocommit() {
-        return Err(ArchiveReadError);
-    }
-    let current = lookup_conversation_identity(tx, owner, conversation)
-        .map_err(|_| ArchiveReadError)?
-        .ok_or(ArchiveReadError)?;
+    let (current, call, id) = current_phone_archive_message(tx, owner, conversation, message)?;
     let scope = OwnedAudioScope {
         owner: owner.user_id(),
         conversation_id: &current.id,
@@ -269,19 +301,6 @@ fn observe_v1_from_root(
         account_ref: &current.account_ref,
         peer_ref: &current.peer_id,
     };
-    let call = message["sender"]
-        .as_str()
-        .filter(|s| canonical_call_id(s))
-        .ok_or(ArchiveReadError)?;
-    let id = message["message_id"].as_str().ok_or(ArchiveReadError)?;
-    let live=tx.query_row("SELECT sender,body,direction,received_at FROM messages WHERE user_id=?1 AND conversation_id=?2 AND source='phone' AND message_id=?3 AND deleted_at IS NULL",params![owner.user_id(),current.id,id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,f64>(3)?))).map_err(|_|ArchiveReadError)?;
-    if live.0 != call
-        || message["body"].as_str() != Some(live.1.as_str())
-        || message["direction"].as_str() != Some(live.2.as_str())
-        || message["received_at"].as_f64() != Some(live.3)
-    {
-        return Err(ArchiveReadError);
-    }
     let raw: String = tx
         .query_row(
             "SELECT value FROM settings WHERE key=?1",
@@ -319,6 +338,22 @@ fn observe_v1_from_root(
         Some(&receipt.facts()),
     )
     .map_err(|_| ArchiveReadError)?;
+    finish_phone_archive_observation(
+        root, folder, before, observed, owner, scope, call, id, message,
+    )
+}
+
+fn finish_phone_archive_observation(
+    root: &File,
+    folder: File,
+    before: Metadata,
+    mut observed: Vec<ObservedFile>,
+    owner: &AdmittedOwner<'_>,
+    scope: OwnedAudioScope<'_>,
+    call: &str,
+    id: &str,
+    message: &Value,
+) -> Result<ObservedArchive, ArchiveReadError> {
     let manifest = phone_manifest_facts(
         owner,
         scope,
@@ -384,6 +419,11 @@ fn observe_v1_from_root(
         files: observed,
     })
 }
+#[cfg(feature = "audited-writer-sqlite")]
+#[path = "phone_archive_legacy_history.rs"]
+mod legacy_history;
+#[cfg(feature = "audited-writer-sqlite")]
+pub(crate) use legacy_history::read_history_recording;
 #[path = "phone_archive_stream.rs"]
 mod stream;
 pub use stream::NativePhoneAudioStream;
