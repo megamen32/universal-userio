@@ -597,3 +597,4 @@ mod effect_gate;
 #[cfg(test)]
 #[path = "ordinary_history_completion_tests.rs"]
 mod tests;
+#[path = "diagnostic_chat_read.rs"] pub(crate) mod diagnostic_chat_read;

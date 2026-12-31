@@ -10,7 +10,7 @@ use rusqlite::{
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-const DRAFT_RETENTION_SECONDS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
+pub(crate) const DRAFT_RETENTION_SECONDS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
 
 #[derive(Debug)]
 pub(crate) enum DraftExpiryError {

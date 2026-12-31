@@ -37,6 +37,7 @@ enum ConfiguredMetadataTarget {
     WorkspaceClaimLog,
     AutoReplyRules,
     ProfileShares,
+    DiagnosticChat,
     WorkspacePreflight,
     Inbox,
     SourceCursor,
@@ -64,6 +65,7 @@ impl ConfiguredMetadataTarget {
             "/v1/inbox" => Some(Self::Inbox),
             "/v1/auto-replies" => Some(Self::AutoReplyRules),
             "/v1/profile-shares" => Some(Self::ProfileShares),
+            "/v1/diagnostic/chat" => Some(Self::DiagnosticChat),
             "/v1/accounts" => Some(Self::Accounts),
             "/v1/runtime" => Some(Self::Runtime),
             "/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs),
@@ -77,6 +79,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/inbox?") => Some(Self::Inbox),
             _ if raw_target.starts_with("/v1/auto-replies?") => Some(Self::AutoReplyRules),
             _ if raw_target.starts_with("/v1/profile-shares?") => Some(Self::ProfileShares),
+            _ if raw_target.starts_with("/v1/diagnostic/chat?") => Some(Self::DiagnosticChat),
             _ if raw_target.starts_with("/v1/source-cursors/") => Some(Self::SourceCursor),
             _ if raw_target.starts_with("/v1/accounts?") => Some(Self::Accounts),
             _ if raw_target.starts_with("/v1/runtime?") => Some(Self::Runtime),
@@ -118,6 +121,7 @@ impl ConfiguredMetadataTarget {
             Self::Inbox => "/v1/inbox",
             Self::AutoReplyRules => "/v1/auto-replies",
             Self::ProfileShares => "/v1/profile-shares",
+            Self::DiagnosticChat => "/v1/diagnostic/chat",
             Self::SourceCursor => "/v1/source-cursors/",
             Self::Accounts => "/v1/accounts",
             Self::Runtime => "/v1/runtime",
@@ -158,6 +162,7 @@ impl ConfiguredMetadataTarget {
                 | Self::Inbox
                 | Self::AutoReplyRules
                 | Self::ProfileShares
+                | Self::DiagnosticChat
                 | Self::Accounts
                 | Self::SecretaryJobs
                 | Self::Runtime
@@ -195,6 +200,7 @@ impl ConfiguredMetadataTarget {
             | Self::Inbox
             | Self::AutoReplyRules
             | Self::ProfileShares
+            | Self::DiagnosticChat
             | Self::SourceCursor
             | Self::SecretaryJob
             | Self::SecretaryJobs => None,
@@ -228,6 +234,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::Inbox
             | ConfiguredMetadataTarget::AutoReplyRules
             | ConfiguredMetadataTarget::ProfileShares
+            | ConfiguredMetadataTarget::DiagnosticChat
             | ConfiguredMetadataTarget::SourceCursor
             | ConfiguredMetadataTarget::Accounts
             | ConfiguredMetadataTarget::SecretaryJob

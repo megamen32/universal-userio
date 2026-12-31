@@ -152,6 +152,27 @@ impl NativeReadRuntimeHandle {
             snapshot.commit().map_err(|_| unavailable())?;
             return Ok(reply.into());
         }
+        if selected_target == ConfiguredMetadataTarget::DiagnosticChat {
+            if !capabilities.read {
+                return Ok(NativeReadReply { status: 403, body: json!({"error":"read_capability_disabled"}) }.into());
+            }
+            // parse_qs's default drops blank values; the first nonblank
+            // conversation_id is exact and the caller cannot select its owner.
+            let query = parsed.query_pairs();
+            let id = query.iter().find(|(k,v)| *k=="conversation_id" && !v.is_empty())
+                .map(|(_,v)|*v).unwrap_or("");
+            let store = self.service.store();
+            let snapshot = store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_|unavailable())?.as_secs_f64();
+            let result=crate::ordinary_stored_history::enrichment::completion::diagnostic_chat_read::diagnostic_read_in_snapshot(
+                store,&snapshot,owner,id,now).map_err(|_|unavailable())?;
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(match result {
+                Some(body)=>NativeReadReply {status:200,body},
+                None=>NativeReadReply {status:404,body:json!({"error":"'diagnostic_chat_not_found'"})},
+            }.into());
+        }
         if selected_target == ConfiguredMetadataTarget::ProfileShares {
             // Legacy full-personal metadata display is not a content-read
             // grant and does not depend on the personal read preference.

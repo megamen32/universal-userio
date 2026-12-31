@@ -84,6 +84,29 @@ fn raw_diagnostic_get_matches_virtual_legacy_tail_no_effects() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner'
+      AND key='capability:read'",
+    )
+    .unwrap();
+    drop(db);
+    let configured_before = fs::read(&path).unwrap();
+    let reply = get(target, &configured);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body["title"], "Foreign title");
+    assert_eq!(reply.body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(reply.body["messages"][0]["body"], "foreign-body");
+    assert_eq!(fs::read(&path).unwrap(), configured_before);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO drafts(user_id,id,conversation_id,body,status,created_at)
+      VALUES('fictional-other-owner','fixture-expired','fixture-virtual','synthetic draft','proposed',1)").unwrap();
+    drop(db);
+    let stale = fs::read(&path).unwrap();
+    assert_eq!(get(target, own).status, 503);
+    assert_eq!(fs::read(&path).unwrap(), stale);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DELETE FROM drafts WHERE id='fixture-expired'")
+        .unwrap();
     db.execute_batch("INSERT INTO diagnostic_chats VALUES ('fictional-other-owner','fixture-ordinary',
         'fixture-corrupt-id','fixture-corrupt-actor','mislabeled ordinary','fixture-corrupt-hash');").unwrap();
     drop(db);
