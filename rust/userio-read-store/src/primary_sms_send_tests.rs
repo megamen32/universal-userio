@@ -158,6 +158,21 @@ fn actual_selected_bridge_committed_claim_before_post_and_readback_once() {
         let inner = read
             .observe_configured_owner(policy.match_service(raw).unwrap().unwrap())
             .unwrap();
+        let mut wrong = args();
+        wrong["expected_text"] = json!("changed");
+        assert!(apply_primary_configured_sms_send(
+            &mut writer,
+            &policy,
+            raw,
+            &read,
+            &outer,
+            &inner,
+            &wrong,
+            || 10.
+        )
+        .is_err());
+        assert_eq!(journal(&writer).0, "proposed");
+        assert_eq!(journal(&writer).2, 0);
         let result = apply_primary_configured_sms_send(
             &mut writer,
             &policy,

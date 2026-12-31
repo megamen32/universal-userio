@@ -110,48 +110,67 @@ pub(super) fn execute(
                 apply_primary_configured_approved_replay,
                 draft_error
             );
+            // A failed *read-only historical replay* may enter one
+            // separately selected registered provider. No fallback is
+            // permitted after any send/unknown result.
+            match existing {
+                Ok(value) => return Ok(value),
+                Err(Disabled) => return Err(Disabled),
+                Err(Unavailable) => {}
+            }
             #[cfg(feature = "whatsapp-native-draft-send")]
-            {
-                // A failed *read-only approved replay* may enter the exact
-                // separately selected registered WA effect. No fallback is
-                // permitted after any send/unknown result.
-                match existing {
-                    Ok(value) => return Ok(value),
-                    Err(Disabled) => return Err(Disabled),
-                    Err(Unavailable) => {}
-                }
-                if policy.selected_whatsapp_bridge().is_some() {
-                    return match pair {
-                        PrimaryPrincipalPair::Stored(outer, inner) => {
-                            let bearer =
-                                crate::bearer_header_text::stored_bearer_text(authorization)
-                                    .ok_or(Unavailable)?;
-                            crate::primary_whatsapp_send::apply_primary_stored_whatsapp_send(
-                                writer, policy, bearer, outer, inner, args, clock,
-                            )
-                            .map_err(draft_error)
-                        }
-                        PrimaryPrincipalPair::Configured(outer, inner) => {
-                            crate::primary_whatsapp_send::apply_primary_configured_whatsapp_send(
-                                writer,
-                                policy,
-                                authorization,
-                                store,
-                                outer,
-                                inner,
-                                args,
-                                clock,
-                            )
-                            .map_err(draft_error)
-                        }
-                    };
-                }
-                Err(Unavailable)
+            if policy.selected_whatsapp_bridge().is_some() {
+                return match pair {
+                    PrimaryPrincipalPair::Stored(outer, inner) => {
+                        let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                            .ok_or(Unavailable)?;
+                        crate::primary_whatsapp_send::apply_primary_stored_whatsapp_send(
+                            writer, policy, bearer, outer, inner, args, clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                    PrimaryPrincipalPair::Configured(outer, inner) => {
+                        crate::primary_whatsapp_send::apply_primary_configured_whatsapp_send(
+                            writer,
+                            policy,
+                            authorization,
+                            store,
+                            outer,
+                            inner,
+                            args,
+                            clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                };
             }
-            #[cfg(not(feature = "whatsapp-native-draft-send"))]
-            {
-                existing
+            #[cfg(feature = "sms-native-draft-send")]
+            if policy.selected_sms_gateway().is_some() {
+                return match pair {
+                    PrimaryPrincipalPair::Stored(outer, inner) => {
+                        let bearer = crate::bearer_header_text::stored_bearer_text(authorization)
+                            .ok_or(Unavailable)?;
+                        crate::primary_sms_send::apply_primary_stored_sms_send(
+                            writer, policy, bearer, outer, inner, args, clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                    PrimaryPrincipalPair::Configured(outer, inner) => {
+                        crate::primary_sms_send::apply_primary_configured_sms_send(
+                            writer,
+                            policy,
+                            authorization,
+                            store,
+                            outer,
+                            inner,
+                            args,
+                            clock,
+                        )
+                        .map_err(draft_error)
+                    }
+                };
             }
+            Err(Unavailable)
         }
     }
 }

@@ -10,32 +10,19 @@ use crate::{
     draft_whatsapp_connector_pin::pin_whatsapp_connector_attempt_in_transaction,
     primary_approved_replay::{parse_approved_replay, ApprovedReplayRequest},
     primary_draft_status::read_upload_ids,
+    primary_original_send_state::{
+        commit_receipt, exact_claim, render_receipt, stage_fresh_claim, OriginalClaim as Claim,
+    },
     primary_write_transaction::{
         execute_configured_write, execute_stored_write, PrimaryWriteOperation,
     },
     private_stored_token::VerifiedStoredToken,
     AdmittedOwner, ReadStore,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-struct Claim {
-    owner: String,
-    draft: String,
-    chat: String,
-    body: String,
-    account: String,
-    peer: String,
-    route: String,
-    generation: i64,
-    evidence: String,
-}
-impl Claim {
-    fn attempt(&self) -> String {
-        format!("{}:{}", self.draft, self.generation)
-    }
-}
 enum SendPlan {
     Replay(Value),
     Claim(Claim),
@@ -104,24 +91,15 @@ fn result(
     receipt: &str,
     replay: bool,
 ) -> Result<Value, PrepareTextError> {
-    let presentation = userio_core::command::execute_pure(
-        &json!({"version":1,"request_id":"wa-send","operation":"delivery.present_receipt","input":{"receipt":receipt}}),
-    );
-    if presentation["ok"] != true || presentation["result"]["delivery_status"] != "delivered" {
-        return Err(PrepareTextError::Changed);
-    }
-    let mut response = json!({"ok":true,"draft":{"id":draft,"conversation_id":chat,"body":body,"status":"approved","sent":true,"receipt":receipt},
-       "retry_allowed":false,"receipt":receipt,"channel":"whatsapp","delivery_note":"Sent through the WhatsApp bridge.","replay":replay});
-    response
-        .as_object_mut()
-        .ok_or(PrepareTextError::Changed)?
-        .extend(
-            presentation["result"]
-                .as_object()
-                .ok_or(PrepareTextError::Changed)?
-                .clone(),
-        );
-    Ok(response)
+    render_receipt(
+        draft,
+        chat,
+        body,
+        receipt,
+        "whatsapp",
+        "Sent through the WhatsApp bridge.",
+        replay,
+    )
 }
 
 fn claim_draft(
@@ -203,15 +181,14 @@ fn claim_draft(
     if !valid_scope(&format!("{}:{next}", request.draft_id)) {
         return Err(PrepareTextError::InvalidRequest);
     }
-    let changed=tx.execute("UPDATE main.drafts SET status='sending',sending_at=?1,delivery_state='claimed',schedule_date=NULL,
-      delivery_attempt_generation=delivery_attempt_generation+1,delivery_attempts=0,delivery_next_check_at=?2,
-      delivery_last_checked_at=NULL,delivery_reason='',delivery_evidence_json='{}'
-      WHERE user_id=?3 AND id=?4 AND conversation_id=?5 AND body=?6 AND status='proposed' AND delivery_attempt_generation=0
-      AND approved_at IS NULL AND sending_at IS NULL AND schedule_date IS NULL AND (outbox_receipt IS NULL OR outbox_receipt='')",
-      params![now,now+5.,owner.user_id(),request.draft_id,request.chat,request.body])?;
-    if changed != 1 {
-        return Err(PrepareTextError::Changed);
-    }
+    stage_fresh_claim(
+        tx,
+        owner.user_id(),
+        request.draft_id,
+        request.chat,
+        request.body,
+        now,
+    )?;
     pin_whatsapp_connector_attempt_in_transaction(
         tx,
         owner,
@@ -228,6 +205,7 @@ fn claim_draft(
         |r| r.get(0),
     )?;
     let claim = Claim {
+        source: "whatsapp".to_owned(),
         owner: owner.user_id().to_owned(),
         draft: request.draft_id.to_owned(),
         chat: request.chat.to_owned(),
@@ -253,13 +231,6 @@ fn claim_draft(
     Ok(SendPlan::Claim(claim))
 }
 
-fn exact_claim(db: &Connection, c: &Claim) -> Result<bool, PrepareTextError> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM main.drafts d JOIN main.conversations c ON d.user_id=c.user_id AND d.conversation_id=c.id
-         WHERE d.user_id=?1 AND d.id=?2 AND d.conversation_id=?3 AND d.body=?4 AND d.status='sending' AND d.delivery_state='claimed'
-          AND d.delivery_attempt_generation=?5 AND d.delivery_evidence_json=?6 AND d.approved_at IS NULL AND d.sending_at IS NOT NULL AND d.schedule_date IS NULL
-          AND (d.outbox_receipt IS NULL OR d.outbox_receipt='') AND c.source='whatsapp' AND c.account_ref=?7 AND c.peer_id=?8 AND c.route_id=?9)",
-        params![c.owner,c.draft,c.chat,c.body,c.generation,c.evidence,c.account,c.peer,c.route],|r|r.get(0))?)
-}
 fn valid_receipt(s: &str) -> bool {
     (8..=128).contains(&s.len())
         && s.bytes()
@@ -280,55 +251,8 @@ fn verified_journal_receipt(state: &Value, c: &Claim) -> Option<String> {
     .then(|| receipt.to_owned())
 }
 
-fn commit_receipt(
-    connection: &mut Connection,
-    c: &Claim,
-    receipt: &str,
-    now: f64,
-) -> Result<Value, PrepareTextError> {
-    if !now.is_finite() {
-        return Err(PrepareTextError::Changed);
-    }
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !exact_claim(&tx, c)? {
-        return Err(PrepareTextError::Changed);
-    }
-    let changed=tx.execute("UPDATE main.drafts SET status='approved',approved_at=?1,outbox_receipt=?2,sending_at=NULL,delivery_state='delivered',delivery_next_check_at=NULL
-      WHERE user_id=?3 AND id=?4 AND status='sending' AND delivery_attempt_generation=?5 AND delivery_evidence_json=?6",
-      params![now,receipt,c.owner,c.draft,c.generation,c.evidence])?;
-    if changed != 1 {
-        return Err(PrepareTextError::Changed);
-    }
-    let observed:Option<(String,String,String,i64,String,f64)>=tx.query_row(
-       "SELECT status,delivery_state,outbox_receipt,delivery_attempt_generation,delivery_evidence_json,approved_at FROM main.drafts
-        WHERE user_id=?1 AND id=?2 AND body=?3 AND conversation_id=?4 AND sending_at IS NULL",
-        params![c.owner,c.draft,c.body,c.chat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
-    if observed
-        != Some((
-            "approved".to_owned(),
-            "delivered".to_owned(),
-            receipt.to_owned(),
-            c.generation,
-            c.evidence.clone(),
-            now,
-        ))
-    {
-        return Err(PrepareTextError::Changed);
-    }
-    let response = result(&c.draft, &c.chat, &c.body, receipt, false)?;
-    tx.commit()?;
-    Ok(response)
-}
-
 fn unknown(connection: &mut Connection, c: &Claim) -> Value {
-    // A failed receipt commit leaves the original claim fenced. Never make
-    // a network failure into a not-submitted fact or an approval.
-    if let Ok(tx) = connection.transaction_with_behavior(TransactionBehavior::Immediate) {
-        if let Ok(1)=tx.execute("UPDATE main.drafts SET status='delivery_unknown',delivery_state='unknown',delivery_reason='native_whatsapp_original_unknown'
-          WHERE user_id=?1 AND id=?2 AND status='sending' AND delivery_attempt_generation=?3 AND body=?4 AND conversation_id=?5 AND delivery_evidence_json=?6",
-           params![c.owner,c.draft,c.generation,c.body,c.chat,c.evidence]){let _=tx.commit();}
-    }
-    json!({"ok":false,"error":"delivery_outcome_unknown","retry_allowed":false})
+    crate::primary_original_send_state::unknown(connection, c, "native_whatsapp_original_unknown")
 }
 
 fn selected_still_sendable(db: &Connection, c: &Claim) -> Result<bool, PrepareTextError> {
@@ -380,7 +304,11 @@ fn run_claimed(
     let Some(receipt) = journal.filter(|r| direct.as_ref().is_none_or(|d| d == r)) else {
         return Ok(unknown(connection, &c));
     };
-    match commit_receipt(connection, &c, &receipt, clock()) {
+    let response = match result(&c.draft, &c.chat, &c.body, &receipt, false) {
+        Ok(value) => value,
+        Err(_) => return Ok(unknown(connection, &c)),
+    };
+    match commit_receipt(connection, &c, &receipt, clock(), response) {
         Ok(value) => Ok(value),
         Err(_) => Ok(unknown(connection, &c)),
     }

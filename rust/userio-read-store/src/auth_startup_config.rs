@@ -33,6 +33,8 @@ pub(crate) struct SelectedAuthStartup {
     inbound: InboundStartupSelection,
     #[cfg(feature = "whatsapp-native-draft-send")]
     whatsapp: Option<WhatsappStartup>,
+    #[cfg(feature = "sms-native-draft-send")]
+    sms: Option<SmsStartup>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -143,7 +145,124 @@ fn select_whatsapp_startup(registry: &str, bridge: &str, demo: &str) -> Option<W
     })
 }
 
+#[cfg(feature = "sms-native-draft-send")]
+struct SmsStartup {
+    base: String,
+    token: String,
+    owner: String,
+    account: String,
+}
+#[cfg(feature = "sms-native-draft-send")]
+pub(crate) struct SelectedSmsGateway<'a> {
+    selected: &'a SmsStartup,
+}
+#[cfg(feature = "sms-native-draft-send")]
+impl SelectedSmsGateway<'_> {
+    pub(crate) fn accepts(&self, owner: &str, account: &str) -> bool {
+        self.selected.owner == owner && self.selected.account == account
+    }
+    pub(crate) fn send_once(
+        &self,
+        owner: &str,
+        account: &str,
+        peer: &str,
+        body: &str,
+        key: &str,
+        device: &str,
+    ) -> Result<serde_json::Value, ()> {
+        if !self.accepts(owner, account) {
+            return Err(());
+        }
+        userio_provider_http::sms_text_send::send_sms_text(
+            &self.selected.base,
+            &self.selected.token,
+            peer,
+            body,
+            key,
+            device,
+        )
+        .map_err(|_| ())
+    }
+    pub(crate) fn read_original(
+        &self,
+        owner: &str,
+        account: &str,
+        recipient_hash: &str,
+        body_hash: &str,
+        key: &str,
+        device: &str,
+    ) -> Result<Option<serde_json::Value>, ()> {
+        if !self.accepts(owner, account) {
+            return Err(());
+        }
+        userio_provider_http::sms_original_status::read_original_status(
+            &self.selected.base,
+            &self.selected.token,
+            recipient_hash,
+            body_hash,
+            key,
+            device,
+        )
+        .map_err(|_| ())
+    }
+}
+#[cfg(feature = "sms-native-draft-send")]
+fn select_sms_startup(
+    registry: &str,
+    base: &str,
+    token: &str,
+    gateway_owner: &str,
+    demo: &str,
+) -> Option<SmsStartup> {
+    // Exact local existing sms-reply registration only. No fallback or
+    // inferred default device; explicit same owner of selected gateway.
+    if !demo.trim().is_empty() {
+        return None;
+    }
+    let entries: Vec<serde_json::Value> = serde_json::from_str(registry).ok()?;
+    if entries.len() != 1 {
+        return None;
+    }
+    let entry = entries.first()?.as_object()?;
+    if entry.len() != 3 || entry.get("adapter")?.as_str()? != "sms-reply" {
+        return None;
+    }
+    let owner = entry.get("user_id")?.as_str()?.to_owned();
+    let account = entry.get("account_ref")?.as_str()?.to_owned();
+    if owner.is_empty() || owner != gateway_owner.trim() || !account.starts_with("sms:") {
+        return None;
+    }
+    let base = base.trim().trim_end_matches('/').to_owned();
+    let url = url::Url::parse(&base).ok()?;
+    let token = token.trim().to_owned();
+    if token.is_empty()
+        || token.bytes().any(|b| matches!(b, b'\r' | b'\n'))
+        || !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return None;
+    }
+    Some(SmsStartup {
+        base,
+        token,
+        owner,
+        account,
+    })
+}
+
 impl SelectedAuthStartup {
+    #[cfg(feature = "sms-native-draft-send")]
+    pub(crate) fn selected_sms_gateway(&self) -> Option<SelectedSmsGateway<'_>> {
+        Some(SelectedSmsGateway {
+            selected: self.sms.as_ref()?,
+        })
+    }
+
     #[cfg(feature = "whatsapp-native-draft-send")]
     pub(crate) fn selected_whatsapp_bridge(&self) -> Option<SelectedWhatsappBridge<'_>> {
         Some(SelectedWhatsappBridge {
@@ -204,6 +323,21 @@ pub(crate) fn select_current_process_auth_startup() -> Result<SelectedAuthStartu
             }
         }
     }
+    #[cfg(feature = "sms-native-draft-send")]
+    {
+        let demo = std::env::var_os("USERIO_AIRLOCK_DEMO_USER_ID")
+            .map(|v| v.into_string().ok())
+            .unwrap_or_else(|| Some(String::new()));
+        if let (Ok(registry), Ok(base), Ok(token), Ok(owner), Some(demo)) = (
+            std::env::var("USERIO_CONNECTORS_V1"),
+            std::env::var("USERIO_SMS_GATEWAY_URL"),
+            std::env::var("USERIO_SMS_GATEWAY_TOKEN"),
+            std::env::var("USERIO_SMS_USER_ID"),
+            demo,
+        ) {
+            selected.sms = select_sms_startup(&registry, &base, &token, &owner, &demo);
+        }
+    }
     Ok(selected)
 }
 
@@ -258,6 +392,8 @@ fn select_auth_startup(
         inbound,
         #[cfg(feature = "whatsapp-native-draft-send")]
         whatsapp: None,
+        #[cfg(feature = "sms-native-draft-send")]
+        sms: None,
     })
 }
 
@@ -273,6 +409,22 @@ pub(crate) fn fictional_whatsapp_auth_startup(
         serde_json::json!([{"user_id":owner,"account_ref":account,"adapter":"whatsapp-reply"}])
             .to_string();
     selected.whatsapp = select_whatsapp_startup(&registry, base, "");
+    Ok(selected)
+}
+
+#[cfg(all(test, feature = "sms-native-draft-send"))]
+pub(crate) fn fictional_sms_auth_startup(
+    service: &str,
+    base: &str,
+    token: &str,
+    owner: &str,
+    account: &str,
+) -> Result<SelectedAuthStartup, AuthStartupError> {
+    let mut selected = fictional_auth_startup(service, "")?;
+    let registry =
+        serde_json::json!([{"user_id":owner,"account_ref":account,"adapter":"sms-reply"}])
+            .to_string();
+    selected.sms = select_sms_startup(&registry, base, token, owner, "");
     Ok(selected)
 }
 
