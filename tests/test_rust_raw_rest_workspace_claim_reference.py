@@ -3,7 +3,7 @@ RUST=Path(__file__).resolve().parents[1]/"rust/userio-read-store/src"
 
 def test_raw_rest_workspace_claim_has_finite_existing_paths_and_distinct_body_policy():
     raw=(RUST/"raw_http_head.rs").read_text()
-    transport=(RUST/"native_raw_configured_transport.rs").read_text()
+    transport=(RUST/"native_raw_configured_dispatch.rs").read_text()
     assert "BodyPolicy::WorkspaceClaim" in raw and "workspace_claim_route(" in raw
     for route in ('"/v1/workspace/claims"','"renew"','"complete"','"fail"'):
         assert route in raw

@@ -26,7 +26,7 @@ def test_actual_automatic_triage_legacy_wait_silent_replay(tmp_path):
 def test_actual_native_automatic_triage_route_and_same_transaction():
     root=Path("rust/userio-read-store/src")
     raw=(root/"raw_http_head.rs").read_text()
-    dispatch=(root/"native_raw_configured_transport.rs").read_text()
+    dispatch=(root/"native_raw_configured_dispatch.rs").read_text()
     assert "WorkspaceAutomaticTriage" in raw and "WorkspaceAutomaticTriage" in dispatch
     actual=(root/"native_raw_workspace_automatic_triage.rs").read_text()
     assert "DirectCredential::Configured" in actual and "same_writer_credential" in actual

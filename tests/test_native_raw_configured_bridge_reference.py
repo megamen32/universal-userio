@@ -7,6 +7,8 @@ FACADE = ROOT / "rust/userio-read-store/src/native_raw_configured_transport.rs"
 
 def test_feature_gated_actual_stream_custody_and_exact_private_dispatch():
     facade = FACADE.read_text()
+    dispatch = FACADE.with_name("native_raw_configured_dispatch.rs").read_text()
+    assert '#[path = "native_raw_configured_dispatch.rs"]\nmod configured_dispatch;' in facade
     main = (ROOT / "rust/userio-native-server/src/main.rs").read_text()
     listener = (ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
     assert "select_current_process_read_and_auth_startup()" in facade
@@ -16,8 +18,8 @@ def test_feature_gated_actual_stream_custody_and_exact_private_dispatch():
     assert "configured_metadata_target_supported(request.head.raw_target())" in facade
     assert "request.head.header_pairs().collect()" in facade
     assert "serve_private_configured_request(" in facade
-    assert "AdmittedOwner" not in facade and "VerifiedCapabilityMask" not in facade
-    assert "pub fn from_raw" not in facade
+    assert "AdmittedOwner" not in facade + dispatch and "VerifiedCapabilityMask" not in facade + dispatch
+    assert "pub fn from_raw" not in facade + dispatch
     assert 'feature = "configured-metadata-transport"' in main
     assert '"--configured-metadata"' in main
     assert "configured_raw_listener::run(port)" in main

@@ -7,7 +7,8 @@ def test_raw_passive_route_reaches_durable_ingress_without_generic_fallback():
     raw=(ROOT/"rust/userio-read-store/src/raw_http_head.rs").read_text()
     assert "BodyPolicy::PassiveTelegram" in raw and "RawDispatch::PassiveTelegram" in raw
     transport=(ROOT/"rust/userio-read-store/src/native_raw_configured_transport.rs").read_text()
-    assert "RawDispatch::PassiveTelegram(pending)" in transport
+    dispatch=(ROOT/"rust/userio-read-store/src/native_raw_configured_dispatch.rs").read_text()
+    assert "RawDispatch::PassiveTelegram(pending)" in dispatch
     assert "commit_passive_telegram_with_body" in transport
     assert "passive_only" in transport
     listener=(ROOT/"rust/userio-native-server/src/configured_raw_listener.rs").read_text()
