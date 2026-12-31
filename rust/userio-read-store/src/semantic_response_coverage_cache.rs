@@ -2,12 +2,16 @@
 //! provider, writer, invented invalidation, new scope, hit/route activation
 //! or complete HTTP envelope. Cache reuse rechecks current exact owner,
 //! read capability, config and namespace first, even on a valid TTL hit.
-use super::super::super::text_coverage_cache::{Counts, SemanticCacheError, SemanticCounts};
+use super::super::super::text_coverage_cache::{
+    Counts, PendingCoverage, PendingSemanticCoverage, SemanticCacheError, SemanticCounts,
+    TextCoverageCache,
+};
 use super::{
     checkpoint, counts, nonnegative, observe_bound_snapshot, select_semantic_defaults,
     BoundQdrantQueryMetadata, CoverageObservationError, ObservedOrigin,
     SelectedSemanticQueryDefaults, SemanticQueryPreparationError, FRONTIER_SQL,
 };
+use crate::{configured_owner_principal::VerifiedConfiguredOwner, ReadStore};
 use crate::{
     search_coverage_projection::{
         project_search_coverage, CoverageAge, CoverageConfiguration, CoverageUnavailable,
@@ -59,6 +63,74 @@ fn map_cache_error(error: SemanticCacheError<CoverageObservationError>) -> Respo
     }
 }
 
+// Shared actual configured coverage count/cache acquisition. Callers must
+// already observe the exact retained namespace and same owner in snapshot.
+// This is private diagnostics only, not request/transport authority.
+struct PendingConfiguredCoverage {
+    text: PendingCoverage,
+    global: PendingSemanticCoverage,
+    scoped: Option<PendingSemanticCoverage>,
+}
+
+impl PendingConfiguredCoverage {
+    fn publish(&mut self, cache: &mut TextCoverageCache) {
+        cache.publish_text(&mut self.text);
+        cache.publish_semantic(&mut self.global);
+        if let Some(scoped) = self.scoped.as_mut() {
+            cache.publish_semantic(scoped);
+        }
+    }
+}
+
+fn observe_configured_pending<'store>(
+    cache: &mut TextCoverageCache,
+    store: &'store ReadStore,
+    verified: &VerifiedConfiguredOwner<'store>,
+    snapshot: &Transaction<'_>,
+    fingerprint: &str,
+    origin: ObservedOrigin,
+    scope: &[&str],
+    mut clock: impl FnMut() -> Instant,
+) -> Result<PendingConfiguredCoverage, ResponseCoverageError> {
+    let identity = verified
+        .current_identity(store)
+        .map_err(|_| ResponseCoverageError::Changed)?;
+    let owner_id = identity.user_id();
+    // Legacy counted() captures monotonic time independently before each
+    // count. Same current identity/namespace already checked even if
+    // these actual keys are fresh cache hits. No COUNT on valid hits.
+    let text = cache
+        .observe_text_in_snapshot(store, verified, snapshot, Some(fingerprint), clock())
+        .map_err(|_| ResponseCoverageError::CacheUnavailable)?;
+    let global = cache
+        .observe_semantic_in_snapshot(store, verified, snapshot, fingerprint, &[], clock(), || {
+            read_semantic_kind(snapshot, owner_id, fingerprint, origin, &[])
+        })
+        .map_err(map_cache_error)?;
+    let scoped = if scope.is_empty() {
+        None
+    } else {
+        Some(
+            cache
+                .observe_semantic_in_snapshot(
+                    store,
+                    verified,
+                    snapshot,
+                    fingerprint,
+                    scope,
+                    clock(),
+                    || read_semantic_kind(snapshot, owner_id, fingerprint, origin, scope),
+                )
+                .map_err(map_cache_error)?,
+        )
+    };
+    Ok(PendingConfiguredCoverage {
+        text,
+        global,
+        scoped,
+    })
+}
+
 /// Actual diagnostic coverage fact batch. Each entry has its independent
 /// legacy monotonic timestamp; cached observations are deliberately older,
 /// not fresh current-row proof or index readiness. No raw owner/fingerprint
@@ -73,28 +145,29 @@ pub(in super::super) struct ObservedSemanticResponseCoverage<'proof, 'borrow, 's
     scoped: Option<(SemanticCounts, CoverageAge)>,
 }
 
-impl ObservedSemanticResponseCoverage<'_, '_, '_, '_> {
-    fn facts<'a>(
-        &'a self,
-        (c, age): (SemanticCounts, CoverageAge),
-        scope: &'a [&'a str],
-    ) -> SemanticCoverageFacts<'a> {
-        SemanticCoverageFacts {
-            owner: &self.owner,
-            fingerprint: &self.fingerprint,
-            scope,
-            checkpoint: c.checkpoint,
-            max_rowid: c.max_rowid,
-            live: c.live,
-            indexed: c.indexed,
-            chunks: c.chunks,
-            pending: c.pending,
-            errors: c.errors,
-            partial: c.partial,
-            age,
-        }
+fn semantic_facts<'a>(
+    owner: &'a str,
+    fingerprint: &'a str,
+    (c, age): (SemanticCounts, CoverageAge),
+    scope: &'a [&'a str],
+) -> SemanticCoverageFacts<'a> {
+    SemanticCoverageFacts {
+        owner: owner,
+        fingerprint: fingerprint,
+        scope,
+        checkpoint: c.checkpoint,
+        max_rowid: c.max_rowid,
+        live: c.live,
+        indexed: c.indexed,
+        chunks: c.chunks,
+        pending: c.pending,
+        errors: c.errors,
+        partial: c.partial,
+        age,
     }
+}
 
+impl ObservedSemanticResponseCoverage<'_, '_, '_, '_> {
     /// Existing exact coverage-only projection. The eventual response
     /// caller still needs its own actual current retained hit/status proof;
     /// no public envelope or successful search can be constructed here.
@@ -122,8 +195,10 @@ impl ObservedSemanticResponseCoverage<'_, '_, '_, '_> {
             conversations: self.text.0.conversations,
             age: self.text.1,
         };
-        let global = self.facts(self.global, &[]);
-        let scoped = self.scoped.map(|entry| self.facts(entry, scope));
+        let global = semantic_facts(&self.owner, &self.fingerprint, self.global, &[]);
+        let scoped = self
+            .scoped
+            .map(|entry| semantic_facts(&self.owner, &self.fingerprint, entry, scope));
         project_search_coverage(
             owner,
             CoverageConfiguration::Configured {
@@ -187,56 +262,16 @@ impl<'borrow, 'store, 'request> BoundQdrantQueryMetadata<'borrow, 'store, 'reque
             .search_text_coverage_cache
             .try_borrow_mut()
             .map_err(|_| ResponseCoverageError::CacheUnavailable)?;
-        // Legacy counted() captures monotonic time independently before each
-        // count. Same current identity/namespace already checked even if
-        // these actual keys are fresh cache hits. No COUNT on valid hits.
-        let mut text = cache
-            .observe_text_in_snapshot(store, verified, &snapshot, Some(fingerprint), clock())
-            .map_err(|_| ResponseCoverageError::CacheUnavailable)?;
-        let mut global = cache
-            .observe_semantic_in_snapshot(
-                store,
-                verified,
-                &snapshot,
-                fingerprint,
-                &[],
-                clock(),
-                || {
-                    read_semantic_kind(
-                        &snapshot,
-                        identity.user_id(),
-                        fingerprint,
-                        current.origin,
-                        &[],
-                    )
-                },
-            )
-            .map_err(map_cache_error)?;
-        let mut scoped = if scope.is_empty() {
-            None
-        } else {
-            Some(
-                cache
-                    .observe_semantic_in_snapshot(
-                        store,
-                        verified,
-                        &snapshot,
-                        fingerprint,
-                        &scope,
-                        clock(),
-                        || {
-                            read_semantic_kind(
-                                &snapshot,
-                                identity.user_id(),
-                                fingerprint,
-                                current.origin,
-                                &scope,
-                            )
-                        },
-                    )
-                    .map_err(map_cache_error)?,
-            )
-        };
+        let mut pending = observe_configured_pending(
+            &mut cache,
+            store,
+            verified,
+            &snapshot,
+            fingerprint,
+            current.origin,
+            &scope,
+            &mut clock,
+        )?;
         // Same transaction checks after all counted values, no nested
         // capability helper, no publication if any identity/mask changed.
         let (after_owner, after_params) = self
@@ -255,22 +290,21 @@ impl<'borrow, 'store, 'request> BoundQdrantQueryMetadata<'borrow, 'store, 'reque
         // The retained runtime's single cache publishes pending misses only
         // after successful full request proof, retaining pre-count timestamps.
         // No fake committed index-writer invalidation is supplied.
-        cache.publish_text(&mut text);
-        cache.publish_semantic(&mut global);
-        if let Some(scoped) = scoped.as_mut() {
-            cache.publish_semantic(scoped);
-        }
+        pending.publish(&mut cache);
         Ok(ObservedSemanticResponseCoverage {
             request: self,
             owner: identity.user_id().to_owned(),
             fingerprint: fingerprint.to_owned(),
             scope: scope.iter().map(|id| (*id).to_owned()).collect(),
-            text: (text.counts, text.age),
-            global: (global.counts, global.age),
-            scoped: scoped.map(|entry| (entry.counts, entry.age)),
+            text: (pending.text.counts, pending.text.age),
+            global: (pending.global.counts, pending.global.age),
+            scoped: pending.scoped.map(|entry| (entry.counts, entry.age)),
         })
     }
 }
+
+#[path = "semantic_configured_fallback.rs"]
+mod configured_fallback;
 
 #[cfg(test)]
 #[path = "semantic_response_coverage_cache_tests.rs"]

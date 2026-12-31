@@ -306,6 +306,9 @@ impl PrivateCombinedReadRuntime {
         if let Some(reply) = self.try_private_unconfigured_semantic_response(bound)? {
             return Ok(reply);
         }
+        if let Some(reply) = self.try_private_configured_semantic_fallback(bound)? {
+            return Ok(reply);
+        }
         bound.require_private_exact_response_mode(self)?;
         // Any missing configuration, namespace or coverage proof is not a
         // successful empty provider result or an authorized text fallback.

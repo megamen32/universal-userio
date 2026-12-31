@@ -18,7 +18,7 @@ fn defaults() -> SelectedSemanticQueryDefaults {
     .unwrap()
 }
 
-fn seed(path: &Path, defaults: &SelectedSemanticQueryDefaults) {
+pub(super) fn seed(path: &Path, defaults: &SelectedSemanticQueryDefaults) {
     setup(path);
     register(path, OWNER, defaults);
     let db = Connection::open(path).unwrap();
