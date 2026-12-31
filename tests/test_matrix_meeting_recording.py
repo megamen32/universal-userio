@@ -46,6 +46,7 @@ def test_mcp_uses_native_receive_only_room(tmp_path, monkeypatch):
     principal = replace(user, meeting_recorder=True)
     ref = native.account["id"]
     store.register_account(account_id=ref, provider="matrix", display_name="Synthetic",
+                           can_read=True, can_reply=False,
                            credential_ref=native.account["credential_ref"], user_id=user.user_id)
     store.bind_channel_route(user_id=user.user_id, source=ref, route_id="matrix-read-only")
     service = UserIOService(store, None, None)
