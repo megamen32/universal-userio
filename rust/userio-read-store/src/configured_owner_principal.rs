@@ -355,6 +355,8 @@ mod configured_inbound_write;
     feature = "max-native-provider-config", feature = "gmail-native-imap"))]
 #[path = "configured_connected_worker.rs"]
 pub(crate) mod configured_connected_worker;
+#[path = "configured_post_ingress_consumer.rs"]
+mod configured_post_ingress_consumer;
 
 #[cfg(all(target_os="linux", target_pointer_width="64",
     any(target_env="gnu",target_env="musl"), feature="audited-writer-sqlite",
