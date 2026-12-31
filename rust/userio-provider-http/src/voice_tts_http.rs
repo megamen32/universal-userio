@@ -61,8 +61,8 @@ impl WarmRunner for WarmHttpRunner {
     }
 }
 
-/// Existing qwen-warm configured synthesis only, with no auth header.
-pub fn post_qwen_warm_http(url:&str,text:&str,engine:&str,timeout:f64)->Result<SttResponse,SttHttpError> {
+/// Existing qwen-warm and Silero form synthesis, with no auth header.
+pub fn post_warm_tts_http(url:&str,text:&str,engine:&str,timeout:f64)->Result<SttResponse,SttHttpError> {
     post_with(url,text,engine,timeout,&mut WarmHttpRunner)
 }
 

@@ -646,6 +646,6 @@ def test_native_qwen_warm_http_refuses_unproven_routes_before_network():
         pytest.skip("explicit native extension test")
     import _userio_core
     with pytest.raises(ValueError):
-        _userio_core.speech_qwen_warm_http("https://fixture.invalid/synthesize","fixture","engine",1.0)
+        _userio_core.speech_warm_tts_http("https://fixture.invalid/synthesize","fixture","engine",1.0)
     with pytest.raises(ValueError):
-        _userio_core.speech_qwen_warm_http("http://fixture.invalid/synthesize","fixture","engine",0.0)
+        _userio_core.speech_warm_tts_http("http://fixture.invalid/synthesize","fixture","engine",0.0)

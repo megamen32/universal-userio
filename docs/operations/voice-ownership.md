@@ -26,8 +26,10 @@ multipart. HTTPS и непропущенный прокси пока не пер
 конфигурацию. SSE закрывает поток после done, ошибки либо callback; чтение
 ограничено исходным socket timeout, не новым мгновенным interrupt.
 Новый транспорт не меняет поставщика и не повторяет запрос после ошибки.
-Для qwen-warm TTS выбранный Rust transport аналогично использует только
-исходный прямой HTTP без прокси, тот же text/language/engine form и timeout.
+Для qwen-warm TTS и исходного CPU Silero fallback выбранный Rust transport
+аналогично использует только исходный прямой HTTP без прокси, тот же
+text/language/engine form и timeout. Silero сохраняет AGENTCALL_TTS_SILERO_URL,
+engine=silero и timeout=10; порядок существующих fallback не меняется.
 HTTPS/прокси отклоняются с явным Python rollback; остальные исходные
 provider-specific TTS пути пока не перенесены. Проверка WAV/PCM остаётся
 в общей существующей цепочке, без нового credential, endpoint или модели.

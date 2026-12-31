@@ -2104,10 +2104,11 @@ class LocalSpeechPipeline:
                 raise RuntimeError("MiniMax TTS returned empty audio")
             return wav_to_pcm8k(bytes.fromhex(audio_hex))
         if self.config.tts_provider == "qwen-warm":
-            from universal_userio.voice.agentcall_tts_http import selected_qwen_warm_http, submit_qwen_warm_http
-            native_post=selected_qwen_warm_http(self.config)
+            from universal_userio.voice.agentcall_tts_http import selected_warm_tts_http, submit_warm_tts_http
+            native_post=selected_warm_tts_http(self.config.tts_url)
             if native_post is not None:
-                return wav_to_native_pcm(submit_qwen_warm_http(native_post,self.config,text))
+                return wav_to_native_pcm(submit_warm_tts_http(
+                    native_post,self.config.tts_url,text,self.config.tts_engine,self.config.request_timeout))
         body = urllib.parse.urlencode(
             {"text": text, "language": "Russian", "engine": self.config.tts_engine}
         ).encode()
@@ -2732,13 +2733,16 @@ class CallController:
 
     def _synthesize_silero(self, text: str) -> bytes:
         """CPU Silero tier on agentcall-tts-local (127.0.0.1:30802)."""
+        from universal_userio.voice.agentcall_tts_http import selected_warm_tts_http, submit_warm_tts_http
+        url=os.environ.get("AGENTCALL_TTS_SILERO_URL", "http://127.0.0.1:30802/synthesize")
+        native_post=selected_warm_tts_http(url)
+        if native_post is not None:
+            return wav_to_native_pcm(submit_warm_tts_http(native_post,url,text,"silero",10))
         body = urllib.parse.urlencode(
             {"text": text, "language": "Russian", "engine": "silero"}
         ).encode()
         wav, _ = _request(
-            os.environ.get(
-                "AGENTCALL_TTS_SILERO_URL", "http://127.0.0.1:30802/synthesize"
-            ),
+            url,
             data=body,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=10,

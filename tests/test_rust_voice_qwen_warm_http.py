@@ -46,7 +46,7 @@ def select(monkeypatch,transport=None):
         return 0,3200
     module=types.SimpleNamespace(evaluate=lambda _:None,speech_wav_decode=decode,speech_pcm_quality=check,
         speech_pcm_resample=lambda data,source,target,state:audioop.ratecv(data,2,1,source,target,state))
-    if transport is not None:module.speech_qwen_warm_http=transport
+    if transport is not None:module.speech_warm_tts_http=transport
     monkeypatch.setenv("USERIO_CORE_READ_VALIDATION","rust")
     monkeypatch.setitem(sys.modules,"_userio_core",module)
     return decoded,quality

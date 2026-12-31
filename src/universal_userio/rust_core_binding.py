@@ -185,9 +185,9 @@ def native_speech_pcm_quality_for(evaluate):
     return selected[1] if selected is not None else None
 
 
-def native_speech_qwen_warm_http_for(evaluate):
-    """Fixed direct qwen-warm synthesis POST from existing voice configuration."""
-    selected = _native_companion_for(evaluate, "speech_qwen_warm_http")
+def native_speech_warm_tts_http_for(evaluate):
+    """Fixed direct warm TTS form POST from existing voice configuration."""
+    selected = _native_companion_for(evaluate, "speech_warm_tts_http")
     return selected[1] if selected is not None else None
 
 

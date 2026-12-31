@@ -1,28 +1,28 @@
-"""Selected direct qwen-warm transport; existing provider selection owns the route."""
+"""Selected direct warm TTS transport; existing provider selection owns the route."""
 import urllib.error
 from universal_userio.rust_core_binding import (
-    CoreBindingError, configured_read_evaluator, native_speech_qwen_warm_http_for,
+    CoreBindingError, configured_read_evaluator, native_speech_warm_tts_http_for,
 )
 from universal_userio.voice.agentcall_voice_http import (
     require_direct_voice_http, checked_voice_http_response, check_voice_http_status,
 )
 
 
-def selected_qwen_warm_http(config):
+def selected_warm_tts_http(url):
     evaluate=configured_read_evaluator()
     if evaluate is None:  # explicit Python rollback supports original HTTPS/proxy
         return None
-    require_direct_voice_http(config.tts_url,"native TTS")
-    post=native_speech_qwen_warm_http_for(evaluate)
+    require_direct_voice_http(url,"native TTS")
+    post=native_speech_warm_tts_http_for(evaluate)
     if post is None:
         raise CoreBindingError()
     return post
 
 
-def submit_qwen_warm_http(post,config,text):
+def submit_warm_tts_http(post,url,text,engine,timeout):
     try:
-        # Legacy qwen-warm has no bearer, UID or separate provider credential.
-        result=post(config.tts_url,text,config.tts_engine,config.request_timeout)
+        # Legacy qwen-warm/Silero have no bearer, UID or separate provider credential.
+        result=post(url,text,engine,timeout)
     except TimeoutError:
         raise
     except OSError:
@@ -30,5 +30,5 @@ def submit_qwen_warm_http(post,config,text):
     status,wav=checked_voice_http_response(result)
     if type(wav) is not bytes:
         raise CoreBindingError()
-    check_voice_http_status(status,config.tts_url,"native TTS")
+    check_voice_http_status(status,url,"native TTS")
     return wav

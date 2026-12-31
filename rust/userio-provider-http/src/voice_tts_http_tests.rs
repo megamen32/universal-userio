@@ -31,3 +31,15 @@ fn unproven_route_and_timeout_never_dispatch_status_once() {
     assert_eq!(post_with("http://fixture.invalid/synthesize","x","engine",1.,&mut runner).unwrap().status,503);
     assert_eq!(runner.requests.len(),1);
 }
+
+
+#[test]
+fn same_fixed_form_handles_existing_silero_engine() {
+    let mut runner=FixtureRunner { requests:vec![],status:200 };
+    let url="http://fixture.invalid:30802/synthesize?silero=1";
+    assert_eq!(post_with(url,"fixture","silero",10.,&mut runner).unwrap().status,200);
+    assert_eq!(runner.requests.len(),1);
+    let req=&runner.requests[0];
+    assert_eq!((&req.0[..],&req.1[..],req.4),(url,"",Duration::from_secs(10)));
+    assert_eq!(req.3,b"text=fixture&language=Russian&engine=silero");
+}
