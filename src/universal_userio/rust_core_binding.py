@@ -146,6 +146,12 @@ def native_matrix_text_sender_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_archive_track_writer_for(evaluate):
+    """Fixed local producer on an already-owned reserved track descriptor."""
+    selected = _native_companion_for(evaluate, "archive_track_writer")
+    return selected[1] if selected is not None else None
+
+
 def native_batch_evaluator_for(evaluate):
     selected = _native_companion_for(evaluate, "evaluate_batch")
     return selected[1] if selected is not None else None

@@ -45,7 +45,7 @@ def archive_guard(root,extraBytes=0):
     finally:os.close(fd)
 
 
-# REMOVE_AFTER 2027-02-07: replace the Python WAV recording implementation with the native bounded dual-track recorder;
+# REMOVE_AFTER 2027-02-07: replace remaining Python recorder ownership, reservation, timing and manifest with the native bounded dual-track recorder;
 # preserve private permissions, frame counts/padding, manifest, disk reservation and failure semantics.
 class CallRecorder:
     def __init__(self,call_id,direction,peer_fields,directory=None,*,clock=time.monotonic,sample_rate=8000):
@@ -61,6 +61,12 @@ class CallRecorder:
         self.failure='';self.finished=False;self.result=None;self.created=False
         self.tracks={};self.samples={'caller':0,'assistant':0};self.recorded_frames={'caller':0,'assistant':0}
         try:
+            from universal_userio.rust_core_binding import (
+                CoreBindingError, configured_read_evaluator, native_archive_track_writer_for,
+            )
+            evaluate=configured_read_evaluator()
+            writer_factory=native_archive_track_writer_for(evaluate)
+            if evaluate is not None and writer_factory is None:raise CoreBindingError()
             self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
             parent=self.root.stat()
             if self.root.is_symlink() or parent.st_mode & 0o077:raise PermissionError('archive must be private')
@@ -70,12 +76,15 @@ class CallRecorder:
                 fd=os.open(self.path/(name+'.wav'),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 try:
                     os.fchown(fd,*self.owner)
-                    file=os.fdopen(fd,'wb',buffering=65536)
+                    file=os.fdopen(fd,'wb',buffering=0 if writer_factory else 65536)
                 except Exception:
                     os.close(fd);raise
                 self.tracks[name]={'file':file,'wave':None,'reserved':0}
                 self._reserve(name,44)
-                wav=wave.open(file,'wb');wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(self.sample_rate)
+                if writer_factory:
+                    wav=writer_factory(file,self.sample_rate)
+                else:  # explicit Python rollback
+                    wav=wave.open(file,'wb');wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(self.sample_rate)
                 self.tracks[name]['wave']=wav;wav.writeframesraw(b'')
             self._manifest(False,'recording')
         except Exception as error:self.fail(error)
@@ -102,6 +111,7 @@ class CallRecorder:
     def _record(self,name,pcm):
         if self.failure or self.finished:return
         try:
+            if not isinstance(pcm,bytes):pcm=bytes(memoryview(pcm))
             if len(pcm)%2:raise ValueError('odd PCM length')
             at=max(0,round((self.clock()-self.origin)*self.sample_rate))
             target=max(at,self.samples[name]);end=target+len(pcm)//2

@@ -138,6 +138,53 @@ class ArchiveTrackCore(unittest.TestCase):
         with patch.object(call_audio, "_archive_read_evaluator", return_value=evaluate):
             self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
 
+    def test_selected_native_capture_effect_uses_existing_reserved_tracks(self):
+        from universal_userio.voice.agentcall_recording import CallRecorder
+        calls = []
+        clock = [0.0]
+        def evaluate(raw):
+            self.fail("writer must use fixed native companion, not byte ABI")
+        def archive_track_writer(stream, rate):
+            self.assertEqual(type(stream).__name__, "FileIO")
+            self.assertEqual(stream.tell(), 0)
+            self.assertGreaterEqual(os.fstat(stream.fileno()).st_size, 44)
+            calls.append(rate)
+            writer = wave.open(stream, "wb")
+            writer.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            return writer
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
+                sys.modules, {"_userio_core": SimpleNamespace(evaluate=evaluate,
+                archive_track_writer=archive_track_writer)}):
+            rec = CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
+                               clock=lambda: clock[0], sample_rate=8000)
+            clock[0] = 0.001
+            rec.incoming(b"\x01\x02" * 2)
+            clock[0] = 0.002
+            rec.outgoing(b"\x03\x04")
+            manifest = json.loads(rec.finish().read_text())
+        self.assertEqual(calls, [8000, 8000])
+        self.assertTrue(manifest["complete"], manifest["recordingFailure"])
+        self.assertEqual(manifest["frames"], {"caller": 17, "assistant": 17})
+        for track, expected in (("caller", bytes(16)+b"\x01\x02"*2+bytes(14)),
+                                ("assistant", bytes(32)+b"\x03\x04")):
+            with wave.open(str(rec.path / (track + ".wav")), "rb") as audio:
+                self.assertEqual(audio.readframes(17), expected)
+            self.assertEqual((rec.path / (track + ".wav")).stat().st_size, 78)
+
+    def test_missing_selected_native_capture_never_falls_back_to_python_writer(self):
+        from universal_userio.voice.agentcall_recording import CallRecorder
+        missing_id = str(uuid.uuid4())
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "rust"}), patch.dict(
+                sys.modules, {"_userio_core": SimpleNamespace(evaluate=lambda raw: None)}):
+            rec = CallRecorder(missing_id, "incoming", {}, self.root,
+                               clock=lambda: 0.0, sample_rate=8000)
+        failed = bool(rec.failure)
+        created = (self.root / missing_id).exists()
+        if rec.created:
+            rec.finish()
+        self.assertTrue(failed)
+        self.assertFalse(created)
+
     def test_actual_capture_writer_canonical_for_all_supported_rates_and_partial(self):
         import struct
         from universal_userio.voice.agentcall_recording import CallRecorder
@@ -249,6 +296,34 @@ class ArchiveTrackCore(unittest.TestCase):
             with patch.dict(sys.modules, {"_userio_core": None}):
                 self.assertEqual(call_audio.recorded_track_bytes(self.call_id, root=self.root), 0)
                 self.assertIsNone(call_audio.recording(self.conversation, self.message, self.root))
+
+    def test_native_capture_descriptor_writer_actual_abi(self):
+        if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+            self.skipTest("native extension build gate not requested")
+        core = importlib.import_module("_userio_core")
+        from universal_userio.voice.agentcall_recording import CallRecorder
+        with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION":"rust"}):
+            rec = CallRecorder(str(uuid.uuid4()), "incoming", {}, self.root,
+                               clock=lambda: 0.0, sample_rate=16000)
+            self.assertFalse(rec.failure, rec.failure)
+            rec.incoming(b"\x07\x08"*2)
+            rec.outgoing(b"\x09\x0a")
+            manifest = json.loads(rec.finish().read_text())
+        self.assertTrue(manifest["complete"], manifest["recordingFailure"])
+        self.assertEqual(manifest["frames"], {"caller":2,"assistant":2})
+        for track, expected in (("caller",b"\x07\x08"*2), ("assistant",b"\x09\x0a\0\0")):
+            path = rec.path / (track + ".wav")
+            with wave.open(str(path), "rb") as audio:
+                self.assertEqual(audio.readframes(2), expected)
+            with path.open("rb", buffering=0) as stream:
+                self.assertEqual(core.archive_track_header(stream,16000)["pcm_bytes"],4)
+                with self.assertRaises(RuntimeError):
+                    core.archive_track_writer(stream,16000)
+            before = path.read_bytes()
+            with path.open("ab", buffering=0) as stream:
+                with self.assertRaises(RuntimeError):
+                    core.archive_track_writer(stream,16000)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_native_descriptor_binding_rejects_non_fileio_and_preserves_position(self):
         if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":

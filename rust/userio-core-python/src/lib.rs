@@ -8,6 +8,8 @@ use pyo3::{
 use serde_json::{Map, Number, Value};
 #[cfg(unix)]
 mod archive_track_fd;
+#[cfg(unix)]
+mod archive_track_writer;
 mod message_projection;
 use message_projection::evaluate_message_pairs;
 
@@ -358,6 +360,34 @@ fn evaluate_batch<'py>(
     Ok(responses)
 }
 
+#[cfg(unix)]
+fn duplicate_archive_fileio(
+    py: Python<'_>,
+    stream: &Bound<'_, PyAny>,
+) -> PyResult<Option<std::fs::File>> {
+    use std::{fs::File, os::fd::FromRawFd};
+    // Exact builtin FileIO returned by fdopen(buffering=0); no arbitrary
+    // fileno hook, raw integer descriptor input, or path authority.
+    let fileio = PyModule::import(py, "_io")?.getattr("FileIO")?;
+    if !stream.get_type().is(&fileio) {
+        return Err(invalid_request());
+    }
+    let fd: i32 = stream.call_method0("fileno")?.extract()?;
+    if fd < 0 {
+        return Err(invalid_request());
+    }
+    // The exact FileIO and GIL stay held. Duplicate atomically with
+    // close-on-exec rather than borrowing/owning the caller descriptor.
+    // fcntl accepts any integer fd and refuses a closed descriptor.
+    let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if duplicate < 0 {
+        Ok(None)
+    } else {
+        // SAFETY: successful F_DUPFD_CLOEXEC returns a fresh owned fd.
+        Ok(Some(unsafe { File::from_raw_fd(duplicate) }))
+    }
+}
+
 /// Local same-open WAV metadata reader. No path, permission, archive identity,
 /// caller impersonation, or media bytes are returned. The existing caller
 /// keeps its directory/name and archive ownership checks.
@@ -377,28 +407,9 @@ fn archive_track_header<'py>(
     let invalid = || serde_json::json!({"valid":false,"frames":0,"pcm_bytes":0});
     #[cfg(unix)]
     let result = {
-        use std::{fs::File, os::fd::FromRawFd};
-        // Check the exact builtin FileIO returned by fdopen(buffering=0).
-        // No arbitrary fileno hook, no raw integer descriptor input.
-        let fileio = PyModule::import(py, "_io")?.getattr("FileIO")?;
-        if !stream.get_type().is(&fileio) {
-            return Err(invalid_request());
-        }
-        let fd: i32 = stream.call_method0("fileno")?.extract()?;
-        if fd < 0 {
-            return Err(invalid_request());
-        }
-        // The exact FileIO and GIL stay held. Duplicate atomically with
-        // close-on-exec rather than borrowing/owning the caller descriptor.
-        // fcntl accepts any integer fd and refuses a closed descriptor.
-        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
-        let observed = if duplicate < 0 {
-            None
-        } else {
-            // SAFETY: successful F_DUPFD_CLOEXEC returns a fresh owned fd.
-            let owned = unsafe { File::from_raw_fd(duplicate) };
+        let observed = duplicate_archive_fileio(py, stream)?.and_then(|owned| {
             archive_track_fd::read_header(&owned, rate).ok().flatten()
-        };
+        });
         if let Some(obs) = observed {
             let response = userio_core::command::execute_pure(&serde_json::json!({
                 "version":1,"request_id":"archive_track_header","operation":"archive.decode_wav_header",
@@ -416,6 +427,56 @@ fn archive_track_header<'py>(
         invalid()
     };
     to_python(py, result)
+}
+
+/// Native owned WAV output driver; the original caller retains exclusive
+/// archive creation, permissions, quota reservation and manifest publication.
+#[cfg(unix)]
+#[pyclass]
+struct NativeArchiveTrackWriter {
+    writer: archive_track_writer::TrackWriter,
+}
+
+#[cfg(unix)]
+#[pymethods]
+impl NativeArchiveTrackWriter {
+    fn writeframesraw(&mut self, pcm: &Bound<'_, PyBytes>) -> PyResult<()> {
+        self.writer.append(pcm.as_bytes()).map_err(|_| {
+            pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_write_failed")
+        })
+    }
+
+    fn close(&mut self) -> PyResult<()> {
+        self.writer.close().map_err(|_| {
+            pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_close_failed")
+        })
+    }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn archive_track_writer(
+    py: Python<'_>,
+    stream: &Bound<'_, PyAny>,
+    sample_rate: &Bound<'_, PyAny>,
+) -> PyResult<NativeArchiveTrackWriter> {
+    let rate = sample_rate.cast_exact::<PyInt>()
+        .map_err(|_| invalid_request())?.extract::<u32>()
+        .map_err(|_| invalid_request())?;
+    let unavailable = || pyo3::exceptions::PyRuntimeError::new_err("native_archive_track_writer_unavailable");
+    let file = duplicate_archive_fileio(py, stream)?.ok_or_else(unavailable)?;
+    use std::os::fd::AsRawFd;
+    // Linux positional writes on an O_APPEND fd would append despite the
+    // requested offset. The established exclusive recorder fd is not append.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 || flags & libc::O_APPEND != 0
+        || flags & libc::O_ACCMODE == libc::O_RDONLY
+    {
+        return Err(unavailable());
+    }
+    let writer = archive_track_writer::TrackWriter::new(file, rate)
+        .map_err(|_| unavailable())?;
+    Ok(NativeArchiveTrackWriter { writer })
 }
 
 /// Existing private configured caller only; unlike evaluate(), this specific
@@ -632,6 +693,11 @@ fn matrix_text_send<'py>(
 fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(archive_track_header, module)?)?;
+    #[cfg(unix)]
+    {
+        module.add_class::<NativeArchiveTrackWriter>()?;
+        module.add_function(wrap_pyfunction!(archive_track_writer, module)?)?;
+    }
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(sms_inbound, module)?)?;
