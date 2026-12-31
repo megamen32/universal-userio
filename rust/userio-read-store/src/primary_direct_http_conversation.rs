@@ -199,10 +199,6 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
         let before_phone=if let (Some(id),Some(query))=(phone.as_deref(),phone_query.as_ref()){
             let reply=phone_page(id,query);
             if reply.status!=200{return Err(reply);}
-            // The archive adapter is not yet attached. Genuine no-op
-            // enrichment is safe only when the legacy predicate excludes
-            // every message; never infer missing recording from unavailable I/O.
-            if reply.body["messages"].as_array().ok_or_else(unavailable)?.iter().any(|message|crate::call_audio_projection::eligible_message("phone",message)){return Err(unavailable());}
             Some(reply.body)
         }else{None};
         let status_query = status_args
@@ -219,6 +215,19 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
         // admitted transaction. No fabricated MCP credential or tool receipt.
         stage_owner_expiry(&tx, &AdmittedDraftExpiry { owner: &owner }, &owner, now)
             .map_err(|_| unavailable())?;
+        // A selected v1 archive lookup shares the actual immediate writer
+        // transaction with the durable claim and scoped live-message check.
+        // Old/unproven archive ownership is unavailable; no fabricated
+        // recording absence or path authority.
+        let mut phone_audio=Vec::new();
+        if let (Some(id),Some(page))=(phone.as_deref(),before_phone.as_ref()){
+            for (position,message) in page["messages"].as_array().ok_or_else(unavailable)?.iter().enumerate(){
+                if crate::call_audio_projection::eligible_message("phone",message){
+                    let audio=crate::phone_archive_read::read_v1_recording(&tx,&owner,id,message).map_err(|_|unavailable())?;
+                    phone_audio.push((position,audio));
+                }
+            }
+        }
         let staged_status = status_query
             .as_ref()
             .map(|query| crate::primary_draft_status::read_status_after_expiry(&tx, &owner, query))
@@ -261,10 +270,14 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
             });
         }
         if let (Some(id),Some(query),Some(expected_page))=(phone.as_deref(),phone_query.as_ref(),before_phone){
-            let observed=phone_page(id,query);
+            let mut observed=phone_page(id,query);
             if observed.status!=200||observed.body!=expected_page{return Err(unavailable());}
             if read_expiring_owner_get_credential(store,policy,headers,path,clock()?)?!=expected{return Err(unavailable());}
             read(&store.connection)?;
+            let messages=observed.body["messages"].as_array_mut().ok_or_else(unavailable)?;
+            for(position,audio) in phone_audio{
+                if messages.get_mut(position).and_then(serde_json::Value::as_object_mut).ok_or_else(unavailable)?.insert("call_audio".into(),audio).is_some(){return Err(unavailable());}
+            }
             return Ok(observed);
         }
         let body=match id{

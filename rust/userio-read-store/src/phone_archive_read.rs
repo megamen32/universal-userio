@@ -178,6 +178,35 @@ pub(crate) fn read_v1_recording(
     conversation: &str,
     message: &Value,
 ) -> Result<Value, ArchiveReadError> {
+    // Before even opening the fixed root, prove this is the current
+    // selected v1 call shape and exact owner claim (legacy no-claim is not
+    // a reason to probe arbitrary archive directories).
+    let call = message["sender"]
+        .as_str()
+        .filter(|s| canonical_call_id(s))
+        .ok_or(ArchiveReadError)?;
+    if message["message_id"].as_str() != Some(format!("agentcall-archive-{call}").as_str()) {
+        return Err(ArchiveReadError);
+    }
+    let current = lookup_conversation_identity(tx, owner, conversation)
+        .map_err(|_| ArchiveReadError)?
+        .ok_or(ArchiveReadError)?;
+    let scope = OwnedAudioScope {
+        owner: owner.user_id(),
+        conversation_id: &current.id,
+        source: &current.source,
+        account_ref: &current.account_ref,
+        peer_ref: &current.peer_id,
+    };
+    let raw: String = tx
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [format!("agentcall_archive_owner_v1:{call}")],
+            |row| row.get(0),
+        )
+        .map_err(|_| ArchiveReadError)?;
+    let _ = decode_phone_archive_claim(owner, scope, call, raw.as_bytes())
+        .map_err(|_| ArchiveReadError)?;
     let host = match std::env::var_os("USERIO_ARCHIVE_RECORDING_HOST") {
         Some(value) => value.into_string().map_err(|_| ArchiveReadError)?,
         None => "server-44".to_owned(),
