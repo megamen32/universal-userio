@@ -563,3 +563,7 @@ mod summary_invalidation_candidates;
 // Private local read-through candidate; no read marks or provider effects.
 #[allow(dead_code)]
 mod local_read_through_candidate;
+
+// Private single local mark-seen metadata candidate; no writer or route.
+#[allow(dead_code)]
+mod local_mark_seen_candidate;
