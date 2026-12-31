@@ -17,6 +17,8 @@ def compile_kotlin(sources, output):
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     compiler = sorted(cache.glob("org.jetbrains.kotlin/kotlin-compiler-embeddable/*/*/*.jar"))
     if not compiler or not shutil.which("java"):
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("Kotlin/JVM compiler unavailable on the public CI runner")
         pytest.skip("Kotlin/JVM compiler unavailable")
     version = compiler[-1].name.removeprefix("kotlin-compiler-embeddable-").removesuffix(".jar")
     jars = [compiler[-1]]
@@ -34,8 +36,14 @@ def compile_kotlin(sources, output):
     return ["java", "-Xmx128m", "-cp", os.pathsep.join([str(classes), cp]), "FailoverScenarioKt"]
 
 
-def test_registrar_selects_available_backup(tmp_path):
-    source = Path(os.environ.get("GSM2SIP_FAILOVER_SOURCE", str(SOURCE)))
-    command = compile_kotlin([source, ROOT / "tests/gsm2sip/FailoverScenario.kt"], tmp_path / "policy.jar")
-    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+@pytest.fixture(scope="module")
+def scenario_command(tmp_path_factory):
+    output = tmp_path_factory.mktemp("gsm2sip") / "policy.jar"
+    return compile_kotlin([SOURCE, ROOT / "tests/gsm2sip/FailoverScenario.kt"], output)
+
+
+@pytest.mark.parametrize("scenario", ["timeout", "www-auth", "proxy-auth", "network-change", "cooling"])
+def test_registrar_selection(scenario_command, scenario):
+    result = subprocess.run([*scenario_command, scenario], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == f"PASS: {scenario}"
