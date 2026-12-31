@@ -95,8 +95,16 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     #[cfg(all(unix, feature = "configured-metadata-transport"))]
-    if matches!(args.as_slice(), ["--configured-metadata", "--port", _]) {
-        let port = parse_startup_port(&args[1..], |_| None).map_err(io::Error::other)?;
+    if matches!(
+        args.as_slice(),
+        ["--configured-metadata", "--port", _]
+            | ["--configured-metadata", "--legacy-loopback-env"]
+    ) {
+        // Explicit configured transport can use the existing ordinary
+        // loopback selection, with no different bind address or default
+        // activation. The literal --port mode still ignores the environment.
+        let port = parse_startup_port(&args[1..], |name| std::env::var_os(name))
+            .map_err(io::Error::other)?;
         install_shutdown_signals()?;
         return configured_raw_listener::run(port);
     }

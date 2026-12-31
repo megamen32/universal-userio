@@ -19,6 +19,7 @@ import re
 import selectors
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -77,7 +78,7 @@ def native_child(tracer_pid, binary):
     return pid
 
 
-def request(port, method, path, status, expected, *, host=None, authorization=None):
+def request(port, method, path, status, expected, *, host=None, authorization=None, payload=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         headers = {"Connection": "close", "Accept": "application/json"}
@@ -85,10 +86,15 @@ def request(port, method, path, status, expected, *, host=None, authorization=No
             headers["Host"] = host
         if authorization is not None:
             headers["Authorization"] = authorization
-        connection.request(method, path, headers=headers)
+        wire = None
+        if payload is not None:
+            wire = json.dumps(payload, separators=(",", ":")).encode()
+            headers.update({"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
+        connection.request(method, path, body=wire, headers=headers)
         response = connection.getresponse()
         require(response.status == status, f"{method} {path}: expected HTTP {status}, got {response.status}")
-        require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json", f"{path}: expected JSON content type")
+        if status != 202:
+            require(response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() == "application/json", f"{path}: expected JSON content type")
         require(response.getheader("Cache-Control") == "no-store", f"{path}: expected no-store")
         require(response.getheader("X-Content-Type-Options") == "nosniff", f"{path}: expected nosniff")
         require(response.getheader("Access-Control-Allow-Origin") is None, f"{path}: unexpected CORS allowance")
@@ -96,8 +102,13 @@ def request(port, method, path, status, expected, *, host=None, authorization=No
         require(response.getheader("Allow") == expected_allow, f"{path}: unexpected Allow header")
         data = response.read(16_385)
         require(len(data) <= 16_384, f"{path}: response exceeded acceptance bound")
+        if status == 202:
+            require(expected is None and not data and response.getheader("Content-Length") == "0",
+                    f"{path}: expected exact empty notification response")
+            return None
         value = json.loads(data)
-        require(isinstance(value, dict) and value == expected, f"{path}: unexpected exact JSON contract")
+        require(isinstance(value, dict) and (expected(value) if callable(expected) else value == expected),
+                f"{path}: unexpected exact JSON contract")
         return value
     finally:
         connection.close()
@@ -113,7 +124,7 @@ def verify_exec_trace(trace_path, binary):
     require(expected in execs[0] and re.search(r"= 0\s*$", execs[0]), "trace does not prove exact native service execve")
 
 
-def configured_fixture(scratch):
+def configured_fixture(scratch, read_enabled=False):
     """Use exactly the existing synthetic schema; no deployed files or tokens."""
     database = scratch / "configured.sqlite"
     schema_path = Path(__file__).resolve().parents[1] / "rust/userio-read-store/tests/fixtures/core_read_schema.json"
@@ -133,12 +144,19 @@ def configured_fixture(scratch):
             ('fictional-configured-owner','auto_read','false',0),
             ('fictional-configured-owner','capability:read','0',0),
             ('fictional-other-owner','auto_read','true',0);
+        CREATE TABLE workspace_triage_settings(user_id TEXT PRIMARY KEY,enabled INTEGER,threshold REAL,
+            min_confidence REAL,revision INTEGER,updated_at REAL);
+        INSERT INTO workspace_triage_settings VALUES
+            ('fictional-configured-owner',1,0.8,0.4,8,2),
+            ('fictional-other-owner',0,0.2,0.9,99,999);
         """)
+        if read_enabled:
+            db.execute("UPDATE user_preferences SET value='1' WHERE user_id='fictional-configured-owner' AND key='capability:read'")
     database.chmod(0o600)
     return database
 
 
-def configured_requests(port):
+def configured_requests(port, read_enabled=False):
     auth = "Bearer fictional-native-raw"
     route = "/v1/connection-principal"
     request(port, "GET", route, 200,
@@ -149,8 +167,55 @@ def configured_requests(port):
         request(port, "GET", route, 503, {"error": "read service unavailable"}, authorization=wrong)
     request(port, "POST", route, 403, {"error": "forbidden"}, authorization=auth)
 
+    def rpc(method, params=None):
+        value = {"jsonrpc": "2.0", "id": 9, "method": method}
+        if params is not None:
+            value["params"] = params
+        return value
 
-def smoke(binary, configured=False):
+    def initialize_ok(value):
+        result = value.get("result", {})
+        return (value.get("jsonrpc") == "2.0" and value.get("id") == 9
+                and result.get("protocolVersion") == "2024-11-05"
+                and result.get("serverInfo") == {"name": "universal-userio", "version": "0.2.0"}
+                and result.get("capabilities") == {"tools": {"listChanged": False}})
+
+    request(port, "POST", "/mcp", 200, initialize_ok, authorization=auth, payload=rpc("initialize"))
+    request(port, "POST", "/mcp", 202, None, authorization=auth,
+            payload={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    expected = {"userio.workspace.poll", "userio.workspace.claim_log",
+                "userio.workspace.exclusions.list", "userio.workspace.policy.get",
+                "userio.workspace.policy.chats.list", "userio.workspace.policy.evaluate",
+                "userio.workspace.triage.get"} if read_enabled else set()
+
+    def catalog_ok(value):
+        result = value.get("result", {})
+        return (value.get("id") == 9 and set(result) == {"tools"}
+                and {tool["name"] for tool in result["tools"]} == expected
+                and len(result["tools"]) == len(expected))
+
+    request(port, "POST", "/mcp", 200, catalog_ok, authorization=auth, payload=rpc("tools/list"))
+    triage = rpc("tools/call", {"name": "userio.workspace.triage.get",
+                               "arguments": {"user_id": "fictional-other-owner"}})
+
+    def triage_ok(value):
+        body = value.get("result", {}).get("structuredContent", {})
+        if read_enabled:
+            settings = body.get("settings", {})
+            return (body.get("ok") is True and settings.get("revision") == 8
+                    and settings.get("threshold") == 0.8
+                    and body.get("warnings") == ["field user_id is unknown and was ignored; known: "])
+        return (body.get("ok") is False and body.get("error") == "read_capability_disabled"
+                and "settings" not in body)
+
+    request(port, "POST", "/mcp", 200, triage_ok, authorization=auth, payload=triage)
+    request(port, "POST", "/mcp", 503, {"error": "primary MCP service unavailable"},
+            authorization="Bearer fictional-wrong", payload=triage)
+    request(port, "POST", "/mcp", 403, {"error": "forbidden"}, authorization=auth,
+            payload=rpc("tools/call", {"name": "userio.workspace.triage.set", "arguments": {"enabled": False}}))
+
+
+def smoke(binary, configured=False, legacy_env=False):
     binary = binary.resolve(strict=True)
     require(binary.is_file() and os.access(binary, os.X_OK), "expected actual compiled executable")
     with binary.open("rb") as stream:
@@ -165,16 +230,31 @@ def smoke(binary, configured=False):
         empty_path.mkdir()
         env = {"PATH": str(empty_path), "HOME": str(scratch), "LANG": "C", "LC_ALL": "C"}
         args = ["--port", "0"]
+        selected_port = None
         if configured:
-            database = configured_fixture(scratch)
+            database = configured_fixture(scratch, read_enabled=legacy_env)
             before = database.read_bytes()
             args = ["--configured-metadata", *args]
+            if legacy_env:
+                args = ["--configured-metadata", "--legacy-loopback-env"]
+                # Ask the OS for a free local port, release the synthetic
+                # probe socket, and verify the actual service binds it.
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as local:
+                    local.bind(("127.0.0.1", 0))
+                    selected_port = local.getsockname()[1]
+                env.update(USERIO_HOST="127.0.0.1", USERIO_PORT=str(selected_port))
             # Missing auth must fail closed even with a valid selected fixture.
             missing_auth = subprocess.run([str(binary), *args], cwd=scratch,
                 env={**env, "USERIO_DB_PATH": str(database)}, capture_output=True, timeout=5)
             require(missing_auth.returncode != 0 and not LISTEN.search(missing_auth.stdout),
                     "configured mode accepted missing authentication selection")
             env.update(USERIO_DB_PATH=str(database), USERIO_API_TOKEN="fictional-native-raw", USERIO_INBOUND_CONNECTORS="[]")
+            if legacy_env:
+                for override in ({"USERIO_HOST": "0.0.0.0"}, {"USERIO_PORT": "invalid"}):
+                    rejected = subprocess.run([str(binary), *args], cwd=scratch,
+                        env={**env, **override}, capture_output=True, timeout=5)
+                    require(rejected.returncode != 0 and not LISTEN.search(rejected.stdout),
+                            "configured legacy transport accepted invalid listener selection")
         with stderr.open("wb") as errors:
             process = subprocess.Popen(
                 [tracer, "-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-o", str(trace), str(binary), *args],
@@ -186,11 +266,13 @@ def smoke(binary, configured=False):
             forced_stop = False
             try:
                 port = wait_for_listener(process, time.monotonic() + 8)
+                if selected_port is not None:
+                    require(port == selected_port, "configured transport ignored selected legacy loopback port")
                 pid = native_child(process.pid, binary)
                 health = request(port, "GET", "/healthz", 200, {"status": "ok", "service": "userio-native-server"})
                 readiness = request(port, "GET", "/readyz", 503, {"status": "unavailable", "error": "dependencies_unavailable"})
                 if configured:
-                    configured_requests(port)
+                    configured_requests(port, read_enabled=legacy_env)
                 else:
                     request(port, "GET", "/v1/conversations", 404, {"error": "route_not_available"})
                     request(port, "GET", "/mcp", 404, {"error": "route_not_available"})
@@ -227,8 +309,10 @@ def smoke(binary, configured=False):
         "binary_sha256": digest.hexdigest(),
         "process_native_elf": True, "execve_count": 1, "libpython_mapped": False,
         "health": health, "readiness": readiness,
+        "listener_selection": ("configured-legacy-loopback-env" if legacy_env else
+                               "configured-explicit-port" if configured else "probe-explicit-port"),
         "protected_routes_not_activated": not configured, "graceful_sigterm": True,
-        "userio_data_read_parity": ("configured synthetic owner metadata read/refusal passed; full parity pending" if configured
+        "userio_data_read_parity": ("configured synthetic metadata and primary MCP owner read/refusal passed; full parity pending" if configured
             else "pending: no admitted fixture-backed data route in this transport slice"),
     }, sort_keys=True))
 
@@ -239,6 +323,8 @@ def main():
     parser.add_argument("--configured", action="store_true", help="exercise explicit fixture-owned configured transport")
     args = parser.parse_args()
     smoke(args.binary, args.configured)
+    if args.configured:
+        smoke(args.binary, configured=True, legacy_env=True)
 
 
 if __name__ == "__main__":
