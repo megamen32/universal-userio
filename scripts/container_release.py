@@ -756,6 +756,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_triage_feedback_store_tests.rs',
     'rust/userio-read-store/src/workspace_triage_setting_effect.rs',
     'rust/userio-read-store/src/workspace_triage_setting_effect_exact.sql',
+    'rust/userio-read-store/src/workspace_triage_setting_effect_tests.rs',
     'rust/userio-read-store/src/private_path_writer_wal_backup_destination.rs',
     'rust/userio-read-store/src/private_path_writer_wal_backup_destination_tests.rs',
     'rust/userio-read-store/src/legacy_account_ref_effect.rs',
