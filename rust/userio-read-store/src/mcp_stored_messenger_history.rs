@@ -89,7 +89,7 @@ struct Chat {
     peer: String,
     kind: String,
 }
-fn observe_chat(
+fn observe_chat_shape(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     request: &StoredHistoryRequest<'_>,
@@ -121,15 +121,24 @@ fn observe_chat(
     }
     let kind:String=db.query_row("SELECT conversation_kind FROM main.conversations WHERE user_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY",
         params![owner.user_id(),chat.id],|r|r.get(0))?;
-    if chat.peer_id.is_empty() || kind.is_empty() {
-        return Err(Unavailable);
-    }
     Ok(Chat {
         id: chat.id,
         provider,
         peer: chat.peer_id,
         kind,
     })
+}
+
+fn observe_chat(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    request: &StoredHistoryRequest<'_>,
+) -> Result<Chat, StoredMessengerHistoryError> {
+    let chat = observe_chat_shape(db, owner, request)?;
+    if chat.peer.is_empty() || chat.kind.is_empty() {
+        return Err(StoredMessengerHistoryError::Unavailable);
+    }
+    Ok(chat)
 }
 
 fn decode_cursor(
@@ -442,6 +451,84 @@ pub(crate) fn project_admitted_sms_account_events(
         PrimaryWriteOperation::MessengerStoredHistory,
     )? {
         return Err(Refused("account_or_user_read_disabled"));
+    }
+    Ok(value)
+}
+
+#[path = "retained_contact_check.rs"]
+mod retained_contact_check;
+
+/// Private retained-only contact metadata over the exact existing admitted
+/// SMS/WhatsApp stored page reader. No username lookup, refresh, draft expiry,
+/// provider activation or new public route. The caller retains full-owner
+/// authentication and supplies the trusted check time.
+pub(crate) fn project_admitted_retained_contact_check(
+    tx: &Transaction<'_>,
+    policy: &SelectedAuthStartup,
+    owner: &AdmittedOwner<'_>,
+    account: &str,
+    conversation: &str,
+    limit: usize,
+    max_pages: usize,
+    checked_at: f64,
+) -> Result<Value, StoredMessengerHistoryError> {
+    use crate::primary_write_transaction::operation_capability_enabled;
+    use retained_contact_check::{retained_contact_check, ContactCheckScope, ContactPageError};
+    use StoredMessengerHistoryError::*;
+    if !policy.proves_empty_messenger_registry()
+        || owner.user_id().starts_with("link_")
+        || tx.is_autocommit()
+    {
+        return Err(Unavailable);
+    }
+    if !operation_capability_enabled(
+        tx,
+        owner.user_id(),
+        PrimaryWriteOperation::MessengerStoredHistory,
+    )? {
+        return Err(Refused("account_or_user_read_disabled"));
+    }
+    let original = StoredHistoryRequest {
+        account_ref: account,
+        conversation_id: conversation,
+        limit,
+        cursor: "",
+    };
+    let chat = observe_chat_shape(tx, owner, &original)?;
+    let scope = ContactCheckScope {
+        owner: owner.user_id(),
+        account,
+        channel: &chat.provider,
+        conversation: &chat.id,
+        peer: &chat.peer,
+        kind: &chat.kind,
+    };
+    let value = retained_contact_check(scope, limit, max_pages, checked_at, |cursor, limit| {
+        let request = StoredHistoryRequest {
+            account_ref: account,
+            conversation_id: &chat.id,
+            limit,
+            cursor,
+        };
+        page_in_transaction(tx, owner, &request).map_err(|error| match error {
+            Refused(reason @ ("history_not_allowed" | "account_or_user_read_disabled")) => {
+                ContactPageError::Denied(reason)
+            }
+            _ => ContactPageError::Unavailable,
+        })
+    })
+    .map_err(|error| match error {
+        ContactPageError::Invalid(reason) | ContactPageError::Denied(reason) => Refused(reason),
+        ContactPageError::Unavailable => Unavailable,
+    })?;
+    if observe_chat_shape(tx, owner, &original)? != chat
+        || !operation_capability_enabled(
+            tx,
+            owner.user_id(),
+            PrimaryWriteOperation::MessengerStoredHistory,
+        )?
+    {
+        return Err(Unavailable);
     }
     Ok(value)
 }
