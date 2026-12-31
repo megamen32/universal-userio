@@ -131,3 +131,7 @@ mod tests;
 // Separate existing lexical initialization branch; no marker write or readiness.
 #[path = "search_existing_init_observation.rs"]
 pub(crate) mod search_existing_init_observation;
+
+// Separate existing lexical branch + bounded backfill candidate composition.
+#[path = "search_startup_backfill_compose.rs"]
+pub(crate) mod search_startup_backfill_compose;

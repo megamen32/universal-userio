@@ -14,7 +14,7 @@ use crate::{
 };
 use rusqlite::{types::Value, Connection};
 
-fn fixture() -> Connection {
+pub(crate) fn fixture() -> Connection {
     let mut db = Connection::open_in_memory().unwrap();
     let mut tx = db.transaction().unwrap();
     crate::ordinary_message_base_schema::stage_ordinary_message_base(&tx).unwrap();

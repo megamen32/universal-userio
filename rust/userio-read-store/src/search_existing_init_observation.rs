@@ -107,4 +107,4 @@ impl SearchNormalizationCustody<'_> {
 
 #[cfg(test)]
 #[path = "search_existing_init_observation_tests.rs"]
-mod tests;
+pub(crate) mod tests;
