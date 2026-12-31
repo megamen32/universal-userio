@@ -40,6 +40,7 @@ enum BodyPolicy {
     PassiveTelegram,
     PreferencesWrite,
     AutoReplyRules,
+    DraftPatch,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -166,6 +167,7 @@ fn parse_head_for(
             BodyPolicy::PassiveTelegram if method!="POST" || target!="/v1/messages" => return Err(UnsupportedRoute),
             BodyPolicy::PreferencesWrite if method!="POST" || !matches!(target,"/v1/preferences/capabilities"|"/v1/preferences/send") => return Err(UnsupportedRoute),
             BodyPolicy::AutoReplyRules if method!="POST" || target!="/v1/auto-replies" => return Err(UnsupportedRoute),
+            BodyPolicy::DraftPatch if method!="PATCH" || !draft_patch_target(target) => return Err(UnsupportedRoute),
             _=>{},
         }
         let mut header_spans = Vec::with_capacity(parsed.headers.len());
@@ -210,14 +212,14 @@ fn parse_head_for(
                 }
                 body_len = Some(match policy {
                     BodyPolicy::Empty if normalized == "0" => 0,
-                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules
+                    BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch
                         if !normalized.is_empty()
                             && normalized.bytes().all(|byte| byte.is_ascii_digit()) =>
                     {
                         normalized
                             .parse::<usize>()
                             .ok()
-                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
+                            .filter(|length| (1..=if matches!(policy, BodyPolicy::PrimaryMcp | BodyPolicy::PassiveTelegram | BodyPolicy::DraftPatch) {MAX_PRIMARY_MCP_BODY} else {MAX_PASSWORD_LOGIN_BODY}).contains(length))
                             .ok_or(UnsupportedBody)?
                     }
                     _ => return Err(UnsupportedBody),
@@ -249,7 +251,7 @@ fn parse_head_for(
         let body_len = match (policy, body_len) {
             (BodyPolicy::Empty, None) => 0,
             (_, Some(length)) => length,
-            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules, None) => return Err(UnsupportedBody),
+            (BodyPolicy::PrimaryMcp | BodyPolicy::PasswordLogin | BodyPolicy::WebSessionLogin | BodyPolicy::WorkspaceClaim | BodyPolicy::PassiveTelegram | BodyPolicy::PreferencesWrite | BodyPolicy::AutoReplyRules | BodyPolicy::DraftPatch, None) => return Err(UnsupportedBody),
         };
         (
             span(&raw, method)?,
@@ -508,8 +510,19 @@ pub(super) enum RawDispatch<'s> {
     PassiveTelegram(PendingPrimaryMcp<'s>),
     PreferencesWrite(PendingPrimaryMcp<'s>),
     AutoReplyRules(PendingPrimaryMcp<'s>),
+    DraftPatch(PendingPrimaryMcp<'s>),
 }
 
+fn draft_patch_target(target:&str)->bool{
+    let path=target.split_once('?').map_or(target,|(path,_)|path);
+    path.strip_prefix("/v1/drafts/").map(|id|id.trim_matches('/')).is_some_and(|id|id.len()<=256&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
+}
+fn draft_patch_request_line(head:&[u8])->bool{
+    let Some(end)=head.windows(2).position(|w|w==b"\r\n") else{return false;};
+    let Ok(line)=std::str::from_utf8(&head[..end]) else{return false;};
+    let mut fields=line.split(' ');
+    fields.next()==Some("PATCH")&&fields.next().is_some_and(draft_patch_target)&&matches!(fields.next(),Some("HTTP/1.1"|"HTTP/1.0"))&&fields.next().is_none()
+}
 pub(super) fn receive_dispatch_raw(
     stream: &mut TcpStream,
 ) -> Result<RawDispatch<'_>, RawHeadError> {
@@ -545,6 +558,10 @@ pub(super) fn receive_dispatch_raw(
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::AutoReplyRules)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
         Ok(RawDispatch::AutoReplyRules(PendingPrimaryMcp{stream,deadline,pending}))
+    } else if draft_patch_request_line(&head) {
+        let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::DraftPatch)?;
+        if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}
+        Ok(RawDispatch::DraftPatch(PendingPrimaryMcp{stream,deadline,pending}))
     } else if workspace_claim_request_line(&head) {
         let pending=parse_pending_body_head(head,prefix,&host,BodyPolicy::WorkspaceClaim)?;
         if Instant::now() >= deadline {return Err(RawHeadError::Deadline);}

@@ -102,6 +102,7 @@ fn raw_response_body(reply: Reply, allow_get: bool, typed_wire: Option<Vec<u8>>)
         405 => (405, "Method Not Allowed", reply.body),
         408 => (408, "Request Timeout", reply.body),
         409 => (409, "Conflict", reply.body),
+        502 => (502, "Bad Gateway", reply.body),
         503 => (503, "Service Unavailable", reply.body),
         _ => (
             500,

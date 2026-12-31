@@ -251,16 +251,9 @@ pub(crate) fn serve_direct_http_expiring_owner_get(
 }
 
 /// Exact legacy HTTP DELETE only (no implicit deletion during GET or POST).
-pub(crate) fn direct_delete_draft_id(raw: &str) -> Option<&str> {
-    let path = raw.split_once('?').map_or(raw, |(path, _)| path);
-    path.strip_prefix("/v1/drafts/").filter(|id| {
-        !id.is_empty()
-            && id.len() <= 256
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.:%".contains(&b))
-            && !matches!(*id, "." | "..")
-    })
+pub(crate) fn direct_delete_draft_id(raw:&str)->Option<&str>{
+    let path=raw.split_once('?').map_or(raw,|(path,_)|path);
+    path.strip_prefix("/v1/drafts/").map(|id|id.trim_matches('/')).filter(|id|id.len()<=256&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_.:%/".contains(&b)))
 }
 pub(crate) fn serve_direct_http_delete_draft(
     store: &ReadStore,

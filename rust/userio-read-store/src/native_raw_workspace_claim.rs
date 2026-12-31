@@ -50,12 +50,12 @@ fn stored_gate_for(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f
     }
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum DirectStage{Post,Get,Delete}
+enum DirectStage{Post,Get,Delete,Patch}
 fn stored_gate(token:&VerifiedStoredToken<'_>,db:&Connection,path:&str,now:f64,stage:DirectStage)->Result<(),NativeReadReply>{
     if stage==DirectStage::Get {
         stored_gate_for(token,db,path,now,StoredHttpStage::GetOuter)?;
         stored_gate_for(token,db,path,now,StoredHttpStage::GetAuthenticated)
-    }else{stored_gate_for(token,db,path,now,if stage==DirectStage::Delete{StoredHttpStage::DeleteOuter}else{StoredHttpStage::PostOuter})}
+    }else{stored_gate_for(token,db,path,now,match stage{DirectStage::Delete=>StoredHttpStage::DeleteOuter,DirectStage::Patch=>StoredHttpStage::PatchOuter,_=>StoredHttpStage::PostOuter})}
 }
 pub(super) fn read_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
     read_credential_for(store,policy,headers,path,now,DirectStage::Post)
@@ -67,6 +67,10 @@ pub(crate) fn read_expiring_owner_get_credential(store:&ReadStore,policy:&Select
 pub(crate) fn read_delete_draft_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
     if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
     read_credential_for(store,policy,headers,path,now,DirectStage::Delete)
+}
+pub(crate) fn read_patch_draft_credential(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64)->Result<DirectCredential,NativeReadReply>{
+    if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
+    read_credential_for(store,policy,headers,path,now,DirectStage::Patch)
 }
 fn read_credential_for(store:&ReadStore,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,stage:DirectStage)->Result<DirectCredential,NativeReadReply>{
     let resolved=store.observe_http_credentials(policy,headers,now,Some(ProxyRouteEligibility::Denied))
@@ -94,6 +98,10 @@ pub(crate) fn same_writer_expiring_owner_get_credential(tx:&Transaction<'_>,poli
 pub(crate) fn same_writer_delete_draft_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
     if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
     same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Delete)
+}
+pub(crate) fn same_writer_patch_draft_credential(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential)->Result<(),NativeReadReply>{
+    if crate::primary_write_transaction::direct_delete_draft_id(path).is_none(){return Err(unavailable());}
+    same_writer_credential_for(tx,policy,headers,path,now,expected,DirectStage::Patch)
 }
 fn same_writer_credential_for(tx:&Transaction<'_>,policy:&SelectedAuthStartup,headers:&[(&str,&str)],path:&str,now:f64,expected:&DirectCredential,stage:DirectStage)->Result<(),NativeReadReply>{
     let selected=RequestCredentialSelection::from_headers(headers);
