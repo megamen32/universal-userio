@@ -207,6 +207,11 @@ pub(super) struct PassiveOtherState {
     exclusion: Option<(String, String, f64, f64)>,
     chat_rule: Option<(String, String, f64, f64)>,
 }
+impl PassiveOtherState {
+    pub(super) fn has_no_attachments(&self) -> bool {
+        self.attachments.is_empty()
+    }
+}
 pub(super) fn other_state(
     db: &Connection,
     user: &str,
