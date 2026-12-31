@@ -147,6 +147,8 @@ mod semantic_chunk;
 pub mod semantic_embedding_response;
 // Untrusted semantic candidate response metadata; no admission or provider.
 pub mod semantic_qdrant_response;
+// Untrusted candidate vs current metadata decisions, no authority or effects.
+pub mod semantic_live_candidate;
 pub mod source_projection;
 mod source_projection_command;
 mod question_acquire;
