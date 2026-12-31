@@ -108,6 +108,8 @@ mod voice_incoming_frame;
 mod voice_gateway_lifecycle;
 mod voice_prepared_registry;
 mod voice_speech_pcm;
+mod voice_resample;
+pub use voice_resample::{resample as resample_voice_pcm, RateState as VoiceRateState};
 pub use voice_speech_pcm::quality as voice_pcm_quality;
 mod voice_speech_wav;
 pub use voice_speech_wav::{decode_wave as decode_speech_wav, WavError as VoiceWavError};

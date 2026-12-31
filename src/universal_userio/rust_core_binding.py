@@ -173,6 +173,12 @@ def native_speech_wav_decode_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_speech_pcm_resample_for(evaluate):
+    """Fixed streaming resampling of existing mono PCM16 bytes."""
+    selected = _native_companion_for(evaluate, "speech_pcm_resample")
+    return selected[1] if selected is not None else None
+
+
 def native_speech_pcm_quality_for(evaluate):
     """Fixed speech readiness validation of the existing 8k copy."""
     selected = _native_companion_for(evaluate, "speech_pcm_quality")

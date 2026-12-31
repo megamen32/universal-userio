@@ -28,7 +28,7 @@ mod message_projection;
 mod voice_gateway_lifecycle_binding;
 mod voice_prepared_registry_binding;
 mod voice_speech_pcm_binding;
-use voice_speech_pcm_binding::{speech_wav_decode, speech_pcm_quality};
+use voice_speech_pcm_binding::{speech_wav_decode, speech_pcm_quality, speech_pcm_resample};
 use voice_prepared_registry_binding::{voice_prepared_registry, NativeVoicePreparedRegistry};
 use voice_gateway_lifecycle_binding::{voice_gateway_lifecycle, NativeVoiceGatewayLifecycle};
 use message_projection::evaluate_message_pairs;
@@ -916,6 +916,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_prepared_registry, module)?)?;
     module.add_function(wrap_pyfunction!(speech_wav_decode, module)?)?;
     module.add_function(wrap_pyfunction!(speech_pcm_quality, module)?)?;
+    module.add_function(wrap_pyfunction!(speech_pcm_resample, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_original_status, module)?)?;
     module.add_function(wrap_pyfunction!(whatsapp_text_send, module)?)?;
     module.add_function(wrap_pyfunction!(vk_history, module)?)?;

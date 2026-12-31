@@ -128,7 +128,8 @@ async def read_audiosocket_frame(reader: Any, on_partial_audio=None) -> tuple[in
 def resample_pcm16(
     pcm: bytes, source_rate: int, target_rate: int, state: Any
 ) -> tuple[bytes, Any]:
-    return audioop.ratecv(pcm, 2, 1, source_rate, target_rate, state)
+    from universal_userio.voice.agentcall_speech_pcm import resample_speech_pcm
+    return resample_speech_pcm(pcm, source_rate, target_rate, state)
 
 
 STT_WAV_SAMPLE_RATE = 48_000
@@ -1707,7 +1708,7 @@ def live_tempo(pcm: bytes, speed: float, sample_rate: int) -> bytes:
     except (subprocess.TimeoutExpired, OSError, RuntimeError) as error:
         _log(f'speech keeps its own speed ({type(error).__name__})')
         applied = getattr(pcm, 'applied_speed', None)
-        natural, _ = audioop.ratecv(pcm, 2, 1, getattr(pcm, 'sample_rate', 8000), sample_rate, None)
+        natural, _ = resample_pcm16(pcm, getattr(pcm, 'sample_rate', 8000), sample_rate, None)
         return SpeechPCM(natural, sample_rate, applied_speed=applied or speed)
 
 

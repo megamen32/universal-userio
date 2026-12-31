@@ -4,7 +4,7 @@ import io
 import wave
 from universal_userio.rust_core_binding import (
     CoreBindingError, configured_read_evaluator,
-    native_speech_wav_decode_for, native_speech_pcm_quality_for,
+    native_speech_wav_decode_for, native_speech_pcm_quality_for, native_speech_pcm_resample_for,
 )
 
 
@@ -51,5 +51,28 @@ def speech_pcm_quality(native_len, checked, text_len):
     if (type(result) is not tuple or len(result) != 2
             or type(result[0]) is not int or result[0] not in range(4)
             or type(result[1]) is not int or not 3200 <= result[1] <= 60000):
+        raise CoreBindingError()
+    return result
+
+
+def resample_speech_pcm(pcm, source, target, state):
+    evaluate = configured_read_evaluator()
+    if evaluate is None:  # explicit Python rollback
+        return audioop.ratecv(pcm, 2, 1, source, target, state)
+    resample = native_speech_pcm_resample_for(evaluate)
+    if resample is None:
+        raise CoreBindingError()
+    result = resample(bytes(memoryview(pcm)), source, target, state)
+    if (type(result) is not tuple or len(result) != 2
+            or type(result[0]) is not bytes or len(result[0]) % 2):
+        raise CoreBindingError()
+    phase_pair = result[1]
+    if (type(phase_pair) is not tuple or len(phase_pair) != 2
+            or type(phase_pair[0]) is not int or not -(2**31) <= phase_pair[0] < 0
+            or type(phase_pair[1]) is not tuple or len(phase_pair[1]) != 1):
+        raise CoreBindingError()
+    samples = phase_pair[1][0]
+    if (type(samples) is not tuple or len(samples) != 2
+            or any(type(sample) is not int or not -(2**31) <= sample < 2**31 for sample in samples)):
         raise CoreBindingError()
     return result

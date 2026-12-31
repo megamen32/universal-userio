@@ -469,3 +469,25 @@ def test_native_voice_speech_pcm_actual_abi():
     assert _userio_core.speech_pcm_quality(len(checked),checked,1) == (0,3200)
     assert _userio_core.speech_pcm_quality(len(checked)+1,checked,1) == (2,3200)
     assert _userio_core.speech_pcm_quality(3198,checked[:-2],1) == (1,3200)
+
+
+def test_native_speech_pcm_resample_matches_streaming_audioop():
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("explicit native extension test")
+    import audioop
+    import struct
+    import _userio_core
+    state = None
+    for samples, source, target in [([-32768,-1,0,1,32767],2,3),([],2,3),
+                                     ([12,-12],2,3),([7,-7,4],7,3),
+                                     ([100,-200,300],48000,8000)]:
+        data = struct.pack("<" + "h"*len(samples), *samples)
+        expected = audioop.ratecv(data,2,1,source,target,state)
+        actual = _userio_core.speech_pcm_resample(data,source,target,state)
+        assert actual == expected
+        state = actual[1]
+    for args in [(b"x",8000,48000,None),(b"",0,8000,None),
+                 (b"",8000,48000,(0,((0,0),)))]:
+        with pytest.raises(ValueError):
+            _userio_core.speech_pcm_resample(*args)

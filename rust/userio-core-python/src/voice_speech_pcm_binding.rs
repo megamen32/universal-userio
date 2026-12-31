@@ -33,3 +33,14 @@ pub(super) fn speech_pcm_quality(
     let (result, floor) = voice_pcm_quality(native_len, checked.as_bytes(), text_len);
     (result as u8, floor)
 }
+
+#[pyfunction]
+#[pyo3(signature = (pcm, source, target, state=None))]
+pub(super) fn speech_pcm_resample<'py>(
+    py: Python<'py>, pcm: &Bound<'_, PyBytes>, source: i32, target: i32,
+    state: Option<userio_core::VoiceRateState>,
+) -> PyResult<(Bound<'py, PyBytes>, userio_core::VoiceRateState)> {
+    let (pcm,state) = userio_core::resample_voice_pcm(pcm.as_bytes(),source,target,state)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok((PyBytes::new(py,&pcm),state))
+}
