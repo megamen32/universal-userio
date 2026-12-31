@@ -125,3 +125,7 @@ pub(crate) fn propose(
         updated_at: now,
     })
 }
+
+#[allow(dead_code)]
+#[path = "workspace_triage_setting_effect.rs"]
+pub(crate) mod effect;
