@@ -755,6 +755,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/historical_workspace_identity_plan.rs',
+    'rust/userio-core/src/live_history_row_shape.rs',
+    'rust/userio-core/src/live_history_row_shape_tests.rs',
     'rust/userio-core/src/voice_incoming_frame.rs',
     'rust/userio-core/src/voice_incoming_frame_tests.rs',
     'rust/userio-core/src/connected_poll_schedule.rs',
