@@ -559,3 +559,7 @@ mod conversation_refresh_proposal;
 // Private per-message/late-insert summary invalidation candidates; no delete.
 #[allow(dead_code)]
 mod summary_invalidation_candidates;
+
+// Private local read-through candidate; no read marks or provider effects.
+#[allow(dead_code)]
+mod local_read_through_candidate;
