@@ -215,6 +215,19 @@ def check_activated_primary(binary: Path) -> None:
             assert issued["user"]=={"id":"fictional-owner","username":"fixture","role":"owner"}
             assert issued["token_type"]=="Bearer" and issued["token"].startswith("uio_") and len(issued["token"])==47
             assert read(issued["token"])["settings"]["threshold"]==0.55
+            def principal(auth,expected):
+                connection=http.client.HTTPConnection("127.0.0.1",port,timeout=5)
+                try:
+                    connection.request("GET","/v1/connection-principal",headers={"Authorization":"Bearer "+auth})
+                    response=connection.getresponse(); result=json.loads(response.read())
+                    assert response.status==expected and response.getheader("Cache-Control")=="no-store"
+                    return result
+                finally: connection.close()
+            assert principal(issued["token"],200)=={"user_id":"fictional-owner","username":"fixture","can_manage":True}
+            assert principal("fictional-stage-service",200)=={"user_id":"fictional-owner","username":"fixture","can_manage":False}
+            assert principal("fictional-readonly",403)=={"error":"read_only_token"}
+            principal("fictional-wrong",503)
+
             issued_digest=hashlib.sha256(issued["token"].encode()).digest()
             health=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
             health.request("GET","/readyz")
