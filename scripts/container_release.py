@@ -885,14 +885,36 @@ def _require_published_tip(revision: str) -> None:
         raise RuntimeError('origin/main moved while the release context was generated')
 
 
-def _dispatcher_input():
-    """The current published standalone dispatcher, as a pinned input."""
-    foreign = Path('/home/roomhacker/agents-projects/hermes-unified-inbox')
-    script = 'scripts/userio_hermes_dispatcher.py'
-    payload = subprocess.check_output(repo_git_argv(foreign, 'show', 'HEAD:' + script))
-    if payload != (foreign / script).read_bytes():
-        raise RuntimeError('dispatcher has uncommitted changes; its owner must supply a published input')
-    return payload, output(repo_git_argv(foreign, 'rev-parse', 'HEAD'))
+DISPATCHER_FILES = (
+    'userio_hermes_dispatcher.py',
+    'userio_hermes_dispatcher_lib/__init__.py',
+    'userio_hermes_dispatcher_lib/agent.py',
+    'userio_hermes_dispatcher_lib/common.py',
+    'userio_hermes_dispatcher_lib/dispatcher.py',
+    'userio_hermes_dispatcher_lib/pending.py',
+    'userio_hermes_dispatcher_lib/secretary.py',
+    'userio_hermes_dispatcher_lib/userio.py',
+)
+
+
+def _dispatcher_input(archive: bytes, revision: str):
+    """Use only the authorized public package in the already pinned Git archive."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source:
+        members = {member.name: member for member in source}
+        present = [name for name in DISPATCHER_FILES if 'scripts/' + name in members]
+        if not present:
+            # Older revisions never had this optional public package. No foreign fallback.
+            return {}, None
+        if len(present) != len(DISPATCHER_FILES):
+            raise RuntimeError('incomplete public dispatcher source package')
+        additions = {}
+        for name in DISPATCHER_FILES:
+            member = members['scripts/' + name]
+            target = 'deploy/containers/external/' + name
+            if not member.isfile() or target in members:
+                raise RuntimeError('invalid public dispatcher source package')
+            additions[target] = source.extractfile(member).read()
+        return additions, revision
 
 
 def build_context(destination: Path, *, portable_voice=False, revision=None):
@@ -904,8 +926,8 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
             _require_published_tip(revision)
         portable_context(ROOT, revision, archive, destination)
         return
-    # Preserve the current published standalone dispatcher as a pinned input.
-    payload, dispatcher_commit = _dispatcher_input()
+    # The public dispatcher and its sibling modules come from this same pinned tree.
+    additions, dispatcher_commit = _dispatcher_input(archive, revision)
     sys.path.insert(0, str(ROOT / 'scripts'))
     from runtime_release import build_manifest, native_core_source, native_server_source
     # The manifest describes the very same committed tree the archive carries.
@@ -916,17 +938,17 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
-    additions = {'deploy/containers/external/userio_hermes_dispatcher.py': payload,
-                 'deploy/containers/release.json': json.dumps(identity).encode()}
+    additions['deploy/containers/release.json'] = json.dumps(identity).encode()
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
-            info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
+            info = tarfile.TarInfo(name); info.size = len(data)
+            info.mode = 0o755 if name == 'deploy/containers/external/userio_hermes_dispatcher.py' else 0o644
             target.addfile(info, io.BytesIO(data))
     print(json.dumps({'context': str(destination), 'commit': revision,
         'dispatcher_commit': dispatcher_commit,
