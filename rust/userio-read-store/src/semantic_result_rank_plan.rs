@@ -8,6 +8,11 @@ use crate::{
     search_request_params::SemanticMessageMode,
 };
 use std::collections::BTreeSet;
+use userio_core::semantic_live_candidate::CandidateQueryScope;
+
+#[path = "semantic_live_row_observation.rs"]
+mod live_row_observation;
+use live_row_observation::{observe_current_row, CandidateRowObservation, RowObservationError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RankPlanError {
@@ -104,6 +109,92 @@ impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
             candidates: &self.candidates,
             positions,
         })
+    }
+}
+
+#[derive(Debug)]
+enum RowCheckStageError {
+    Plan(RankPlanError),
+    Changed,
+    Storage(rusqlite::Error),
+    Row(RowObservationError),
+}
+
+/// Opaque checks in candidate page order, tied to the exact same response.
+/// No content, result/owner/row/hash getter or admission; the snapshot is
+/// closed, so even non-refused checks are not a current display-row receipt.
+struct BoundSemanticRowChecks<'a> {
+    page: PendingSemanticPage<'a>,
+    checks: Vec<CandidateRowObservation>,
+}
+
+impl BoundQdrantCandidateResponse<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_> {
+    // Dormant actual retained source. Candidate IDs come only from the
+    // previously prepared same-request provider receipt, never raw request
+    // owner/row IDs. No transport route calls this.
+    fn observe_private_semantic_row_checks(
+        &self,
+        hybrid_exact: Option<&BoundHybridExactSelection<'_, '_, '_>>,
+    ) -> Result<BoundSemanticRowChecks<'_>, RowCheckStageError> {
+        let page = self
+            .plan_private_semantic_page(hybrid_exact)
+            .map_err(RowCheckStageError::Plan)?;
+        let retained = self
+            .embedding
+            .request
+            .agents
+            .tls
+            .client
+            .custody
+            .embedding
+            .request;
+        let (verified, params) = retained
+            .bound
+            .rechecked_metadata_inputs(retained.runtime)
+            .map_err(|_| RowCheckStageError::Changed)?;
+        let (runtime, _) = retained.runtime.retained_pair();
+        let store = runtime.service().store();
+        let snapshot = store
+            .connection
+            .unchecked_transaction()
+            .map_err(RowCheckStageError::Storage)?;
+        // The existing full capability/request recheck owns its own SQLite
+        // snapshot, so do not call it inside this read transaction. The exact
+        // configured identity is checked again inside, and full retained
+        // request/config/capability rechecks bracket the entire observation.
+        // This is a negative observation, not an atomic public read grant.
+        let observed: Result<Vec<CandidateRowObservation>, RowCheckStageError> = (|| {
+            let identity = verified
+                .current_identity(store)
+                .map_err(|_| RowCheckStageError::Changed)?;
+            let conversations: Vec<_> =
+                params.conversation_ids.iter().map(String::as_str).collect();
+            let scope = CandidateQueryScope {
+                owner: identity.user_id(),
+                source: params.source.as_deref(),
+                account_ref: params.account_ref.as_deref(),
+                conversation_ids: &conversations,
+            };
+            let mut checks = Vec::with_capacity(page.positions.len());
+            for &position in &page.positions {
+                let candidate = page
+                    .candidates
+                    .get(position)
+                    .ok_or(RowCheckStageError::Changed)?;
+                checks.push(
+                    observe_current_row(&snapshot, &scope, candidate)
+                        .map_err(RowCheckStageError::Row)?,
+                );
+            }
+            verified
+                .current_identity(store)
+                .map_err(|_| RowCheckStageError::Changed)?;
+            Ok(checks)
+        })();
+        snapshot.rollback().map_err(RowCheckStageError::Storage)?;
+        let checks = observed?;
+        self.recheck().map_err(|_| RowCheckStageError::Changed)?;
+        Ok(BoundSemanticRowChecks { page, checks })
     }
 }
 
