@@ -252,3 +252,103 @@ fn propose_explicit_metadata<'a>(
 #[cfg(test)]
 #[path = "historical_workspace_identity_plan_tests.rs"]
 mod tests;
+
+/// Descriptive, already projected facts for the existing historical planner.
+/// This core API is pure and makes no claim that its caller has authenticated
+/// an owner, observed a complete catalogue, or may apply a proposed value.
+#[derive(Clone, Copy)]
+pub struct HistoricalKeyFacts<'a> {
+    pub owner: &'a str,
+    pub id: &'a str,
+    pub current_key: &'a str,
+    pub source: &'a str,
+    pub account_ref: &'a str,
+    pub peer_id: &'a str,
+    pub sender: &'a str,
+    pub current_kind: &'a str,
+}
+
+/// Only key and ambiguity metadata is returned from the existing planner.
+/// No classification value, exclusion action, or eligibility is exported.
+#[derive(Debug, Eq, PartialEq)]
+pub struct HistoricalKeyProjection {
+    pub owner: String,
+    pub id: String,
+    pub original_key: String,
+    pub proposed_key: String,
+    pub legacy_ambiguity_observed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoricalKeyProjectionError {
+    MissingExplicitMetadata,
+    ForeignOwner,
+    UnsupportedPeer,
+    UnverifiedWhatsappSender,
+    DuplicateIdentity,
+    CandidateOrderMismatch,
+    OccupancyMismatch,
+    UnsupportedKind,
+}
+
+impl From<MetadataPlanError> for HistoricalKeyProjectionError {
+    fn from(error: MetadataPlanError) -> Self {
+        match error {
+            MetadataPlanError::MissingExplicitMetadata => Self::MissingExplicitMetadata,
+            MetadataPlanError::ForeignOwner => Self::ForeignOwner,
+            MetadataPlanError::UnsupportedPeer => Self::UnsupportedPeer,
+            MetadataPlanError::UnverifiedWhatsappSender => Self::UnverifiedWhatsappSender,
+            MetadataPlanError::DuplicateIdentity => Self::DuplicateIdentity,
+            MetadataPlanError::CandidateOrderMismatch => Self::CandidateOrderMismatch,
+            MetadataPlanError::OccupancyMismatch => Self::OccupancyMismatch,
+        }
+    }
+}
+
+/// Reuse the existing strict canonical planner and observed-order occupancy
+/// simulation, unchanged. The owner here is only an asserted metadata label;
+/// downstream callers must supply their independently retained owner facts.
+pub fn project_historical_keys(
+    owner: &str,
+    rows: &[HistoricalKeyFacts<'_>],
+    observed_telegram_order: &[&str],
+) -> Result<Vec<HistoricalKeyProjection>, HistoricalKeyProjectionError> {
+    let explicit = rows
+        .iter()
+        .map(|row| {
+            let kind = match row.current_kind {
+                "direct" => HistoricalKind::Direct,
+                "group" => HistoricalKind::Group,
+                "channel" => HistoricalKind::Channel,
+                "unknown" => HistoricalKind::Unknown,
+                "telegram_bot" => HistoricalKind::TelegramBot,
+                _ => return Err(HistoricalKeyProjectionError::UnsupportedKind),
+            };
+            Ok(ExplicitHistoricalRow {
+                owner: row.owner,
+                id: row.id,
+                current_key: row.current_key,
+                source: row.source,
+                account_ref: row.account_ref,
+                peer_id: row.peer_id,
+                sender: row.sender,
+                kind,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let proposed = propose_explicit_metadata(&ExplicitOrderedSnapshot {
+        owner,
+        rows: &explicit,
+        observed_telegram_order,
+    })?;
+    Ok(proposed
+        .into_iter()
+        .map(|row| HistoricalKeyProjection {
+            owner: row.owner.to_owned(),
+            id: row.id.to_owned(),
+            original_key: row.original_key.to_owned(),
+            proposed_key: row.proposed_key,
+            legacy_ambiguity_observed: row.legacy_ambiguity_observed,
+        })
+        .collect())
+}

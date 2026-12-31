@@ -149,6 +149,10 @@ pub mod peer_identity;
 // Private historical metadata proposal only; no migration or admission.
 #[allow(dead_code)]
 mod historical_workspace_identity_plan;
+// Narrow pure metadata projection surface, never access or migration authority.
+pub use historical_workspace_identity_plan::{
+    project_historical_keys, HistoricalKeyFacts, HistoricalKeyProjection, HistoricalKeyProjectionError,
+};
 mod scheduling;
 mod search_distance;
 mod semantic_chunk;

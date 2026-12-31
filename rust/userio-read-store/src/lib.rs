@@ -27,6 +27,9 @@ mod legacy_telegram_peer_recovery;
 // Unactivated exact legacy conversation metadata classification proposal.
 #[allow(dead_code)]
 mod legacy_conversation_kind_proposal;
+// Unactivated retained-owner wrapper for existing historical key planner.
+#[allow(dead_code)]
+mod historical_key_retained_projection;
 mod accounts;
 mod conversation_identity;
 mod conversations;
