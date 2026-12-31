@@ -376,3 +376,11 @@ mod tests {
             if body["schema"]=="universal.workspace-events.v1" && body["cursor"]==1 && body["head"]==9));
     }
 }
+
+#[allow(dead_code)]
+#[path = "workspace_webhook_payload.rs"]
+mod webhook_payload;
+
+#[cfg(test)]
+#[path = "workspace_webhook_payload_tests.rs"]
+mod webhook_payload_tests;
