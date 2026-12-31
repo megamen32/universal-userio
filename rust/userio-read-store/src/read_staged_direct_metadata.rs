@@ -10,6 +10,21 @@ use crate::{
 use std::time::{SystemTime, UNIX_EPOCH};
 use userio_core::{RestrictionRefusalObservation, StoredHttpStage};
 
+/// Only the exact admitted direct full-personal metadata dispatch below
+/// constructs this receipt. It cannot grant resource read access or select
+/// another owner. The originating stored/web credential is rechecked by the
+/// staged verifier after the fixed projection.
+pub(crate) struct DirectWebhookMetadataReceipt<'a> {
+    store: &'a ReadStore,
+    owner_id: &'a str,
+}
+
+impl DirectWebhookMetadataReceipt<'_> {
+    pub(crate) fn owner_for(&self, store: &ReadStore) -> Option<&str> {
+        std::ptr::eq(self.store, store).then_some(self.owner_id)
+    }
+}
+
 fn clock() -> Result<f64, NativeReadReply> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,6 +74,7 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
             | ConfiguredMetadataTarget::Capabilities
             | ConfiguredMetadataTarget::Send
             | ConfiguredMetadataTarget::Context
+            | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::ConversationSearch
             | ConfiguredMetadataTarget::SearchSettings
@@ -78,6 +94,33 @@ fn direct_target(target: ConfiguredMetadataTarget) -> bool {
     )
 }
 impl NativeReadRuntimeHandle {
+    // This is self-metadata, not an ordinary content read: the legacy full
+    // personal request does not require the resource-read preference.
+    fn finish_direct_owner_metadata(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        caps: &ObservedMetadataCapabilities,
+        raw_target: &str,
+        parsed: &ParsedReadTarget<'_>,
+        target: ConfiguredMetadataTarget,
+        wire_context: bool,
+    ) -> Result<ConfiguredMetadataResult, NativeReadReply> {
+        if target == ConfiguredMetadataTarget::IncomingWebhookStatus {
+            if raw_target != "/v1/webhooks/incoming" || wire_context {
+                return Err(forbidden());
+            }
+            let store = self.service.store();
+            let body = store
+                .direct_incoming_webhook_status(DirectWebhookMetadataReceipt {
+                    store,
+                    owner_id: owner.user_id(),
+                })
+                .map_err(|_| unavailable())?;
+            return Ok(NativeReadReply { status: 200, body }.into());
+        }
+        self.finish_generic_owner_metadata(owner, caps, raw_target, parsed, target, wire_context)
+    }
+
     fn direct_stage_metadata(
         &self,
         policy: &SelectedAuthStartup,
@@ -164,7 +207,7 @@ impl NativeReadRuntimeHandle {
                     Scope::PersonalReadOnly => true,
                     _ => return Err(unavailable()),
                 };
-                if matches!(target, ConfiguredMetadataTarget::ProfileShares | ConfiguredMetadataTarget::DiagnosticChat | ConfiguredMetadataTarget::SourceUploadStatus) && read_only {
+                if matches!(target, ConfiguredMetadataTarget::ProfileShares | ConfiguredMetadataTarget::DiagnosticChat | ConfiguredMetadataTarget::SourceUploadStatus | ConfiguredMetadataTarget::IncomingWebhookStatus) && read_only {
                     return Err(NativeReadReply {
                         status: 403,
                         body: json!({"error":"read_only_token"}),
@@ -176,7 +219,7 @@ impl NativeReadRuntimeHandle {
                 let caps = direct_capabilities(store, metadata.owner_id(), read_only)?;
                 let owner =
                     AdmittedOwner::from_admission(metadata.owner_id()).ok_or_else(unavailable)?;
-                let result = self.finish_generic_owner_metadata(
+                let result = self.finish_direct_owner_metadata(
                     &owner,
                     &caps,
                     raw_target,
@@ -213,7 +256,7 @@ impl NativeReadRuntimeHandle {
                 };
                 let caps = direct_capabilities(store, user_id, false)?;
                 let owner = AdmittedOwner::from_admission(user_id).ok_or_else(unavailable)?;
-                let result = self.finish_generic_owner_metadata(
+                let result = self.finish_direct_owner_metadata(
                     &owner,
                     &caps,
                     raw_target,

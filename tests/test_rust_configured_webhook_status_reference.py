@@ -69,10 +69,14 @@ def test_exact_legacy_owner_metadata_and_redacted_native_sql():
 
 
 def test_configured_raw_webhook_target_uses_narrow_receipt_not_resource_grant():
-    source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
-    assert f'"{TARGET}" => Some(Self::IncomingWebhookStatus)' in source
-    assert "ConfiguredMetadataTarget::IncomingWebhookStatus" in source
-    assert "ConfiguredWebhookMetadataReceipt" in source
+    directory = ROOT / "rust/userio-read-store/src"
+    classifier = (directory / "read_configured_metadata_target.rs").read_text()
+    completion = (directory / "read_configured_metadata_completion.rs").read_text()
+    receipt = (directory / "read_configured_metadata.rs").read_text()
+    assert f'"{TARGET}" => Some(Self::IncomingWebhookStatus)' in classifier
+    assert "ConfiguredMetadataTarget::IncomingWebhookStatus" in completion
+    assert "ConfiguredWebhookMetadataReceipt" in completion
+    assert "ConfiguredWebhookMetadataReceipt" in receipt
     projection = (ROOT / "rust/userio-read-store/src/webhook_status_read.rs").read_text()
     assert "require_verified_read(read)?" in projection
     assert "ConfiguredWebhookMetadataReceipt" in projection

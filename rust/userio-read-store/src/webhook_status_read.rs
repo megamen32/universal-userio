@@ -2,7 +2,9 @@
 //! stored secret reference itself, cursor, or delivery/attempt machinery.
 //! No configuration update, connection to endpoint, or public route.
 #[cfg(unix)]
-use crate::read_process_startup::trusted_composition::ConfiguredWebhookMetadataReceipt;
+use crate::read_process_startup::trusted_composition::{
+    ConfiguredWebhookMetadataReceipt, DirectWebhookMetadataReceipt,
+};
 use crate::{
     workspace_chat_policy::ReadCapabilityFact,
     workspace_chat_policy_reader::{require_verified_read, WorkspacePolicyReadError},
@@ -39,7 +41,25 @@ impl ReadStore {
         Ok(body)
     }
 
-    // One restricted private SQL projection. Only the two verified gates
+    /// Identical fixed projection for the staged direct full-personal/web
+    /// request. The receipt is bound to the selected store and authenticated
+    /// owner, with no caller-supplied owner or manufactured read capability.
+    #[cfg(unix)]
+    pub(crate) fn direct_incoming_webhook_status(
+        &self,
+        receipt: DirectWebhookMetadataReceipt<'_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        let owner_id = receipt
+            .owner_for(self)
+            .ok_or(WorkspacePolicyReadError::InvalidStoredFacts)?;
+        let body = self.project_incoming_webhook_status(owner_id)?;
+        if receipt.owner_for(self) != Some(owner_id) {
+            return Err(WorkspacePolicyReadError::InvalidStoredFacts);
+        }
+        Ok(body)
+    }
+
+    // One restricted private SQL projection. Only the verified gates
     // above may call it; no public/raw owner ID or credential accessor.
     fn project_incoming_webhook_status(
         &self,

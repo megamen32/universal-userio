@@ -323,6 +323,7 @@ mod combined_dispatch;
 
 #[path = "read_staged_direct_metadata.rs"]
 mod staged_direct_metadata;
+pub(crate) use staged_direct_metadata::DirectWebhookMetadataReceipt;
 
 #[cfg(test)]
 mod claim_log_rest_tests {
