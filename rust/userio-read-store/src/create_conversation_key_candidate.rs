@@ -129,3 +129,7 @@ mod tests;
 // Fixed private statement only; actual writer and ID authority remain absent.
 #[path = "create_conversation_insert_source.rs"]
 pub(crate) mod insert_source;
+
+// Conservative readback proposal only; no writer or update authority.
+#[path = "create_conversation_readback.rs"]
+pub(crate) mod readback;
