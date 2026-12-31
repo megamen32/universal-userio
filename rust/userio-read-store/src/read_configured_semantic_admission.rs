@@ -46,6 +46,27 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         ),
         NativeReadReply,
     > {
+        let checked = self.recheck_snapshot_for_coverage(runtime, snapshot)?;
+        if !self.parameters.has_query_terms {
+            return Err(unavailable());
+        }
+        Ok(checked)
+    }
+
+    // Coverage is also required by the legacy empty-query branch; this
+    // helper observes the identical owner and full capability mask without
+    // asserting any query terms or enabling a result/provider path.
+    fn recheck_snapshot_for_coverage<'proof>(
+        &'proof self,
+        runtime: &PrivateCombinedReadRuntime,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<
+        (
+            &'proof ConfiguredOwnerFacts,
+            &'proof SemanticMessageParameters,
+        ),
+        NativeReadReply,
+    > {
         let (retained, policy) = runtime.retained_pair();
         if !std::ptr::eq(retained, self.observed.runtime)
             || !std::ptr::eq(policy, self.observed.policy)
@@ -73,11 +94,7 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
             send: values.send(),
             download: values.download(),
         };
-        if current != self.observed.capabilities
-            || !current.read
-            || current.download
-            || !self.parameters.has_query_terms
-        {
+        if current != self.observed.capabilities || !current.read || current.download {
             return Err(unavailable());
         }
         Ok((inner_facts, &self.parameters))
@@ -98,6 +115,21 @@ impl<'store, 'request> BoundConfiguredSemanticMessage<'store, 'request> {
         NativeReadReply,
     > {
         let (_, params) = self.rechecked_snapshot_metadata_inputs(runtime, snapshot)?;
+        Ok((configured_only(&self.observed.inner)?, params))
+    }
+
+    pub(super) fn rechecked_snapshot_coverage_owner<'proof>(
+        &'proof self,
+        runtime: &PrivateCombinedReadRuntime,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<
+        (
+            &'proof VerifiedConfiguredOwner<'store>,
+            &'proof SemanticMessageParameters,
+        ),
+        NativeReadReply,
+    > {
+        let (_, params) = self.recheck_snapshot_for_coverage(runtime, snapshot)?;
         Ok((configured_only(&self.observed.inner)?, params))
     }
 

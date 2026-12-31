@@ -191,7 +191,7 @@ impl<'borrow, 'store, 'request> BoundQdrantQueryMetadata<'borrow, 'store, 'reque
         // count. Same current identity/namespace already checked even if
         // these actual keys are fresh cache hits. No COUNT on valid hits.
         let mut text = cache
-            .observe_text_in_snapshot(store, verified, &snapshot, fingerprint, clock())
+            .observe_text_in_snapshot(store, verified, &snapshot, Some(fingerprint), clock())
             .map_err(|_| ResponseCoverageError::CacheUnavailable)?;
         let mut global = cache
             .observe_semantic_in_snapshot(

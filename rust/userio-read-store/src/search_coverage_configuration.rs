@@ -254,6 +254,9 @@ mod semantic_namespace_observation;
 #[path = "semantic_query_request.rs"]
 mod semantic_query_request;
 
+#[path = "semantic_unconfigured_response.rs"]
+mod semantic_unconfigured_response;
+
 #[cfg(test)]
 #[path = "search_coverage_configuration_tests.rs"]
 mod tests;

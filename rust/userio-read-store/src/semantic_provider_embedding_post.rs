@@ -303,6 +303,9 @@ impl PrivateCombinedReadRuntime {
     ) -> Result<NativeReadReply, NativeReadReply> {
         // Refuse unsupported/default-all/fuzzy/empty requests before any
         // new config selection, SQL coverage or provider work.
+        if let Some(reply) = self.try_private_unconfigured_semantic_response(bound)? {
+            return Ok(reply);
+        }
         bound.require_private_exact_response_mode(self)?;
         // Any missing configuration, namespace or coverage proof is not a
         // successful empty provider result or an authorized text fallback.
@@ -426,7 +429,6 @@ mod tests {
         for route in [
             "/v1/search?q=fixture&scope=message&mode=semantic",
             "/v1/search?q=fixture&scope=message&mode=hybrid&match_type=fuzzy",
-            "/v1/search?q=&scope=message&mode=semantic&match_type=exact",
         ] {
             let bound = runtime
                 .verify_private_retained_semantic_message("GET", route, &HEADERS)

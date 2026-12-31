@@ -131,13 +131,13 @@ impl TextCoverageCache {
         store: &'store ReadStore,
         owner: &VerifiedConfiguredOwner<'store>,
         snapshot: &rusqlite::Transaction<'_>,
-        fingerprint: &str,
+        fingerprint: Option<&str>,
         now: Instant,
     ) -> Result<PendingCoverage, NativeReadReply> {
         if !std::ptr::eq(&store.connection, &**snapshot) || snapshot.is_autocommit() {
             return Err(unavailable());
         }
-        self.observe(store, owner, Some(fingerprint), now)
+        self.observe(store, owner, fingerprint, now)
     }
 
     /// One actual global or scoped semantic key. Count callback belongs to
