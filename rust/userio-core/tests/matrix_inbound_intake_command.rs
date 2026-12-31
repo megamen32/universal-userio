@@ -38,3 +38,34 @@ fn command_cannot_invent_admission_or_accept_malformed_facts() {
         );
     }
 }
+
+fn checkpoint(input: Value) -> Value {
+    execute_pure(&json!({"version":1,"request_id":"fixture",
+        "operation":"matrix.plan_inbound_checkpoint","input":input}))
+}
+
+#[test]
+fn checkpoint_advances_only_a_settled_nonstopping_batch() {
+    for (all_processed, stopping, expected) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+    ] {
+        assert_eq!(
+            checkpoint(json!({"all_processed":all_processed,"stopping":stopping})),
+            json!({"version":1,"request_id":"fixture","ok":true,"result":{"advance":expected}})
+        );
+    }
+    for input in [
+        json!({"all_processed":1,"stopping":false}),
+        json!({"all_processed":true,"stopping":null}),
+        json!({"all_processed":true,"stopping":false,"cursor":"opaque"}),
+    ] {
+        assert_eq!(
+            checkpoint(input),
+            json!({"version":1,"request_id":"fixture","ok":false,
+                                    "error":{"code":"invalid_request"}})
+        );
+    }
+}

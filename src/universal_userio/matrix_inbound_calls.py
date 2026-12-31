@@ -487,6 +487,20 @@ def _inbound_intake_action(reason: str | None, receipt_present: bool, stopping: 
     return result["action"]
 
 
+def _inbound_checkpoint_advance(all_processed: bool, stopping: bool) -> bool:
+    expected = all_processed and not stopping
+    evaluator = configured_read_evaluator()
+    if evaluator is None:  # explicit Python rollback (REMOVE_AFTER 2027-03-07)
+        return expected
+    result = evaluate_result(evaluator, "matrix.plan_inbound_checkpoint",
+                             {"all_processed": all_processed, "stopping": stopping})
+    # The opaque sync token stays at the caller; an incompatible plan cannot
+    # move it past an unresolved item.
+    if type(result) is not dict or set(result) != {"advance"} or result.get("advance") is not expected:
+        raise ValueError("invalid_core_response")
+    return result["advance"]
+
+
 class MatrixInboundCallWorker:
     """Watch the managed accounts and answer an incoming call once."""
 
@@ -672,86 +686,97 @@ class MatrixInboundCallWorker:
                     continue
                 reader = self.reader_factory(account, secret)
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
-                self._cursors[account["id"]] = nxt
+                all_processed = True
                 for call in calls:
                     if self.stop.is_set():
                         return answered
-                    reason = admit_call(call, own_user_id=own_user_id,
-                                       allowed_accounts=self.allowed_accounts)
-                    if reason not in (None, "call_expired"):
-                        log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
-                        continue
-                    receipt_id = call.receipt_id(account["id"])
-                    previous = load_receipt(self.call_root, receipt_id)
-                    action = _inbound_intake_action(reason, previous is not None, self.stop.is_set())
-                    if action == "stop":
-                        return answered
-                    if action == "project_previous":
-                        # An exact new verified receipt may need local projection,
-                        # even after expiry; an existing call is never reanswered.
-                        self._project_verified_history(previous, account=account,
-                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
-                        continue
-                    if action == "refuse":
-                        log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
-                        continue
-                    request = build_answer_request(
-                        call,
-                        account={"id": account["id"], "matrix_user_id": own_user_id},
-                        secret=secret, identity={"device_id": secret.get("device_id", "")},
-                        rtc_auth_url=self.rtc_auth_url)
-                    base = {
-                        "call_id": receipt_id,
-                        "user_id": account["user_id"],
-                        "account_ref": account["id"],
-                        "matrix_user_id": own_user_id,
-                        "room_id": call.room_id,
-                        "target": call.caller,
-                        "direction": "incoming",
-                        "engine_call_id": request['call']['engine_call_id'],
-                        "created_at": time.time(),
-                    }
-                    # The claim lands before the external answer, so a crash in
-                    # the middle of the call can never replay it.
-                    if self.stop.is_set():
-                        return answered
                     try:
-                        claim_receipt(self.call_root, receipt_id, base)
-                    except FileExistsError:
-                        # Another claimant won, or an existing unreadable claim
-                        # still fences the effect. Do not lose other calls in
-                        # this sync just because this call was already handled.
+                        reason = admit_call(call, own_user_id=own_user_id,
+                                           allowed_accounts=self.allowed_accounts)
+                        if reason not in (None, "call_expired"):
+                            log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
+                            continue
+                        receipt_id = call.receipt_id(account["id"])
                         previous = load_receipt(self.call_root, receipt_id)
-                        if previous is not None and not self.stop.is_set():
+                        action = _inbound_intake_action(reason, previous is not None, self.stop.is_set())
+                        if action == "stop":
+                            return answered
+                        if action == "project_previous":
+                            # An exact new verified receipt may need local projection,
+                            # even after expiry; an existing call is never reanswered.
                             self._project_verified_history(previous, account=account,
                                 own_user_id=own_user_id, call=call, receipt_id=receipt_id)
-                        continue
-                    if self.stop.is_set():
-                        write_receipt(self.call_root, receipt_id, dict(
-                            base, status="unknown", answered=False,
-                            error="worker_stopping_before_answer", claimed_at=time.time()))
-                        return answered
-                    try:
-                        receipt = self.answers(request)
+                            continue
+                        if action == "refuse":
+                            log.info("matrix inbound call refused room=%s reason=%s", call.room_id, reason)
+                            continue
+                        request = build_answer_request(
+                            call,
+                            account={"id": account["id"], "matrix_user_id": own_user_id},
+                            secret=secret, identity={"device_id": secret.get("device_id", "")},
+                            rtc_auth_url=self.rtc_auth_url)
+                        base = {
+                            "call_id": receipt_id,
+                            "user_id": account["user_id"],
+                            "account_ref": account["id"],
+                            "matrix_user_id": own_user_id,
+                            "room_id": call.room_id,
+                            "target": call.caller,
+                            "direction": "incoming",
+                            "engine_call_id": request['call']['engine_call_id'],
+                            "created_at": time.time(),
+                        }
+                        # The claim lands before the external answer, so a crash in
+                        # the middle of the call can never replay it.
+                        if self.stop.is_set():
+                            return answered
+                        try:
+                            claim_receipt(self.call_root, receipt_id, base)
+                        except FileExistsError:
+                            # Another claimant won, or an existing unreadable claim
+                            # still fences the effect. Do not lose other calls in
+                            # this sync just because this call was already handled.
+                            previous = load_receipt(self.call_root, receipt_id)
+                            if previous is not None and not self.stop.is_set():
+                                self._project_verified_history(previous, account=account,
+                                    own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                            continue
+                        if self.stop.is_set():
+                            write_receipt(self.call_root, receipt_id, dict(
+                                base, status="unknown", answered=False,
+                                error="worker_stopping_before_answer", claimed_at=time.time()))
+                            return answered
+                        try:
+                            receipt = self.answers(request)
+                        except Exception as error:
+                            write_receipt(self.call_root, receipt_id, dict(
+                                base, status="unknown", answered=False,
+                                error=type(error).__name__, claimed_at=time.time()))
+                            log.warning("matrix inbound call answer failed room=%s error=%s",
+                                       call.room_id, type(error).__name__)
+                            continue
+                        verified = verified_answer_receipt(receipt, base["engine_call_id"])
+                        record = dict(base, status="sent" if verified else "unknown",
+                                      answered=verified, result=receipt)
+                        if verified:
+                            record.update(history_event_key=call.key, history_event_at=time.time())
+                        write_receipt(self.call_root, receipt_id, record)
+                        answered += int(verified)
+                        if verified:
+                            self._project_verified_history(record, account=account,
+                                own_user_id=own_user_id, call=call, receipt_id=receipt_id)
+                        log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
+                                 call.room_id, call.caller, verified)
                     except Exception as error:
-                        write_receipt(self.call_root, receipt_id, dict(
-                            base, status="unknown", answered=False,
-                            error=type(error).__name__, claimed_at=time.time()))
-                        log.warning("matrix inbound call answer failed room=%s error=%s",
-                                   call.room_id, type(error).__name__)
-                        continue
-                    verified = verified_answer_receipt(receipt, base["engine_call_id"])
-                    record = dict(base, status="sent" if verified else "unknown",
-                                  answered=verified, result=receipt)
-                    if verified:
-                        record.update(history_event_key=call.key, history_event_at=time.time())
-                    write_receipt(self.call_root, receipt_id, record)
-                    answered += int(verified)
-                    if verified:
-                        self._project_verified_history(record, account=account,
-                            own_user_id=own_user_id, call=call, receipt_id=receipt_id)
-                    log.info("matrix inbound call handled room=%s caller=%s verified_transport=%s",
-                             call.room_id, call.caller, verified)
+                        # Keep the original cursor for unresolved items, but a
+                        # different call in this sync still gets its chance.
+                        # Completed/unknown answers retain their durable claim,
+                        # so replaying this batch cannot answer them again.
+                        all_processed = False
+                        log.warning("matrix inbound call item failed: %s", type(error).__name__)
+                if (_inbound_checkpoint_advance(all_processed, self.stop.is_set())
+                        and not self.stop.is_set()):
+                    self._cursors[account["id"]] = nxt
             except Exception as error:
                 log.warning("matrix inbound call account %s failed: %s", account.get("id"), type(error).__name__)
         return answered

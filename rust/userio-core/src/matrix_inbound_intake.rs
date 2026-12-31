@@ -22,9 +22,24 @@ pub(crate) fn plan(
     })
 }
 
+/// The opaque provider cursor advances only after the adapter has settled
+/// every item in the batch and has not begun stopping. No cursor crosses this
+/// pure effect-decision boundary.
+pub(crate) fn advance_checkpoint(all_processed: bool, stopping: bool) -> bool {
+    all_processed && !stopping
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_settled_nonstopping_batch_advances() {
+        assert!(advance_checkpoint(true, false));
+        assert!(!advance_checkpoint(false, false));
+        assert!(!advance_checkpoint(true, true));
+        assert!(!advance_checkpoint(false, true));
+    }
 
     #[test]
     fn only_a_fresh_unclaimed_admitted_call_can_proceed() {

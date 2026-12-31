@@ -110,6 +110,17 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.plan_inbound_checkpoint") => {
+            if !keys(input, &["all_processed", "stopping"]) {
+                return error(id, "invalid_request");
+            }
+            let (Some(all_processed), Some(stopping)) = (
+                input["all_processed"].as_bool(), input["stopping"].as_bool()
+            ) else {
+                return error(id, "invalid_request");
+            };
+            json!({"advance":crate::matrix_inbound_intake::advance_checkpoint(all_processed, stopping)})
+        }
         Some("matrix.plan_inbound_intake") => {
             if !keys(input, &["eligibility", "receipt_present", "stopping"]) {
                 return error(id, "invalid_request");

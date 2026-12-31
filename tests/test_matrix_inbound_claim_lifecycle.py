@@ -165,10 +165,14 @@ def test_selected_intake_plan_preserves_expired_existing_history_and_only_claims
         return verified(request)
     worker,projected=make_worker(root,monkeypatch,[expired,fresh],answer)
     marker=object()
-    facts=[]
+    facts=[];checkpoints=[]
     monkeypatch.setattr(module,"configured_read_evaluator",lambda:marker,raising=False)
     def evaluate(selected,operation,payload):
-        assert selected is marker and operation=="matrix.plan_inbound_intake"
+        assert selected is marker
+        if operation=="matrix.plan_inbound_checkpoint":
+            checkpoints.append(payload)
+            return {"advance":True}
+        assert operation=="matrix.plan_inbound_intake"
         assert set(payload)=={"eligibility","receipt_present","stopping"}
         facts.append(payload)
         return {"action":"project_previous" if payload["receipt_present"] else "claim"}
@@ -177,6 +181,8 @@ def test_selected_intake_plan_preserves_expired_existing_history_and_only_claims
     assert projected[0]=={"status":"sent","fixture":"old"}
     assert facts==[{"eligibility":"expired","receipt_present":True,"stopping":False},
                    {"eligibility":"eligible","receipt_present":False,"stopping":False}]
+    assert checkpoints==[{"all_processed":True,"stopping":False}]
+    assert worker._cursors[ACCOUNT["id"]]=="synthetic-cursor"
 
 
 def test_invalid_selected_plan_cannot_claim_expired_or_existing_call(tmp_path,monkeypatch):
@@ -186,3 +192,134 @@ def test_invalid_selected_plan_cannot_claim_expired_or_existing_call(tmp_path,mo
     monkeypatch.setattr(module,"evaluate_result",lambda *a:{"action":"claim"},raising=False)
     assert worker.poll_once()==0
     assert not module.receipt_path(root,expired.receipt_id(ACCOUNT["id"])).exists()
+
+
+def replay_reader(worker,batch,observed):
+    class Reader:
+        def poll(self,cursor):
+            observed.append(cursor)
+            return (batch,"c1") if cursor=="c0" else ([],"c2")
+    worker.reader_factory=lambda *a:Reader()
+    worker._cursors[ACCOUNT["id"]]="c0"
+
+
+def test_failed_preclaim_call_does_not_drop_later_ring_or_advance_checkpoint(tmp_path,monkeypatch):
+    root=tmp_path/"calls";bad=call("first");good=call("second")
+    sent=[];cursors=[]
+    def answer(request):
+        sent.append(request)
+        return verified(request)
+    worker,_=make_worker(root,monkeypatch,[],answer)
+    replay_reader(worker,[bad,good],cursors)
+    original=module.build_answer_request
+    failed=False
+    def build(ring,*args,**kwargs):
+        nonlocal failed
+        if ring is bad and not failed:
+            failed=True
+            raise RuntimeError("synthetic preclaim failure")
+        return original(ring,*args,**kwargs)
+    monkeypatch.setattr(module,"build_answer_request",build)
+    assert worker.poll_once()==1 and len(sent)==1
+    assert worker._cursors[ACCOUNT["id"]]=="c0"
+    assert module.load_receipt(root,bad.receipt_id(ACCOUNT["id"])) is None
+    assert module.load_receipt(root,good.receipt_id(ACCOUNT["id"]))["status"]=="sent"
+    assert worker.poll_once()==1 and len(sent)==2
+    assert worker._cursors[ACCOUNT["id"]]=="c1"
+    assert module.load_receipt(root,bad.receipt_id(ACCOUNT["id"]))["status"]=="sent"
+    assert worker.poll_once()==0 and len(sent)==2
+    assert cursors==["c0","c0","c1"]
+    assert worker._cursors[ACCOUNT["id"]]=="c2"
+
+
+def test_projection_failure_retains_checkpoint_without_repeating_answer(tmp_path,monkeypatch):
+    root=tmp_path/"calls";ring=call();sent=[];cursors=[];projections=[]
+    def answer(request):
+        sent.append(request)
+        return verified(request)
+    worker,_=make_worker(root,monkeypatch,[],answer)
+    replay_reader(worker,[ring],cursors)
+    def project(record,**kwargs):
+        projections.append(record)
+        if len(projections)==1:raise RuntimeError("synthetic local projection failure")
+    worker._project_verified_history=project
+    assert worker.poll_once()==1 and len(sent)==1
+    assert worker._cursors[ACCOUNT["id"]]=="c0"
+    assert module.load_receipt(root,ring.receipt_id(ACCOUNT["id"]))["status"]=="sent"
+    assert worker.poll_once()==0 and len(sent)==1
+    assert len(projections)==2 and cursors==["c0","c0"]
+    assert worker._cursors[ACCOUNT["id"]]=="c1"
+
+
+def test_shutdown_midbatch_does_not_advance_cursor(tmp_path,monkeypatch):
+    root=tmp_path/"calls";one=call("one");two=call("two");sent=[];cursors=[]
+    def answer(request):
+        sent.append(request)
+        worker.stop.set()
+        return verified(request)
+    worker,_=make_worker(root,monkeypatch,[],answer)
+    replay_reader(worker,[one,two],cursors)
+    assert worker.poll_once()==1 and len(sent)==1
+    assert worker._cursors[ACCOUNT["id"]]=="c0"
+    assert module.load_receipt(root,one.receipt_id(ACCOUNT["id"]))["status"]=="sent"
+    assert not module.receipt_path(root,two.receipt_id(ACCOUNT["id"])).exists()
+
+
+def test_completed_unknown_receipt_advances_checkpoint_without_replaying_answer(tmp_path,monkeypatch):
+    root=tmp_path/"calls";ring=call();sent=[];cursors=[]
+    def answer(request):
+        sent.append(request)
+        raise TimeoutError("synthetic lost answer receipt")
+    worker,_=make_worker(root,monkeypatch,[],answer)
+    replay_reader(worker,[ring],cursors)
+    assert worker.poll_once()==0 and len(sent)==1
+    assert module.load_receipt(root,ring.receipt_id(ACCOUNT["id"]))["status"]=="unknown"
+    assert worker._cursors[ACCOUNT["id"]]=="c1"
+    assert worker.poll_once()==0 and len(sent)==1 and cursors==["c0","c1"]
+
+
+def test_selected_checkpoint_plan_receives_only_settlement_facts_and_cannot_advance_bad_batch(tmp_path,monkeypatch):
+    root=tmp_path/"calls";ring=call();sent=[];cursors=[];checkpoint=[]
+    def answer(request):
+        sent.append(request)
+        return verified(request)
+    worker,_=make_worker(root,monkeypatch,[],answer)
+    replay_reader(worker,[ring],cursors)
+    original=module.build_answer_request
+    marker=object()
+    monkeypatch.setattr(module,"configured_read_evaluator",lambda:marker)
+    def evaluate(selected,operation,payload):
+        assert selected is marker
+        if operation=="matrix.plan_inbound_intake":
+            return {"action":"project_previous" if payload["receipt_present"] else "claim"}
+        assert operation=="matrix.plan_inbound_checkpoint"
+        assert set(payload)=={"all_processed","stopping"}
+        checkpoint.append(payload)
+        # Malformed evaluator proposes progress for the unsuccessful batch.
+        return {"advance":True}
+    monkeypatch.setattr(module,"evaluate_result",evaluate)
+    def fail(*args,**kwargs):
+        raise RuntimeError("synthetic preclaim failure")
+    monkeypatch.setattr(module,"build_answer_request",fail)
+    assert worker.poll_once()==0 and not sent
+    assert worker._cursors[ACCOUNT["id"]]=="c0"
+    assert checkpoint==[{"all_processed":False,"stopping":False}]
+    monkeypatch.setattr(module,"build_answer_request",original)
+    assert worker.poll_once()==1 and len(sent)==1
+    assert checkpoint[-1]=={"all_processed":True,"stopping":False}
+    assert worker._cursors[ACCOUNT["id"]]=="c1"
+
+
+def test_shutdown_during_selected_checkpoint_cannot_publish_new_cursor(tmp_path,monkeypatch):
+    root=tmp_path/"calls";cursors=[]
+    worker,_=make_worker(root,monkeypatch,[],lambda *a:pytest.fail("empty batch answered"))
+    replay_reader(worker,[],cursors)
+    monkeypatch.setattr(module,"configured_read_evaluator",lambda:object())
+    def evaluate(selected,operation,payload):
+        assert operation=="matrix.plan_inbound_checkpoint"
+        assert payload=={"all_processed":True,"stopping":False}
+        worker.stop.set()
+        return {"advance":True}
+    monkeypatch.setattr(module,"evaluate_result",evaluate)
+    assert worker.poll_once()==0
+    assert worker._cursors[ACCOUNT["id"]]=="c0"
