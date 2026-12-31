@@ -321,6 +321,10 @@ fn read_snapshot_with_revision(
 #[allow(dead_code)]
 pub(crate) mod chat_list;
 
+#[path = "workspace_exclusions_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod exclusions;
+
 #[cfg(test)]
 mod tests {
     use super::*;
