@@ -47,3 +47,13 @@ fn existing_worker_pipe_frames_validate_only_accepted_types_and_keep_limit() {
     raw.push(b'\n');
     assert!(validate_voice_transport_frame("matrix_event", &raw).is_err());
 }
+
+#[test]
+fn shared_matrix_crypto_receipt_matches_exact_pending_request(){
+    let raw=br#"{"type":"matrix_crypto_result","request_id":"fixture","result":{"device_id":"synthetic","keys":[]}}"#;
+    assert_eq!(decode_matrix_crypto_response(raw,"fixture").unwrap()["device_id"],"synthetic");
+    assert!(decode_matrix_crypto_response(raw,"foreign").is_err());
+    assert!(decode_matrix_crypto_response(br#"{"type":"matrix_crypto_result","request_id":"fixture","error":"failure","result":{}}"#,"fixture").is_err());
+    assert!(decode_matrix_crypto_response(br#"{"type":"matrix_crypto_result","request_id":"fixture"}"#,"fixture").is_err());
+    assert!(decode_matrix_crypto_response(&vec![b' ';65537],"fixture").is_err());
+}

@@ -118,7 +118,7 @@ pub use voice_turn_playback_gate::VoiceTurnPlaybackGate;
 mod voice_session_policy;
 pub use voice_session_policy::{voice_session_policy, VoiceSessionPolicy};
 mod voice_control_dispatch;
-pub use voice_control_dispatch::{decode_control_request,validate_voice_transport_frame};
+pub use voice_control_dispatch::{decode_control_request,validate_voice_transport_frame,decode_matrix_crypto_response};
 mod voice_incoming_media;
 mod voice_recognition_state;
 pub use voice_recognition_state::RecognitionState;

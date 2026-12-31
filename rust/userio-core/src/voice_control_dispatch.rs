@@ -59,6 +59,10 @@ pub fn decode_control_request(line:&[u8])->Result<(ControlRoute,Value),ControlEr
 /// Existing private worker pipe frames: caller keeps the original bytes and
 /// actual process/writer, and the admitted worker owns all account authority.
 pub fn validate_voice_transport_frame(mode: &str, line: &[u8]) -> Result<(), &'static str> {
+    parse_voice_transport_frame(mode,line).map(|_|())
+}
+
+fn parse_voice_transport_frame(mode: &str, line: &[u8]) -> Result<Value, &'static str> {
     let capacity = match mode {
         "matrix_control" => "Matrix control exceeds limit",
         "matrix_event" => "Matrix transport event exceeds limit",
@@ -80,8 +84,34 @@ pub fn validate_voice_transport_frame(mode: &str, line: &[u8]) -> Result<(), &'s
         {
             Err("unsupported Telegram control frame")
         }
-        _ => Ok(()),
+        _ => Ok(value),
     }
+}
+
+fn json_truthy(value:&Value)->bool{
+    match value{
+        Value::Null=>false,
+        Value::Bool(v)=>*v,
+        Value::Number(v)=>v.as_f64().is_some_and(|x|x!=0.0),
+        Value::String(v)=>!v.is_empty(),
+        Value::Array(v)=>!v.is_empty(),
+        Value::Object(v)=>!v.is_empty(),
+    }
+}
+
+/// Correlate the single private Matrix media RPC before the existing
+/// caller/device membership and encryption key installer sees the result.
+/// Never log or synthesize the response/key material.
+pub fn decode_matrix_crypto_response(line:&[u8],expected:&str)->Result<Value,&'static str>{
+    if line.is_empty() || line.len()>MAX_LINE{return Err("Matrix crypto control disconnected");}
+    let mut response=parse_voice_transport_frame("matrix_control",line)
+        .map_err(|_|"Matrix crypto control failed")?;
+    if response.get("request_id").and_then(Value::as_str)!=Some(expected)
+        || response.get("error").is_some_and(json_truthy){
+        return Err("Matrix crypto control failed");
+    }
+    response.as_object_mut().and_then(|object|object.remove("result"))
+        .ok_or("Matrix crypto control failed")
 }
 
 #[cfg(test)]

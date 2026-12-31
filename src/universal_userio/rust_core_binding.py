@@ -315,6 +315,11 @@ def native_voice_session_policy_for(evaluate):
     return selected[1] if selected is not None else None
 
 
+def native_voice_matrix_crypto_response_for(evaluate):
+    selected = _native_companion_for(evaluate, "voice_matrix_crypto_response")
+    return selected[1] if selected is not None else None
+
+
 def native_voice_transport_frame_for(evaluate):
     selected = _native_companion_for(evaluate, "voice_transport_frame")
     return selected[1] if selected is not None else None

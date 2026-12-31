@@ -1098,6 +1098,13 @@ fn voice_transport_frame(mode:&str,raw:&Bound<'_,PyBytes>)->PyResult<bool>{
     Ok(true)
 }
 
+#[pyfunction]
+fn voice_matrix_crypto_response<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>,expected:&str)->PyResult<Bound<'py,PyAny>>{
+    let response=userio_core::decode_matrix_crypto_response(raw.as_bytes(),expected)
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    to_python(py,response)
+}
+
 /// Actual admitted private control line, no socket or caller authority.
 #[pyfunction]
 fn voice_control_request<'py>(py:Python<'py>,raw:&Bound<'_,PyBytes>)
@@ -1123,6 +1130,7 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(voice_incoming_caller, module)?)?;
     module.add_function(wrap_pyfunction!(voice_control_request, module)?)?;
     module.add_function(wrap_pyfunction!(voice_transport_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(voice_matrix_crypto_response, module)?)?;
     module.add_function(wrap_pyfunction!(voice_session_policy, module)?)?;
     module.add_function(wrap_pyfunction!(voice_recognized_segments, module)?)?;
     module.add_class::<NativeVoiceTranscriptionCursor>()?;
