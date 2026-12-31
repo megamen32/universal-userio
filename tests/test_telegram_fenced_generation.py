@@ -31,7 +31,7 @@ def setup(tmp_path, monkeypatch):
     store.accounts.return_value = [{'id': DEST['account_ref'], 'provider': 'telegram', 'enabled': True}]
     provider = Mock(authorized_user=OWNER, account_ref=DEST['account_ref'], sender_id='100001')
     provider._request.side_effect = AssertionError('no external provider')
-    service = SimpleNamespace(_store=store, messenger_providers={DEST['account_ref']:provider},
+    service = SimpleNamespace(_store=store, telegram_call_relays={DEST['account_ref']:provider},
                               _manual_send_lock=threading.Lock())
     root = tmp_path/'telegram-calls'
     root.mkdir(mode=0o700)
@@ -63,7 +63,7 @@ def direct_args(args):
 
 def test_negative_receipt_is_permanent_and_late_original_cannot_admit(setup):
     service, root, calls, provider, worker, args, call_id = setup
-    service.messenger_providers = {}
+    service.telegram_call_relays = {}
     first = close(service)
     assert first == dict(call_id=call_id, request_id=args['request_id'], channel='telegram',
                          **DEST, receipt_type='noticeplace-telegram-close-fenced-v1',
@@ -71,7 +71,7 @@ def test_negative_receipt_is_permanent_and_late_original_cannot_admit(setup):
     assert first == close(service)
     assert first == close(service, dict(PAYLOAD, title='Changed synthetic title'))
     # The new policy cannot resurrect this same request after restart.
-    service.messenger_providers = {DEST['account_ref']:provider}
+    service.telegram_call_relays = {DEST['account_ref']:provider}
     restarted = service._telegram_calls = telegram_calls.TelegramCalls(service, root)
     with pytest.raises(ValueError, match='closed'):
         fenced(service)
@@ -79,7 +79,7 @@ def test_negative_receipt_is_permanent_and_late_original_cannot_admit(setup):
         restarted.start(**args)  # even a legacy admission shares the claim
     assert not (root/call_id/'call.json').exists()
     assert not restarted.active
-    provider._capabilities.assert_not_called()
+    provider.verify.assert_not_called()
     worker.assert_not_called()
 
 
@@ -106,11 +106,11 @@ def test_versioned_admitted_receipt_and_missing_relay_replay(setup, monkeypatch)
     assert first['call_id'] == call_id and first['account_ref'] == DEST['account_ref']
     assert first['target'] == DEST['target'] and first['answered'] is True
     assert calls.get(call_id, OWNER)['store_generation'] == GEN
-    service.messenger_providers = {}
+    service.telegram_call_relays = {}
     assert fenced(service) == first
     assert close(service)['outcome'] == 'call_exists'
     assert not close(service)['safe_to_fallback']
-    provider._capabilities.assert_called_once()
+    provider.verify.assert_called_once()
     worker.assert_called_once()
 
 
@@ -134,7 +134,7 @@ def test_wrong_generation_denied_before_any_claim_or_provider(setup, pin):
         with pytest.raises(PermissionError, match='generation|store'):
             fn(service, dict(PAYLOAD, store_generation=pin))
     assert not (root/call_id).exists()
-    provider._capabilities.assert_not_called()
+    provider.verify.assert_not_called()
     worker.assert_not_called()
 
 
@@ -161,12 +161,12 @@ def test_wrong_owner_or_changed_binding_never_sees_closure(setup, monkeypatch):
 
 def test_marker_replaced_after_preflight_cannot_admit(setup):
     service, root, calls, provider, worker, args, call_id = setup
-    def replaced():
+    def replaced(_target):
         replacement = root/'replacement'
         replacement.write_text(GEN+'\n')
         replacement.chmod(0o600)
         replacement.replace(root/MARKER)
-    provider._capabilities.side_effect = replaced
+    provider.verify.side_effect = replaced
     with pytest.raises(PermissionError, match='generation|store'):
         fenced(service)
     assert not (root/call_id).exists()
@@ -176,10 +176,10 @@ def test_marker_replaced_after_preflight_cannot_admit(setup):
 def test_cross_manager_close_wins_during_delayed_admission(setup):
     service, root, calls, provider, worker, args, call_id = setup
     before_claim, release = threading.Event(), threading.Event()
-    def pause():
+    def pause(_target):
         before_claim.set()
         assert release.wait(5)
-    provider._capabilities.side_effect = pause
+    provider.verify.side_effect = pause
     other = telegram_calls.TelegramCalls(service, root)
     with ThreadPoolExecutor(max_workers=1) as executor:
         admission = executor.submit(calls.start, **direct_args(args))
@@ -187,7 +187,7 @@ def test_cross_manager_close_wins_during_delayed_admission(setup):
             assert before_claim.wait(3)
             assert not (root/call_id/'call.json').exists()
             service._telegram_calls = other
-            service.messenger_providers = {}
+            service.telegram_call_relays = {}
             assert close(service)['safe_to_fallback']
         finally:
             release.set()
@@ -200,7 +200,7 @@ def test_cross_manager_close_wins_during_delayed_admission(setup):
 def test_separate_managers_cannot_both_dispatch_same_key(setup):
     service, root, calls, provider, worker, args, call_id = setup
     barrier = threading.Barrier(2)
-    provider._capabilities.side_effect = lambda: barrier.wait(3)
+    provider.verify.side_effect = lambda _target: barrier.wait(3)
     other = telegram_calls.TelegramCalls(service, root)
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(manager.start, **direct_args(args)) for manager in (calls, other)]
@@ -344,14 +344,14 @@ store.accounts.return_value = [{'id':args['account_ref'],'provider':'telegram','
 provider = Mock(authorized_user=args['user_id'], account_ref=args['account_ref'],
                 sender_id=args['account_ref'].split(':',1)[1])
 provider._request.side_effect = AssertionError('no provider')
-def preflight():
+def preflight(_target):
     ready.touch()
     deadline = time.monotonic()+4
     while not released.exists():
         assert time.monotonic() < deadline
         time.sleep(.01)
-provider._capabilities.side_effect = preflight
-service = SimpleNamespace(_store=store, messenger_providers={args['account_ref']:provider})
+provider.verify.side_effect = preflight
+service = SimpleNamespace(_store=store, telegram_call_relays={args['account_ref']:provider})
 telegram_calls.TelegramCalls._run = lambda *a: dispatched.touch()
 calls = telegram_calls.TelegramCalls(service, root)
 try:
@@ -383,17 +383,17 @@ provider._request.assert_not_called()
 def test_exact_relay_refusal_is_not_a_close_when_delayed_admission_wins(setup):
     service, root, calls, provider, worker, args, call_id = setup
     entered, release = threading.Event(), threading.Event()
-    def pause():
+    def pause(_target):
         entered.set()
         assert release.wait(5)
-    provider._capabilities.side_effect = pause
+    provider.verify.side_effect = pause
     other = telegram_calls.TelegramCalls(service, root)
     with ThreadPoolExecutor(max_workers=1) as executor:
         delayed = executor.submit(calls.start, **direct_args(args))
         try:
             assert entered.wait(3)
             service._telegram_calls = other
-            service.messenger_providers = {}
+            service.telegram_call_relays = {}
             with pytest.raises(PermissionError, match='^existing account-bound Telegram relay required$'):
                 fenced(service)
             assert not (root/call_id/'call.json').exists()
