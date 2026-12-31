@@ -69,7 +69,7 @@ fn read_gate(read: ReadCapabilityFact) -> Result<(), SecretaryEventMetadataError
     }
     Ok(())
 }
-fn read_event_snapshot(
+pub(super) fn read_event_snapshot(
     db: &Connection,
     owner: &AdmittedOwner<'_>,
     conversation_id: &str,

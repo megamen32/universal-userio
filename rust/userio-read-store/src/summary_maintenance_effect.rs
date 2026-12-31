@@ -174,3 +174,33 @@ pub(crate) fn stage_selected_summary_maintenance(tx:&Transaction<'_>,owner:&crat
 #[cfg(test)]
 #[path = "summary_maintenance_effect_tests.rs"]
 mod tests;
+
+
+// Read-only view of the same selected summary maintenance policy. The legacy
+// GET trims/deletes opportunistically; the retained read connection supplies
+// the same visible value without mutating state or widening route authority.
+pub(crate) fn projected_selected_summary(
+    tx:&Transaction<'_>,owner:&crate::AdmittedOwner<'_>,conversation:&str,
+    source:&str,kind:&str,message:&str,message_source:&str,now:f64,
+)->Result<String,SummaryEffectError>{
+    use SummaryEffectError::Incoherent;
+    use rusqlite::OptionalExtension;
+    let user=owner.user_id();
+    let row:Option<(String,i64,f64)>=tx.query_row(
+        "SELECT summary,through_message_rowid,updated_at FROM main.conversation_summaries WHERE user_id=?1 COLLATE BINARY AND conversation_id=?2 COLLATE BINARY",
+        params![user,conversation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+    ).optional()?;
+    let Some((summary,through,updated_at))=row else{return Ok(String::new())};
+    let config=project_summary_settings(&preferences(tx,user)?).map_err(|_|Incoherent)?;
+    let summaries=[SummaryMetadata{owner:user,conversation,updated_at}];
+    let chats=[ConversationMetadata{owner:user,id:conversation,source,kind:Some(kind)}];
+    let settings=ProjectedOwnerSettings{owner:user,context_projection:&config};
+    if !stale_candidates(user,&settings,now,&summaries,&chats).map_err(|_|Incoherent)?.is_empty(){return Ok(String::new());}
+    let Some(anchor)=crate::owner_messages_after_metadata::resolve_store_anchor_snapshot(tx,owner,conversation,message,message_source,None)
+        .map_err(|_|Incoherent)? else{return Ok(String::new())};
+    let beyond:bool=tx.query_row(include_str!("workspace_claim_context_summary_fence.sql"),
+        params![user,conversation,through,anchor],|r|r.get(0))?;
+    if beyond{return Ok(String::new());}
+    let limit=config["context"]["summary_token_budget"].as_u64().ok_or(Incoherent)? as usize;
+    Ok(userio_core::prefix_for_tokens(python_strip(&summary),limit).to_owned())
+}

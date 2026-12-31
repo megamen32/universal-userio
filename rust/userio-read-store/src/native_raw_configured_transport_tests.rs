@@ -3408,3 +3408,62 @@ fn raw_primary_exact_combined_search_has_real_coverage_and_no_partial_attachment
     assert_ne!(primary_request(&transport, same_owner, &search("alpha beta"), true).body["result"]["structuredContent"]["ok"], true);
     assert_ne!(primary_request(&transport, stored, &search("alpha beta"), true).body["result"]["structuredContent"]["ok"], true);
 }
+
+
+#[test]
+fn actual_direct_rest_secretary_exact_role_owner_and_read_gate() {
+    let f=Fixture::new();
+    let (transport,path)=fixture(&f);
+    add_primary_fixture(&path);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
+      CREATE TABLE IF NOT EXISTS workspace_events(seq INTEGER PRIMARY KEY,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER);
+      UPDATE users SET role='owner' WHERE id='fictional-other-owner';
+      INSERT OR REPLACE INTO user_preferences VALUES('fictional-other-owner','capability:read','1',0);
+      INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at,account_ref,peer_id) VALUES
+        ('fictional-other-owner','own-secretary','own-secretary','route','telegram','Own alpha',2,'telegram:10','p1'),
+        ('fictional-configured-owner','private-secretary','foreign-secretary','route','telegram','Foreign',999,'telegram:10','p4');").unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    let TransportRuntime::Read(runtime)=&transport.runtime else{panic!("fixture reader")};
+    let (runtime,policy)=runtime.retained_pair();
+    let headers=[("Authorization","Bearer fixture-primary-full"),("Host","127.0.0.1:8123")];
+    let route="/v1/conversations/own-secretary/secretary";
+    let reply=runtime.serve_stage_raw_request(policy,"GET",route,&headers);
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body["conversation"]["id"],"own-secretary");
+    assert_eq!(reply.body["triage"],serde_json::Value::Null);
+    assert_eq!(reply.body["deep"],serde_json::Value::Null);
+    assert_eq!(reply.body["summary"],"");
+    assert_eq!(reply.body["owner_messages_after_current"],json!([]));
+    let missing=runtime.serve_stage_raw_request(policy,"GET","/v1/conversations/private-secretary/secretary",&headers);
+    assert_eq!(missing.status,404);
+    assert_eq!(fs::read(&path).unwrap(),before);
+    let db=rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS conversation_summaries(user_id TEXT,conversation_id TEXT,summary TEXT,through_message_rowid INTEGER,through_message_id TEXT,summarized_message_count INTEGER,updated_at REAL,PRIMARY KEY(user_id,conversation_id));
+      CREATE TABLE IF NOT EXISTS workspace_triage(user_id TEXT,event_seq INTEGER,request_id TEXT,status TEXT,attempts INTEGER,send_state TEXT,result_json TEXT,draft_ids_json TEXT,last_error TEXT,selected_draft_id TEXT,send_receipt TEXT,feedback_label TEXT,feedback_actor TEXT,feedback_at REAL);
+      CREATE TABLE IF NOT EXISTS conversation_secretary_jobs(user_id TEXT,job_id TEXT,conversation_id TEXT,event_seq INTEGER,triage_request_id TEXT,actor TEXT,source TEXT,account_ref TEXT,peer_id TEXT,message_id TEXT,attempt INTEGER,status TEXT,created_at REAL,updated_at REAL,parent_job_id TEXT,session_id TEXT,session_url TEXT,result_text TEXT,last_error TEXT,worker_id TEXT);
+      CREATE TABLE IF NOT EXISTS drafts(user_id TEXT,id TEXT,body TEXT,status TEXT,outbox_receipt TEXT);
+      INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at,direction) VALUES
+        ('fictional-other-owner','telegram','secret-in','own-secretary','sender','Own inbound',30,'incoming'),
+        ('fictional-other-owner','telegram','secret-out','own-secretary','owner','Own reply',40,'outgoing'),
+        ('fictional-configured-owner','telegram','secret-out','private-secretary','foreign','Foreign reply',999,'outgoing');
+      INSERT INTO workspace_events(seq,user_id,source,message_id,conversation_id,eligible,reconciled)
+        VALUES(701,'fictional-other-owner','telegram','secret-in','own-secretary',1,0);
+      INSERT INTO workspace_triage(user_id,event_seq,request_id,status,attempts,send_state,result_json,draft_ids_json)
+        VALUES('fictional-other-owner',701,'request','completed',1,'none','{\"importance\":0.84}','[]');").unwrap();
+    let populated=runtime.serve_stage_raw_request(policy,"GET",route,&headers);
+    assert_eq!(populated.status,200);
+    assert_eq!(populated.body["conversation"]["event_seq"],701);
+    assert_eq!(populated.body["triage"]["triage"]["importance"],0.84);
+    assert_eq!(populated.body["owner_messages_after_current"],json!([{"message_id":"secret-out","body":"Own reply","received_at":40.0,"direction":"outgoing"}]));
+    assert!(!populated.body.to_string().contains("Foreign reply"));
+    db.execute_batch("UPDATE user_preferences SET value='0' WHERE user_id='fictional-other-owner' AND key='capability:read'").unwrap();
+    let denied=runtime.serve_stage_raw_request(policy,"GET",route,&headers);
+    assert_eq!(denied.status,403);
+    assert_eq!(denied.body,json!({"error":"read_capability_disabled"}));
+    db.execute_batch("UPDATE users SET role='user' WHERE id='fictional-other-owner'").unwrap();
+    let denied=runtime.serve_stage_raw_request(policy,"GET",route,&headers);
+    assert_eq!(denied.status,403);
+    assert_eq!(denied.body,json!({"error":"owner required"}));
+}

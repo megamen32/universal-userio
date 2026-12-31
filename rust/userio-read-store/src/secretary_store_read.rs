@@ -235,3 +235,6 @@ mod tests {
 #[allow(dead_code)]
 #[path = "secretary_latest_event_metadata.rs"]
 pub(crate) mod latest_event_metadata;
+
+#[path = "secretary_conversation_overview.rs"]
+pub(crate) mod overview;

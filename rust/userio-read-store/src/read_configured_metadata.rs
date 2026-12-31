@@ -29,6 +29,7 @@ enum ConfiguredMetadataTarget {
     IncomingWebhookStatus,
     Conversations,
     AnalysisPolicy,
+    ConversationSecretary,
     WorkspaceEvents,
     WorkspaceClaimLog,
     AutoReplyRules,
@@ -73,6 +74,7 @@ impl ConfiguredMetadataTarget {
             _ if raw_target.starts_with("/v1/workspace/secretary/deep-jobs/") => {
                 Some(Self::SecretaryJob)
             }
+            _ if is_conversation_secretary_path(raw_target.split('?').next().unwrap_or(raw_target)) => Some(Self::ConversationSecretary),
             _ if is_analysis_policy_path(raw_target.split('?').next().unwrap_or(raw_target)) => {
                 Some(Self::AnalysisPolicy)
             }
@@ -102,6 +104,7 @@ impl ConfiguredMetadataTarget {
             Self::SecretaryJobs => "/v1/workspace/secretary/deep-jobs",
             // Dynamic paths are checked by the existing classifier first.
             Self::AnalysisPolicy => "/analysis-policy",
+            Self::ConversationSecretary => "/secretary",
         }
     }
 
@@ -112,6 +115,7 @@ impl ConfiguredMetadataTarget {
         ) {
             return parsed.path.starts_with(self.raw_target());
         }
+        if self == Self::ConversationSecretary { return is_conversation_secretary_path(parsed.path); }
         if self == Self::AnalysisPolicy {
             return is_analysis_policy_path(parsed.path);
         }
@@ -153,6 +157,7 @@ impl ConfiguredMetadataTarget {
             Self::ConnectionPrincipal
             | Self::IncomingWebhookStatus
             | Self::AnalysisPolicy
+            | Self::ConversationSecretary
             | Self::WorkspaceEvents
             | Self::WorkspaceClaimLog
             | Self::WorkspacePreflight
@@ -181,6 +186,7 @@ pub(super) fn configured_metadata_target_supported(raw_target: &str) -> bool {
             | ConfiguredMetadataTarget::IncomingWebhookStatus
             | ConfiguredMetadataTarget::Conversations
             | ConfiguredMetadataTarget::AnalysisPolicy
+            | ConfiguredMetadataTarget::ConversationSecretary
             | ConfiguredMetadataTarget::WorkspaceEvents
             | ConfiguredMetadataTarget::WorkspaceClaimLog
             | ConfiguredMetadataTarget::WorkspacePreflight
@@ -754,6 +760,22 @@ impl NativeReadRuntimeHandle {
         raw_target:&str,parsed:&ParsedReadTarget<'_>,selected_target:ConfiguredMetadataTarget,
         wire_context:bool,
     )->Result<ConfiguredMetadataResult,NativeReadReply> {
+        if selected_target==ConfiguredMetadataTarget::ConversationSecretary {
+            let store=self.service.store();
+            let snapshot=store.connection.unchecked_transaction().map_err(|_|unavailable())?;
+            let role:String=snapshot.query_row(
+                "SELECT role FROM main.users WHERE id=?1 COLLATE BINARY",[owner.user_id()],|r|r.get(0),
+            ).map_err(|_|unavailable())?;
+            // Legacy checks owner role before read or conversation lookup.
+            if role!="owner" {return Ok(NativeReadReply{status:403,body:json!({"error":"owner required"})}.into());}
+            if !capabilities.read {return Ok(NativeReadReply{status:403,body:json!({"error":"read_capability_disabled"})}.into());}
+            if !crate::owner_read_router::observed_direct_capabilities(&snapshot,owner.user_id())
+                .map_err(|_|unavailable())?.read(){return Err(unavailable());}
+            let id=decoded_conversation_id(parsed.path,"/secretary").ok_or_else(unavailable)?;
+            let reply=secretary_overview_reply(owner,&id,&snapshot)?;
+            snapshot.commit().map_err(|_|unavailable())?;
+            return Ok(reply.into());
+        }
         if selected_target==ConfiguredMetadataTarget::AutoReplyRules {
             // Direct stored/web principal already admitted by the actual
             // staged REST verifier. Legacy does not add a resource read gate
@@ -907,5 +929,19 @@ mod claim_log_rest_tests{
         assert!(!reply.body.to_string().contains("secret-hash"));
         assert_eq!(claim_log_rest_reply(&owner,8,&tx).unwrap_or_else(|_|panic!("not found reply")).status,404);
         tx.rollback().unwrap();
+    }
+}
+
+
+fn is_conversation_secretary_path(path:&str)->bool{
+    path.starts_with("/v1/conversations/") && path.ends_with("/secretary")
+}
+fn secretary_overview_reply(owner:&AdmittedOwner<'_>,id:&str,snapshot:&rusqlite::Transaction<'_>)->Result<NativeReadReply,NativeReadReply>{
+    use crate::secretary_store_read::overview::{secretary_overview,OverviewError};
+    match secretary_overview(snapshot,owner,id) {
+        Ok(body)=>Ok(NativeReadReply{status:200,body}),
+        Err(OverviewError::NotFound)=>Ok(NativeReadReply{status:404,body:json!({"error":"'conversation not found'"})}),
+        Err(OverviewError::DraftNotFound)=>Ok(NativeReadReply{status:404,body:json!({"error":"'draft not found'"})}),
+        Err(_)=>Err(unavailable()),
     }
 }
