@@ -2183,7 +2183,21 @@ def handler(
                 return
             result = surface.dispatch(name, args, principal=principal)
             if path == "/v1/conversations" and result.get("ok"):
-                result = {"conversations": result["chats"]}
+                # Keep the established HTTP list shape even though the scoped
+                # MCP route uses channel/title/preview/unread names.
+                conversations = []
+                for chat in result.get("chats", []):
+                    conversations.append({
+                        **chat,
+                        "source": chat.get("source") or chat.get("channel"),
+                        "display_name": chat.get("display_name") or chat.get("title"),
+                        "preview": chat.get("preview") or chat.get("last_message_snippet"),
+                        "unread_count": chat.get("unread_count", chat.get("unread", 0)),
+                    })
+                result = {"conversations": conversations}
+            elif path.startswith("/v1/conversations/") and result.get("ok"):
+                # The legacy endpoint returned the conversation object directly.
+                result = result.get("conversation") or result
             success = "error" not in result
             self._reply(200 if success else 403, result, {"Cache-Control": "no-store"})
 
