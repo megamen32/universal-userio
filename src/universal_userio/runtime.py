@@ -410,7 +410,7 @@ def main() -> None:
     )
     telegram_delivery_reconciliation.start()
     # Owner question calls: off unless enabled; drains waiting attempts once.
-    if voice_plan.question_phone:
+    if voice_plan.question_phone_drain:
         from .question_phone_gateway import install as install_question_phone
         install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
