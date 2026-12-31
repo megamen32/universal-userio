@@ -52,6 +52,16 @@ fn ordinary_stored_history_in_snapshot(
     owner: &AdmittedOwner<'_>,
     raw_conversation_id: &str,
 ) -> rusqlite::Result<OrdinaryStoredHistory> {
+    stored_history_in_snapshot(connection, owner, raw_conversation_id, false)
+}
+// The actual MCP conversation detail includes phone's distinct stored
+// tie-break. Keep the existing ordinary HTTP helper's boundary unchanged.
+fn stored_history_in_snapshot(
+    connection: &Connection,
+    owner: &AdmittedOwner<'_>,
+    raw_conversation_id: &str,
+    include_phone: bool,
+) -> rusqlite::Result<OrdinaryStoredHistory> {
     let selected: Option<(String, String)> = connection
         .query_row(
             "SELECT id,source FROM conversations WHERE user_id=?1 AND id=COALESCE(
@@ -63,16 +73,25 @@ fn ordinary_stored_history_in_snapshot(
         .optional()?;
     let result = match selected {
         None => OrdinaryStoredHistory::Missing,
-        Some((_, source)) if source == "phone" => OrdinaryStoredHistory::UnsupportedPhone,
-        Some((conversation_id, _)) => {
+        Some((_, source)) if source == "phone" && !include_phone => {
+            OrdinaryStoredHistory::UnsupportedPhone
+        }
+        Some((conversation_id, source)) => {
             let messages = {
-                let mut stmt = connection.prepare(
+                let sql = if source == "phone" {
+                    "SELECT * FROM (
+                        SELECT source,message_id,sender,body,direction,received_at,seen_at,edited_at,provider_read
+                        FROM messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL
+                        ORDER BY received_at DESC,message_id DESC LIMIT 200
+                    ) ORDER BY received_at,message_id"
+                } else {
                     "SELECT * FROM (
                         SELECT source,message_id,sender,body,direction,received_at,seen_at,edited_at,provider_read
                         FROM messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 200
-                    ) ORDER BY received_at,message_id",
-                )?;
+                    ) ORDER BY received_at,message_id"
+                };
+                let mut stmt = connection.prepare(sql)?;
                 let rows = stmt.query_map(params![owner.user_id(), &conversation_id], |r| {
                     Ok(OrdinaryStoredMessage {
                         source: r.get(0)?,

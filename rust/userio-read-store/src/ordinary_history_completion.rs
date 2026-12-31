@@ -3,8 +3,8 @@
 //! No route, status 200, expiry/write, provider, audio, ACK, download or grant.
 //! The complete variant is not itself HTTP admission.
 use super::{
-    enriched_history_in_snapshot, require_read, AdmittedOrdinaryHistory, EnrichedStoredHistory,
-    OrdinaryEnrichmentError,
+    enriched_history_in_snapshot, enriched_mcp_history_in_snapshot, require_read,
+    AdmittedOrdinaryHistory, EnrichedStoredHistory, OrdinaryEnrichmentError,
 };
 use crate::{
     call_audio_projection::eligible_message, pending_draft_list::CompletedPendingDraftExpiry,
@@ -238,7 +238,7 @@ fn ordinary_projection(
         read: ReadCapabilityFact::Enabled,
         raw_conversation_id: id,
     };
-    let result = match enriched_history_in_snapshot(&snapshot, &admitted)
+    let result = match enriched_mcp_history_in_snapshot(&snapshot, &admitted)
         .map_err(|_| ConversationGetError::Unavailable)?
     {
         EnrichedStoredHistory::Missing => empty_conversation(),
@@ -308,9 +308,7 @@ fn selected_owner_for_get(
     id: &str,
 ) -> Result<String, ConversationGetError> {
     let source:Option<String>=tx.query_row("SELECT source FROM main.conversations WHERE user_id=?1 AND id=COALESCE((SELECT canonical_id FROM main.phone_conversation_aliases WHERE user_id=?1 AND old_id=?2),?2)",params![owner.user_id(),id],|r|r.get(0)).optional()?;
-    if source.as_deref() == Some("phone") {
-        return Err(ConversationGetError::Unavailable);
-    }
+    let _ = source;
     Ok(owner.user_id().to_owned())
 }
 pub(crate) fn apply_primary_stored_conversation_get(
