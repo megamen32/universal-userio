@@ -528,3 +528,7 @@ mod contact_address_alias_read;
 // Private inbound observation ordering; no identity creation or routing.
 #[allow(dead_code)]
 mod inbound_conversation_resolution;
+
+// Private dashboard create key candidate; no identifier or state creation.
+#[allow(dead_code)]
+mod create_conversation_key_candidate;
