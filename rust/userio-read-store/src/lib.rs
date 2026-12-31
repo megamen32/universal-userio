@@ -48,6 +48,9 @@ mod identity_rule_route_base_schema;
 // Private rollback-only exact relative base subset; no complete startup.
 #[allow(dead_code)]
 mod ordinary_base_order_observation;
+// Unactivated ordinary legacy recognition and copy projection plan.
+#[allow(dead_code)]
+mod legacy_ordinary_conversion_plan;
 // Unactivated fixed typed WAL checkpoint policy; no checkpoint execution.
 #[allow(dead_code)]
 mod wal_checkpoint_policy;
