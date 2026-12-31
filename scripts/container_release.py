@@ -760,6 +760,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_event_backfill_effect_tests.rs',
     'rust/userio-read-store/src/configured_max_poll_source.rs',
     'rust/userio-read-store/src/configured_max_vault_source.rs',
+    'rust/userio-read-store/src/configured_max_record_source.rs',
     'rust/userio-read-store/src/configured_max_vault_source_tests.rs',
     'rust/userio-read-store/src/configured_max_tls_source.rs',
     'rust/userio-read-store/src/configured_max_tls_source_tests.rs',
