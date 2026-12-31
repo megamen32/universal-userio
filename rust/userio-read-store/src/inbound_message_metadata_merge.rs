@@ -83,11 +83,21 @@ pub(crate) fn propose_ordinary_metadata_merge<'a>(
     incoming: IncomingMetadata<'a>,
     prior: Option<PriorMetadata<'a>>,
 ) -> Result<OrdinaryMetadataProposal<'a>, MetadataMergeError> {
+    propose_ordinary_metadata_merge_for_owner(owner.user_id(), incoming, prior)
+}
+
+/// Shared pure calculation for the selected writer's transaction-owned
+/// observation. This computes values only; no owner or operation grant.
+pub(crate) fn propose_ordinary_metadata_merge_for_owner<'a>(
+    expected_owner_id: &str,
+    incoming: IncomingMetadata<'a>,
+    prior: Option<PriorMetadata<'a>>,
+) -> Result<OrdinaryMetadataProposal<'a>, MetadataMergeError> {
     use MetadataMergeError::*;
     let prior = prior.ok_or(MissingPriorObservation)?;
     let scope = incoming.scope;
     let old = prior.values;
-    if scope.owner != owner.user_id()
+    if scope.owner != expected_owner_id
         || scope != prior.scope
         || scope.source.is_empty()
         || scope.message_id.is_empty()

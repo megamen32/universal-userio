@@ -120,6 +120,21 @@ impl RetainedMaxPoll<'_, '_, '_> {
         Ok(first)
     }
 
+    /// Held SQL message-row effect for a selected peer. The private
+    /// normalized provider observation calls this after its own receipt
+    /// recheck; no cursor/ACK or external route is returned.
+    fn stage_selected_message_rows(
+        &self,tx:&mut rusqlite::Transaction<'_>,peer:i64,
+        rows:&[super::configured_inbound_write::InboundMessageRow<'_>],
+    )->Result<super::configured_inbound_write::StagedMessageRows,super::configured_inbound_write::InboundWriteError>{
+        use super::configured_inbound_write::{stage_message_ingress,SelectedIngressAccount,InboundWriteError};
+        self.recheck().map_err(|_|InboundWriteError::Scope)?;
+        let peer=peer.to_string();
+        stage_message_ingress(tx,self.store,self.owner,SelectedIngressAccount::Max{
+            account_ref:&self.row.account_id,credential_ref:&self.row.reference,peer_id:&peer
+        },rows)
+    }
+
     pub(crate) fn recheck(&self) -> Result<(), Error> {
         if observe(self.store, self.owner, &self.slot)? != self.row {
             return Err(Error::Changed);

@@ -221,3 +221,5 @@ mod configured_explicit_ca_source;
 #[path = "configured_gmail_connected_source.rs"]
 #[allow(dead_code)]
 pub(crate) mod configured_gmail_connected_source;
+#[path="configured_inbound_write.rs"]
+mod configured_inbound_write;

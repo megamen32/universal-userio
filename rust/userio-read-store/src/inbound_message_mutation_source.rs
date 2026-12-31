@@ -5,13 +5,13 @@
 
 // Preserve all placeholders, including the never-read body parameter. A
 // zero affected-row count in INSERT OR IGNORE is not a successful ingest.
-const INSERT_MESSAGE: &str = "INSERT OR IGNORE INTO messages
+pub(crate) const INSERT_MESSAGE: &str = "INSERT OR IGNORE INTO messages
     (user_id,source,message_id,conversation_id,sender,body,direction,received_at,sender_is_bot,edited_at,provider_read,outbox_receipt,provider_reply_to,provider_thread_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 // Ordinary metadata update only. Provider-specific rekey/edit-clock/SMS body
 // or receipt logic and the actual value-merging decision are not this source.
-const UPDATE_MESSAGE_METADATA: &str =
+pub(crate) const UPDATE_MESSAGE_METADATA: &str =
     "UPDATE messages SET direction=?,received_at=?,provider_read=?,
     sender_is_bot=?,edited_at=?,provider_reply_to=?,provider_thread_id=?
     WHERE user_id=? AND source=? AND message_id=? AND conversation_id=?";
