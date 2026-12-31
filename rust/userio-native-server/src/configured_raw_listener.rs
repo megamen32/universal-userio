@@ -142,9 +142,11 @@ fn raw_web_session_response(reply:NativeWebSessionReply)->Vec<u8> {
     match reply {
         NativeWebSessionReply::Redirect{location,cookie} if location.starts_with('/') && !location.starts_with("//")
             && location.is_ascii() && !location.chars().any(char::is_control)
-            && cookie.is_ascii() && !cookie.chars().any(char::is_control) => {
-            format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nSet-Cookie: {cookie}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").into_bytes()
+            && cookie.as_deref().map_or(true,|value|value.is_ascii() && !value.chars().any(char::is_control)) => {
+            let cookie_header=cookie.map(|value|format!("Set-Cookie: {value}\r\n")).unwrap_or_default();
+            format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\n{cookie_header}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").into_bytes()
         }
+        NativeWebSessionReply::Html(body)=>frame_raw_response(200,"OK","text/html; charset=utf-8",body,false),
         NativeWebSessionReply::InvalidHtml(body)=>frame_raw_response(401,"Unauthorized","text/html; charset=utf-8",body,false),
         NativeWebSessionReply::Json(reply)=>raw_response(reply_from_read(reply),false),
         _=>raw_response(Reply{status:503,body:serde_json::json!({"error":"login service unavailable"})},false),
@@ -162,6 +164,9 @@ fn serve_one(runtime: &NativeConfiguredMetadataTransport, mut stream: TcpStream)
             }
             if request.method()=="POST" && request.raw_target()=="/auth/session" {
                 raw_web_session_response(runtime.serve_web_session_received(request))
+            } else if (request.method()=="GET" && request.raw_target().split_once('?').map_or(request.raw_target(),|(path,_)|path)=="/login")
+                || (request.method()=="POST" && request.raw_target()=="/auth/logout") {
+                raw_web_session_response(runtime.serve_web_lifecycle_received(request))
             } else if request.method() == "GET" && request.raw_target() == "/v1/preferences/context" {
                 raw_context_wire_response(runtime.serve_context_wire_received(request))
             } else {

@@ -2,7 +2,7 @@
 //! credential verifier with REST token login. No passwordless/provider grant.
 use super::{
     password_login::{authenticated_password, now, selected_password_row, Login, PasswordRow},
-    raw_http_head::PendingPrimaryMcp,
+    raw_http_head::{PendingPrimaryMcp, RawRequestHead},
     NativeReadReply, NativeWebSessionReply,
 };
 use crate::{private_token_digest::credential_digest, ReadStore};
@@ -82,7 +82,17 @@ fn encode_next(value: &str) -> String {
     }
     result
 }
-fn invalid_web_page(next: &str) -> Vec<u8> {
+fn web_login_page(next: &str, invalid: bool, code_sent: bool) -> Vec<u8> {
+    let error = if invalid {
+        r#"<p class="userio-error" role="alert">Неверный логин или пароль.</p>"#
+    } else {
+        ""
+    };
+    let sent = if code_sent {
+        r#"<p class="userio-notice" role="status">Код отправлен. Проверьте почту и введите его.</p>"#
+    } else {
+        ""
+    };
     let query = encode_next(next);
     let next = escape_html(next);
     // Exact legacy password-only invalid entry page. Passwordless/Telegram
@@ -106,8 +116,8 @@ fn invalid_web_page(next: &str) -> Vec<u8> {
       <section class="userio-setup-panel">
         <h1 class="userio-setup-title">Universal UserIO</h1>
         <p class="userio-setup-lead">Войдите, чтобы открыть свои каналы и аккаунты.</p>
-        <p class="userio-error" role="alert">Неверный логин или пароль.</p>
-
+        {error}
+        {sent}
         <form method="post" action="/auth/session"><input type="hidden" name="next" value="{next}">
           <label>Логин<input name="username" autocomplete="username" required autofocus></label>
           <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
@@ -147,7 +157,9 @@ fn issue_web_session(
         .map_err(|_| ())?;
     let Some(owner) = authenticated_password(&tx, &login)? else {
         tx.rollback().map_err(|_| ())?;
-        return Ok(NativeWebSessionReply::InvalidHtml(invalid_web_page(&next)));
+        return Ok(NativeWebSessionReply::InvalidHtml(web_login_page(
+            &next, true, false,
+        )));
     };
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| ())?;
@@ -190,7 +202,9 @@ fn issue_web_session(
     }
     Ok(NativeWebSessionReply::Redirect {
         location: next,
-        cookie: format!("{cookie_pair}; Max-Age=43200; Path=/; HttpOnly; SameSite=Lax"),
+        cookie: Some(format!(
+            "{cookie_pair}; Max-Age=43200; Path=/; HttpOnly; SameSite=Lax"
+        )),
     })
 }
 pub(super) fn serve_web_session(
@@ -225,7 +239,7 @@ pub(super) fn serve_web_session(
     };
     let (login, next) = match parse_web_form(message.body()) {
         Ok(v) => v,
-        Err(_) => return NativeWebSessionReply::InvalidHtml(invalid_web_page("/")),
+        Err(_) => return NativeWebSessionReply::InvalidHtml(web_login_page("/", true, false)),
     };
     issue_web_session(store, writer, login, next).unwrap_or_else(|_| {
         NativeWebSessionReply::Json(NativeReadReply {
@@ -233,4 +247,116 @@ pub(super) fn serve_web_session(
             body: json!({"error":"login service unavailable"}),
         })
     })
+}
+
+/// Same observed direct browser request, selected startup and read-only
+/// session resolver. Legacy logout clears the client cookie, NOT the DB.
+pub(super) fn serve_web_lifecycle(
+    head: &RawRequestHead,
+    policy: &crate::auth_startup_config::SelectedAuthStartup,
+    store: &ReadStore,
+) -> NativeWebSessionReply {
+    let refused = || {
+        NativeWebSessionReply::Json(NativeReadReply {
+            status: 403,
+            body: json!({"error":"forbidden"}),
+        })
+    };
+    let unavailable = || {
+        NativeWebSessionReply::Json(NativeReadReply {
+            status: 503,
+            body: json!({"error":"login service unavailable"}),
+        })
+    };
+    let headers: Vec<_> = head.header_pairs().collect();
+    let values = |name: &str| {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| *value)
+            .collect::<Vec<_>>()
+    };
+    let hosts = values("Host");
+    let [host] = hosts.as_slice() else {
+        return refused();
+    };
+    let local_origin = format!("http://{host}");
+    if !values("Authorization").is_empty()
+        || !values("Forwarded").is_empty()
+        || !values("X-Forwarded-Proto").is_empty()
+        || !matches!(values("Origin").as_slice(), [] | [""])
+            && values("Origin").as_slice() != [local_origin.as_str()]
+        || !matches!(
+            values("Sec-Fetch-Site").as_slice(),
+            [] | ["same-origin"] | ["none"]
+        )
+    {
+        return refused();
+    }
+    let auto = policy.visitor_hosts().allows(&hosts);
+    if head.method() == "POST" && head.raw_target() == "/auth/logout" {
+        return NativeWebSessionReply::Redirect {
+            location: if auto { "/" } else { "/login" }.to_owned(),
+            cookie: Some(
+                "userio_web_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax".to_owned(),
+            ),
+        };
+    }
+    let (path, query) = head
+        .raw_target()
+        .split_once('?')
+        .unwrap_or((head.raw_target(), ""));
+    if head.method() != "GET" || path != "/login" {
+        return refused();
+    }
+    let mut next = None;
+    let mut notice = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Ok(key) = decode_form_field(key) else {
+            return refused();
+        };
+        let Ok(value) = decode_form_field(value) else {
+            return refused();
+        };
+        // Legacy parse_qs excludes empty values and _query_value selects the last.
+        if value.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "next" => next = Some(value),
+            "code_sent" => notice = Some(value),
+            _ => {}
+        }
+    }
+    let next = safe_next(next.as_deref().unwrap_or(""));
+    if auto {
+        return NativeWebSessionReply::Redirect {
+            location: next,
+            cookie: None,
+        };
+    }
+    let cookies = values("Cookie");
+    let stamp = match now() {
+        Ok(value) => value,
+        Err(_) => return unavailable(),
+    };
+    let authenticated = match store.resolve_web_session_stage(&cookies, stamp) {
+        Ok(Some(crate::web_session_projection::ObservedWebSession::Projected { .. })) => true,
+        Ok(None) => false,
+        Err(crate::web_session_projection::WebSessionStageError::Refused) => return refused(),
+        _ => return unavailable(),
+    };
+    if authenticated {
+        NativeWebSessionReply::Redirect {
+            location: next,
+            cookie: None,
+        }
+    } else {
+        NativeWebSessionReply::Html(web_login_page(
+            &next,
+            false,
+            notice.as_deref() == Some("code_sent"),
+        ))
+    }
 }

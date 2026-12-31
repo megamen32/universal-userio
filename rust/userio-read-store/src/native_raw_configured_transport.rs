@@ -33,7 +33,8 @@ pub struct NativeConfiguredMetadataTransport {
 /// Exact one-response browser session result. No Debug: the redirect cookie
 /// carries the newly issued authenticated session credential.
 pub enum NativeWebSessionReply {
-    Redirect { location:String, cookie:String },
+    Redirect { location:String, cookie:Option<String> },
+    Html(Vec<u8>),
     InvalidHtml(Vec<u8>),
     Json(NativeReadReply),
 }
@@ -258,6 +259,22 @@ impl NativeConfiguredMetadataTransport {
             #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
             TransportRuntime::Staged{primary,..}=>match primary.try_borrow_mut() {
                 Ok(mut stage)=>stage.with_primary(|store,writer|web_session_login::serve_web_session(pending,store,writer)).unwrap_or_else(|_|unavailable()),
+                Err(_)=>unavailable(),
+            },
+        }
+    }
+
+    pub fn serve_web_lifecycle_received(&self,request:NativeConfiguredDispatchRequest<'_, '_>)->NativeWebSessionReply {
+        let unavailable=|| NativeWebSessionReply::Json(NativeReadReply{status:503,body:json!({"error":"login service unavailable"})});
+        if !std::ptr::eq(self,request.transport) {
+            return NativeWebSessionReply::Json(NativeReadReply{status:403,body:json!({"error":"forbidden"})});
+        }
+        let RawDispatch::Metadata(head)=request.request else {return unavailable();};
+        match &self.runtime {
+            TransportRuntime::Read(_)=>unavailable(),
+            #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+            TransportRuntime::Staged{primary,policy}=>match primary.try_borrow_mut() {
+                Ok(mut stage)=>stage.with_primary(|store,_|web_session_login::serve_web_lifecycle(&head,policy,store)).unwrap_or_else(|_|unavailable()),
                 Err(_)=>unavailable(),
             },
         }
