@@ -713,6 +713,7 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/workspace_automatic_preflight.rs',
     'rust/userio-read-store/src/workspace_automatic_preflight_contract.rs',
     'rust/userio-read-store/src/workspace_chat_setting_effect.rs',
+    'rust/userio-read-store/src/workspace_chat_setting_effect_tests.rs',
     'rust/userio-read-store/src/workspace_chat_setting_effect_account.sql',
     'rust/userio-read-store/src/workspace_chat_setting_effect_default.sql',
     'rust/userio-read-store/src/workspace_chat_setting_effect_scope.sql',
