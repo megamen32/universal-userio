@@ -15,6 +15,9 @@ pub(super) mod raw_http_head;
 #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
 #[path="native_raw_password_login.rs"]
 mod password_login;
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+#[path="native_raw_self_principal.rs"]
+mod self_principal;
 use raw_http_head::{
     receive_configured_raw_request, receive_dispatch_raw, RawDispatch, RawHeadError, RawRequestHead,
 };
@@ -291,6 +294,17 @@ impl NativeConfiguredMetadataTransport {
             return None;
         }
         let headers: Vec<_> = request.head.header_pairs().collect();
+        #[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite"))]
+        if let TransportRuntime::Staged {primary,policy} = &self.runtime {
+            if request.head.method()=="GET" && request.head.raw_target()=="/v1/connection-principal" {
+                let refused=||NativeReadReply{status:503,body:json!({"error":"read service unavailable"})};
+                return Some(match primary.try_borrow_mut() {
+                    Ok(mut stage)=>stage.with_primary(|store,_|self_principal::serve_self_principal(store,policy,&headers))
+                        .unwrap_or_else(|_|refused()),
+                    Err(_)=>refused(),
+                });
+            }
+        }
         let Some(runtime) = self.runtime.read() else {
             return None;
         };
