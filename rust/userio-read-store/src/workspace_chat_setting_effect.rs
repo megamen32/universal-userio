@@ -307,6 +307,139 @@ mod tests {
         }
     }
     #[test]
+    fn actual_primary_chat_rule_uses_stored_owner_and_revision_readback() {
+        let setup = || {
+            let db = fixture();
+            db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
+                INSERT INTO users VALUES('a','fixture','owner'),('b','foreign','user');
+                CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+                INSERT INTO conversations VALUES('b','foreign-only','phone','account','p','Foreign','group',1);").unwrap();
+            for (id, bearer, owner, scope) in [
+                ("full", "synthetic-full", "a", "full_access"),
+                ("ro", "synthetic-ro", "a", "read_only"),
+                ("foreign", "synthetic-foreign", "b", "full_access"),
+            ] {
+                db.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope,expires_at) VALUES(?1,?2,?3,'personal','access',?4,50)",
+                params![id,owner,crate::private_token_digest::credential_digest(bearer).as_slice(),scope]).unwrap();
+            }
+            db
+        };
+        let read = setup();
+        let outer = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let inner = crate::private_stored_token::match_stored_bearer(&read, "synthetic-full", 10.)
+            .unwrap()
+            .unwrap();
+        let ro = crate::private_stored_token::match_stored_bearer(&read, "synthetic-ro", 10.)
+            .unwrap()
+            .unwrap();
+        let mut writer = setup();
+        let args = json!({"conversation_id":"alias","action":"ignore","reason":"new"});
+        assert!(apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-ro",
+            &ro,
+            &ro,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-foreign",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        assert!(apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"foreign-only","action":"ignore"}),
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch(
+                "UPDATE user_preferences SET value='0' WHERE user_id='a' AND key='capability:send'",
+            )
+            .unwrap();
+        assert!(apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.
+        )
+        .is_err());
+        writer
+            .execute_batch(
+                "UPDATE user_preferences SET value='1' WHERE user_id='a' AND key='capability:send'",
+            )
+            .unwrap();
+        let reply = apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 10.,
+        )
+        .unwrap();
+        assert_eq!(reply["chat"]["conversation_id"], "chat");
+        assert_eq!(reply["chat"]["policy_revision"], 1);
+        assert_eq!(reply["chat"]["action"], "ignore");
+        assert_eq!(writer.query_row("SELECT sum(eligible) FROM workspace_events WHERE user_id='a' AND conversation_id='chat'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(
+            writer
+                .query_row(
+                    "SELECT sum(eligible) FROM workspace_events WHERE user_id='b'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        let reply = apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &json!({"conversation_id":"chat","action":"allow"}),
+            || 11.,
+        )
+        .unwrap();
+        assert_eq!(reply["chat"]["policy_revision"], 2);
+        assert_eq!(reply["chat"]["allowed"], false);
+        writer.execute_batch("CREATE TRIGGER sabotage AFTER UPDATE ON workspace_chat_rules WHEN NEW.user_id='a' BEGIN UPDATE workspace_chat_rules SET reason='wrong' WHERE user_id=NEW.user_id AND conversation_id=NEW.conversation_id; END;").unwrap();
+        assert!(apply_primary_stored_chat_setting(
+            &mut writer,
+            "synthetic-full",
+            &outer,
+            &inner,
+            &args,
+            || 12.
+        )
+        .is_err());
+        assert_eq!(writer.query_row("SELECT action FROM workspace_chat_rules WHERE user_id='a' AND conversation_id='chat'",[],|r|r.get::<_,String>(0)).unwrap(),"allow");
+        assert_eq!(
+            writer
+                .query_row(
+                    include_str!("workspace_exclusion_effect_revision.sql"),
+                    ["a"],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "2"
+        );
+    }
+
+    #[test]
     fn ignore_alias_preserves_exclusion_source_then_allow_stays_disabled() {
         let mut db = fixture();
         let owner = AdmittedOwner::from_admission("a").unwrap();
