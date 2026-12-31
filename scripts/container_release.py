@@ -77,6 +77,7 @@ NATIVE_CORE_PACKAGING_MARKER = 'deploy/containers/check_userio_core.py'
 NATIVE_SERVER_PACKAGING_MARKER = 'deploy/containers/check_userio_native_server.py'
 NATIVE_READ_STORE_MARKER = 'rust/userio-native-server/src/read_store_startup.rs'
 SMS_NATIVE_PROVIDER_MARKER = 'rust/userio-native-server/src/sms_native_provider_selection.rs'
+NATIVE_YANDEX_FACTORY_MARKER = 'rust/userio-read-store/src/configured_yandex_connected_source.rs'
 NATIVE_MAX_FACTORY_MARKER = 'rust/userio-read-store/src/configured_max_poll_source.rs'
 BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/Cargo.lock',
@@ -885,6 +886,15 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/conversation_search_fuzzy_projection.sql',
     'rust/userio-read-store/src/mcp_account_onboarding.rs',
     'rust/userio-read-store/src/native_raw_context_preference_write.rs',
+    'rust/userio-read-store/src/ai_settings_public.rs',
+    'rust/userio-read-store/src/ai_settings_public_tests.rs',
+    'rust/userio-read-store/src/configured_yandex_connected_source.rs',
+    'rust/userio-read-store/src/create_conversation_effect.rs',
+    'rust/userio-read-store/src/create_conversation_effect_tests.rs',
+    'rust/userio-read-store/src/mcp_stored_messenger_history.rs',
+    'rust/userio-read-store/src/native_raw_ai_settings_public.rs',
+    'rust/userio-read-store/src/primary_direct_http_local_create.rs',
+    'rust/userio-read-store/src/search_direct_message_fuzzy.rs',
 )
 BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS = (
     'rust/userio-provider-http/Cargo.toml',
@@ -942,6 +952,12 @@ BACKEND_NATIVE_MAX_HASH_PATHS = (
     'rust/userio-max-adapter/src/max_personal_poll.rs',
     'rust/userio-max-adapter/src/personal_ingress.rs',
 )
+BACKEND_NATIVE_YANDEX_HASH_PATHS = (
+    'rust/userio-yandex-adapter/Cargo.lock',
+    'rust/userio-yandex-adapter/Cargo.toml',
+    'rust/userio-yandex-adapter/src/lib.rs',
+    'rust/userio-yandex-adapter/src/selected_tls.rs',
+)
 BACKEND_NATIVE_SERVER_HASH_PATHS = (
     NATIVE_SERVER_PACKAGING_MARKER,
     'rust/userio-native-server/Cargo.toml',
@@ -988,7 +1004,7 @@ BACKEND_NATIVE_SERVER_HASH_PATHS = (
     'rust/userio-native-server/src/receiver_write_deadline_tests.rs',
     'rust/userio-native-server/src/read_store_startup.rs',
     'rust/userio-native-server/src/sms_native_provider_selection.rs',
-) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS + BACKEND_NATIVE_MAX_HASH_PATHS
+) + BACKEND_NATIVE_READ_STORE_HASH_PATHS + BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS + BACKEND_NATIVE_MAX_HASH_PATHS + BACKEND_NATIVE_YANDEX_HASH_PATHS
 BACKEND_NATIVE_CORE_HASH_PATHS = (
     'src/universal_userio/account_connections.py',
     'src/universal_userio/sms_ingress.py',
@@ -1255,6 +1271,10 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/voice_question_admission.rs',
     'rust/userio-core/src/voice_question_readback.rs',
     'rust/userio-core/src/voice_question_utterance.rs',
+    'rust/userio-core-python/src/voice_engine_plan_binding.rs',
+    'rust/userio-core-python/src/voice_worker_boot_route_binding.rs',
+    'rust/userio-core/src/voice_engine_plan.rs',
+    'rust/userio-core/src/voice_worker_boot_route.rs',
 )
 
 
@@ -1275,7 +1295,7 @@ BACKEND_SOURCE_HASH_PATHS = tuple('src/universal_userio/' + f for f in (
     'messenger_max.py', 'messenger_vk.py', 'scoped_permissions.py',
     'dion_auth.py', 'dion_chat.py', 'dion_calls.py', 'messenger_dion.py', 'source_projection.py',
     'delivery_receipt.py', 'delivery_reconciliation.py', 'provider_readback.py', 'gmail_ingress.py', 'channels/gmail.py', 'gmail_sent_reconciliation.py', 'channels/max_client.py', 'channels/whatsapp.py', 'channels/sms_gateway.py', 'store.py', 'adapters.py', 'inbound_connector.py', 'runtime.py',
-    'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py', 'channels/vk_personal.py', 'voice/agentcall_recording.py', 'voice/agentcall_incoming_protocol.py', 'voice/agentcall_realtime_bridge.py', 'voice/agentcall_gateway_lifecycle.py', 'voice/agentcall_prepared_registry.py', 'matrix_call_worker.py', 'telegram_connector_rpc.py', 'telegram_call_worker.py', 'voice/matrix_call_answer_worker.py', 'voice/agentcall_speech_pcm.py', 'voice/agentcall_dot.py', 'voice/agentcall_fixed_assets.py', 'voice/agentcall_recording_close.py', 'voice/agentcall_recording_transcribe.py', 'voice/agentcall_transcription_claim.py', 'voice/agentcall_turn_playback_gate.py', 'voice/agentcall_transcription_chunk.py', 'voice/agentcall_transcription_publication.py', 'voice/agentcall_transcription_segments.py', 'voice/agentcall_transport_frames.py', 'matrix_rtc_crypto.py', 'rust_core_binding.py', 'voice/agentcall_command_queue.py', 'voice/agentcall_fast_agent_worker.py', 'voice/agentcall_sdk_turn_lifecycle.py', 'voice/agentcall_voice_access.py', 'voice/agentcall_phrase_boundary.py', 'voice/agentcall_sdk_history.py', 'voice/agentcall_sdk_prompt.py', 'voice/agentcall_recognition_batch.py', 'voice/agentcall_speech_chunk_budget.py', 'voice/agentcall_turn_stream_state.py', 'voice/agentcall_hangup_request.py', 'voice/agentcall_reasoning_mode.py', 'voice/agentcall_recognition_quality.py', 'voice/agentcall_event_subscribers.py', 'voice/agentcall_terminal_effect.py', 'voice/agentcall_vad_detector.py', 'question_call_core.py', 'question_phone_route.py', 'question_terminal_receipt.py', 'voice/agentcall_question_call.py', 'voice/agentcall_question_custody.py', 'question_admission.py', 'question_readback.py', 'voice/agentcall_question_listen.py', 'voice/agentcall_session_policy.py', 'voice/agentcall_control_protocol.py', 'voice/agentcall_llm_http.py', 'voice/agentcall_voice_tls.py', 'voice/agentcall_voice_http.py', 'voice/agentcall_tts_http.py', 'voice/agentcall_stt_http.py', 'voice/agentcall_recognition_state.py', 'voice/agentcall_incoming_media.py', 'voice/agentcall_playback_transport.py',
+    'voice/agentcall_phone_tts.py', 'messenger_telegram_mirror.py', 'channels/vk_personal.py', 'voice/agentcall_recording.py', 'voice/agentcall_incoming_protocol.py', 'voice/agentcall_realtime_bridge.py', 'voice/agentcall_gateway_lifecycle.py', 'voice/agentcall_prepared_registry.py', 'matrix_call_worker.py', 'telegram_connector_rpc.py', 'telegram_call_worker.py', 'voice/matrix_call_answer_worker.py', 'voice/agentcall_speech_pcm.py', 'voice/agentcall_dot.py', 'voice/agentcall_fixed_assets.py', 'voice/agentcall_recording_close.py', 'voice/agentcall_recording_transcribe.py', 'voice/agentcall_transcription_claim.py', 'voice/agentcall_turn_playback_gate.py', 'voice/agentcall_transcription_chunk.py', 'voice/agentcall_transcription_publication.py', 'voice/agentcall_transcription_segments.py', 'voice/agentcall_transport_frames.py', 'matrix_rtc_crypto.py', 'rust_core_binding.py', 'voice/agentcall_command_queue.py', 'voice/agentcall_fast_agent_worker.py', 'voice/agentcall_sdk_turn_lifecycle.py', 'voice/agentcall_voice_access.py', 'voice/agentcall_phrase_boundary.py', 'voice/agentcall_sdk_history.py', 'voice/agentcall_sdk_prompt.py', 'voice/agentcall_recognition_batch.py', 'voice/agentcall_speech_chunk_budget.py', 'voice/agentcall_turn_stream_state.py', 'voice/agentcall_hangup_request.py', 'voice/agentcall_reasoning_mode.py', 'voice/agentcall_recognition_quality.py', 'voice/agentcall_event_subscribers.py', 'voice/agentcall_terminal_effect.py', 'voice/agentcall_vad_detector.py', 'question_call_core.py', 'question_phone_route.py', 'question_terminal_receipt.py', 'voice/agentcall_question_call.py', 'voice/agentcall_question_custody.py', 'question_admission.py', 'question_readback.py', 'voice/agentcall_question_listen.py', 'voice/agentcall_engine_selection.py', 'voice/agentcall_worker_boot_route.py', 'voice/agentcall_session_policy.py', 'voice/agentcall_control_protocol.py', 'voice/agentcall_llm_http.py', 'voice/agentcall_voice_tls.py', 'voice/agentcall_voice_http.py', 'voice/agentcall_tts_http.py', 'voice/agentcall_stt_http.py', 'voice/agentcall_recognition_state.py', 'voice/agentcall_incoming_media.py', 'voice/agentcall_playback_transport.py',
     'relay_account_bridge.py', 'contact_start.py', 'connector_contract.py', 'connector_live_history.py', 'mcp_dispatch.py',
     'matrix_calls.py', 'noticeplace_calls.py', 'telemost/meetings.py', 'static/telemost.html', 'search.py', 'semantic_index.py')) + tuple(
     'connectors/telegram-grammers/' + f for f in ('Cargo.toml', 'Cargo.lock',
@@ -1537,6 +1557,10 @@ BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-core/src/voice_question_admission.rs',
     'rust/userio-core/src/voice_question_readback.rs',
     'rust/userio-core/src/voice_question_utterance.rs',
+    'rust/userio-core-python/src/voice_engine_plan_binding.rs',
+    'rust/userio-core-python/src/voice_worker_boot_route_binding.rs',
+    'rust/userio-core/src/voice_engine_plan.rs',
+    'rust/userio-core/src/voice_worker_boot_route.rs',
 )
 # These existing sources become mandatory provenance checks only in the
 # immutable revisions that introduce their corresponding native capabilities.
@@ -1558,6 +1582,7 @@ BACKEND_EXISTING_HASH_GATES = {
        if p != NATIVE_SERVER_PACKAGING_MARKER},
     **{p: NATIVE_READ_STORE_MARKER for p in BACKEND_NATIVE_READ_STORE_HASH_PATHS},
     **{p: SMS_NATIVE_PROVIDER_MARKER for p in BACKEND_NATIVE_PROVIDER_HTTP_HASH_PATHS},
+    **{p: NATIVE_YANDEX_FACTORY_MARKER for p in BACKEND_NATIVE_YANDEX_HASH_PATHS},
     **{p: NATIVE_MAX_FACTORY_MARKER for p in BACKEND_NATIVE_MAX_HASH_PATHS},
     'src/universal_userio/channels/vk_personal.py': 'rust/userio-provider-http/src/vk_history.rs',
     'src/universal_userio/voice/agentcall_recording.py': 'rust/userio-core-python/src/archive_track_writer.rs',
@@ -1617,6 +1642,8 @@ BACKEND_EXISTING_HASH_GATES = {
     'src/universal_userio/question_admission.py': 'src/universal_userio/question_admission.py',
     'src/universal_userio/question_readback.py': 'src/universal_userio/question_readback.py',
     'src/universal_userio/voice/agentcall_question_listen.py': 'src/universal_userio/voice/agentcall_question_listen.py',
+    'src/universal_userio/voice/agentcall_engine_selection.py': 'src/universal_userio/voice/agentcall_engine_selection.py',
+    'src/universal_userio/voice/agentcall_worker_boot_route.py': 'src/universal_userio/voice/agentcall_worker_boot_route.py',
     'src/universal_userio/voice/agentcall_session_policy.py': 'src/universal_userio/voice/agentcall_session_policy.py',
     'src/universal_userio/voice/agentcall_control_protocol.py': 'src/universal_userio/voice/agentcall_control_protocol.py',
     'src/universal_userio/voice/agentcall_llm_http.py': 'src/universal_userio/voice/agentcall_llm_http.py',
@@ -2203,7 +2230,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     # Preserve the current published standalone dispatcher as a pinned input.
     payload, dispatcher_commit = _dispatcher_input()
     sys.path.insert(0, str(ROOT / 'scripts'))
-    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source, native_provider_http_source, native_max_source
+    from runtime_release import build_manifest, native_core_source, native_server_source, native_read_store_source, native_provider_http_source, native_max_source, native_yandex_source
     # The manifest describes the very same committed tree the archive carries.
     native_core = bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--',
                                                      NATIVE_CORE_PACKAGING_MARKER)))
@@ -2211,6 +2238,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
                                                            NATIVE_SERVER_PACKAGING_MARKER)))
     native_read_store = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', NATIVE_READ_STORE_MARKER)))
     native_provider_http = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', SMS_NATIVE_PROVIDER_MARKER)))
+    native_yandex = native_server and bool(output(repo_git_argv(ROOT, "ls-tree", "--name-only", revision, "--", NATIVE_YANDEX_FACTORY_MARKER)))
     native_max = native_server and bool(output(repo_git_argv(ROOT, 'ls-tree', '--name-only', revision, '--', NATIVE_MAX_FACTORY_MARKER)))
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
@@ -2222,7 +2250,7 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name)) and (native_provider_http or not native_provider_http_source(member.name)) and (native_max or not native_max_source(member.name))):
+            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name) and (native_read_store or not native_read_store_source(member.name)) and (native_provider_http or not native_provider_http_source(member.name)) and (native_max or not native_max_source(member.name)) and (native_yandex or not native_yandex_source(member.name))):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644

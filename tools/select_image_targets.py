@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "7ebb2689cc54cb7a7407e90c13d77265b06766b0397cbce3078ef49dd5364b9e",
+    "Dockerfile": "ddc7b08316cb6963fc2685157fc1e6c9d3b504b6eed842804963ba290c1d6acc",
     ".dockerignore": "0170a5959975260087743ed67ca6d6094a0b37aee18b3735bafbbaec731bdd1a",
 }
 
@@ -79,7 +79,7 @@ def affected(path: str) -> tuple[str, ...]:
         if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":
             return ()
         return ALL
-    if path.startswith(("rust/userio-provider-http/", "rust/userio-max-adapter/")):
+    if path.startswith(("rust/userio-provider-http/", "rust/userio-max-adapter/", "rust/userio-yandex-adapter/")):
         relative = path.split("/", 2)[2]
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND + ("native-server",)
