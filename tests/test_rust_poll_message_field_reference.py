@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from universal_userio.adapters import StoredChannelAdapter
+from universal_userio.connection_visibility import canonical_chat_ids
 from universal_userio.mcp_surface import UserIOMcpSurface
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,20 +31,25 @@ def actual_envelope(aggregate, *, ignored=(), stored_record=None):
     def message(id, *, source, user_id, text_limit):
         assert (id,source,user_id,text_limit) == (MESSAGE,CHANNEL,OWNER,65_536)
         return dict(record)
-    adapter = FictionalTelegram(SimpleNamespace(message=message),None,OWNER)
+    def resolve_conversation_id(cid, *, user_id):
+        assert user_id == OWNER
+        return CONVERSATION if cid == "synthetic-old-room" else cid
+    store = SimpleNamespace(message=message, resolve_conversation_id=resolve_conversation_id)
+    adapter = FictionalTelegram(store,None,OWNER)
     def select(channel):
         assert channel == CHANNEL
         return adapter
     def no_media(result, *, arguments, principal):
         assert principal.user_id == OWNER and not result["message"].get("attachments")
         return result
-    surface = SimpleNamespace(_optional=UserIOMcpSurface._optional,
+    surface = SimpleNamespace(_store=store,_optional=UserIOMcpSurface._optional,
                               _ignored_chats=UserIOMcpSurface._ignored_chats,
                               _include_read_media=no_media)
     arguments = dict(channel=CHANNEL,message_id=MESSAGE,ignored_chats=list(ignored),include_images=False)
     scope = dict(name="userio.channels.read",arguments=arguments,
                  self=surface,channels=SimpleNamespace(adapter=select),
-                 principal=SimpleNamespace(user_id=OWNER))
+                 principal=SimpleNamespace(user_id=OWNER),user_id=OWNER,
+                 canonical_chat_ids=canonical_chat_ids)
     tree = ast.parse((ROOT / "src/universal_userio/mcp_surface.py").read_text())
     branch, = [node for node in ast.walk(tree) if isinstance(node,ast.If)
                and ast.unparse(node.test) == "name == 'userio.channels.read'"]
@@ -68,3 +74,5 @@ def test_missing_observation_not_synthesized_and_ignored_chat_refused():
     assert "poll" not in actual_envelope(None)["message"]
     with pytest.raises(KeyError,match="chat not found"):
         actual_envelope(None,ignored=(CONVERSATION,))
+    with pytest.raises(KeyError,match="chat not found"):
+        actual_envelope(None,ignored=("synthetic-old-room",))

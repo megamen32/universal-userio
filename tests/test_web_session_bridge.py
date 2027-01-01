@@ -22,7 +22,7 @@ def test_web_bridge_ticket_one_use_with_pkce(tmp_path):
     ) is None
     assert store.redeem_web_session_ticket(
         ticket=ticket, code_verifier=VERIFIER, audience=AUDIENCE
-    ) == uid
+    ) == (uid, None)
     assert store.redeem_web_session_ticket(
         ticket=ticket, code_verifier=VERIFIER, audience=AUDIENCE
     ) is None
@@ -35,6 +35,6 @@ def test_distinct_accounts_never_share_browser_tickets(tmp_path):
     a = store.issue_web_session_ticket(user_id=first.user_id, audience=AUDIENCE, code_challenge=CHALLENGE)
     b = store.issue_web_session_ticket(user_id=second.user_id, audience=AUDIENCE, code_challenge=CHALLENGE)
     assert a != b
-    assert store.redeem_web_session_ticket(ticket=a,code_verifier=VERIFIER,audience=AUDIENCE) == first.user_id
-    assert store.redeem_web_session_ticket(ticket=b,code_verifier=VERIFIER,audience=AUDIENCE) == second.user_id
+    assert store.redeem_web_session_ticket(ticket=a,code_verifier=VERIFIER,audience=AUDIENCE) == (first.user_id, None)
+    assert store.redeem_web_session_ticket(ticket=b,code_verifier=VERIFIER,audience=AUDIENCE) == (second.user_id, None)
     assert store.redeem_web_session_ticket(ticket=a,code_verifier=VERIFIER,audience=AUDIENCE) is None

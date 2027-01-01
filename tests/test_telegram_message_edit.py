@@ -177,3 +177,43 @@ def test_telegram_web_edit_rejects_provider_length_limit_before_approval(tmp_pat
         raise AssertionError("Telegram UTF-16 message limit must be checked before approval")
     assert outbox.edits == []
     store.close()
+
+
+def test_hidden_full_access_token_does_not_advertise_forbidden_edit(tmp_path):
+    import pytest
+    from universal_userio.http_api import handler
+    from universal_userio.personal_tokens import PersonalTokens
+
+    store = SQLiteUserIOStore(tmp_path / "visibility.sqlite3")
+    outbox = EditOutbox()
+    service = UserIOService(store, object(), object(), telegram_outbox=outbox)
+    store.register_account(account_id=ACCOUNT, provider="telegram", display_name="Fixture",
+                           can_read=True, can_reply=True, credential_ref="telegram-qr:fixture")
+    conversation_id, _ = service.receive(
+        InboxMessage("telegram", f"{PEER}:77", "fixture", "before", 10,
+                     direction="outgoing", peer_id=PEER, conversation_kind="direct"),
+        route_id="telegram", account_ref=ACCOUNT)
+    tokens = PersonalTokens(store)
+    owner = store.owner()
+    visible = tokens.create(owner.user_id, "visible control", scope="full_access")["token"]
+    restricted = tokens.create(owner.user_id, "filtered fixture", scope="full_access",
+                               hidden_chats=["other-hidden"])["token"]
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="owner-fixture"))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/v1/conversations/{conversation_id}"
+        with urlopen(Request(url, headers={"Authorization": "Bearer " + visible}), timeout=3) as response:
+            assert json.load(response)["messages"][0]["can_edit"] is True
+        with urlopen(Request(url, headers={"Authorization": "Bearer " + restricted}), timeout=3) as response:
+            assert json.load(response)["messages"][0]["can_edit"] is False
+        request = Request(url + f"/messages/{ACCOUNT}|{PEER}:77", method="PATCH",
+                          data=json.dumps({"body": "after", "expected_body": "before"}).encode(),
+                          headers={"Authorization": "Bearer " + restricted, "Content-Type": "application/json"})
+        with pytest.raises(HTTPError) as denied:
+            urlopen(request, timeout=3)
+        assert denied.value.code == 403
+        assert json.load(denied.value)["error"] == "connection_read_scope_only"
+        assert outbox.edits == []
+    finally:
+        server.shutdown(); server.server_close(); thread.join(); store.close()

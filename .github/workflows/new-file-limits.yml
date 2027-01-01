@@ -2,9 +2,9 @@ name: New file limits
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_call:
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "new-file-limits-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   check:
@@ -18,6 +18,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Fetch event base
+        if: github.ref != 'refs/heads/integration'
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |

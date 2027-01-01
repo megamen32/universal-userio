@@ -19,6 +19,15 @@ import urllib.request
 
 
 STATUS = Path('/run/userio/processes.json')
+DEFAULT_READINESS_TIMEOUT_SECONDS = 300
+MAX_READINESS_TIMEOUT_SECONDS = 3600
+
+
+def readiness_timeout(config: dict) -> int:
+    value = config.get('readiness_timeout_seconds', DEFAULT_READINESS_TIMEOUT_SECONDS)
+    if type(value) is not int or not 1 <= value <= MAX_READINESS_TIMEOUT_SECONDS:
+        raise ValueError(f'readiness_timeout_seconds must be an integer between 1 and {MAX_READINESS_TIMEOUT_SECONDS}')
+    return value
 
 
 def ready(url: str) -> bool:
@@ -45,6 +54,7 @@ def load_config(path: Path) -> dict:
             raise ValueError('process command must be an argument list')
         if not isinstance(worker.get('environment', {}), dict):
             raise ValueError('invalid process environment')
+    readiness_timeout(data)
     return data
 
 
@@ -56,6 +66,7 @@ class Supervisor:
         self.stopping = False
         self.started = time.time()
         self.primary = config.get('primary', 'core')
+        self.readiness_timeout = readiness_timeout(config)
 
     def start(self, spec: dict) -> None:
         name = spec['name']
@@ -123,7 +134,7 @@ class Supervisor:
         signal.signal(signal.SIGINT, self.stop)
         core = next(p for p in self.config['processes'] if p['name'] == self.primary)
         self.start(core)
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + self.readiness_timeout
         try:
             while not self.stopping and not ready(self.config['ready_url']):
                 if self.children[self.primary].poll() is not None or time.monotonic() > deadline:

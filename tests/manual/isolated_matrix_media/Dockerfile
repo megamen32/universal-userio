@@ -16,4 +16,5 @@ COPY scripts/check_installed_native_core.py /opt/qa/check_installed_native_core.
 RUN python -I /opt/qa/check_installed_native_core.py
 RUN python -c 'from livekit import rtc; import universal_userio.matrix_call_worker, universal_userio.mcp_dispatch; from universal_userio.voice import agentcall_realtime_bridge'
 USER 10001:10001
+RUN python -c 'from universal_userio.rust_core_binding import configured_read_evaluator; assert callable(configured_read_evaluator())'
 CMD ["python", "/opt/qa/run.py"]

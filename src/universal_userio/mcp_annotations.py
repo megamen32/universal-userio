@@ -37,6 +37,7 @@ from typing import Any
 PROVEN_READ_TOOLS = frozenset({
     "search",
     "fetch",
+    "userio.connection.get",
     "userio.accounts.list",
     "userio.accounts.add",  # Only returns a link; authorization happens in the browser.
     "userio.calls.matrix.get",

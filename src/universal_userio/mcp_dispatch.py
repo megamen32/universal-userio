@@ -7,12 +7,13 @@ import hashlib
 from typing import Any
 
 from .adapters import AdapterNotSupported, UnifiedChannels
+from .connection_visibility import canonical_chat_ids
 from .contracts import DeliveryNotSubmittedError, InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .mcp_catalog import TOOL_CAPABILITIES
-from .error_formatting import format_tool_error
+from .error_formatting import channel_read_lookup_refusal, format_tool_error
 from .service import UserIOService
 from .store import SQLiteUserIOStore
 
@@ -56,10 +57,16 @@ class UserIOToolDispatcher:
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal
     ) -> dict[str, Any]:
+        if name == "userio.connection.get":
+            from .oauth_connections import connection_identity
+            return connection_identity(principal)
         if name in {"search", "fetch"}:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if principal.hidden_chats:
+            from .connection_visibility import dispatch
+            return dispatch(self._store, self._service, principal, name, arguments)
         from .account_links import LINK_TOOLS, linked_principal, scoped_accounts
         if name in LINK_TOOLS:
             principal = linked_principal(self._store, principal, name.removeprefix('userio.messenger.'), arguments)
@@ -89,7 +96,9 @@ class UserIOToolDispatcher:
                 if result is not None:
                     return {'ok': True, **result}
             except (PermissionError, ValueError, KeyError) as error:
-                return {'ok': False, 'error': str(error).strip("'")}
+                return channel_read_lookup_refusal(name, arguments, error) or {
+                    'ok': False, 'error': str(error).strip("'"),
+                }
         if principal.messenger_grants is not None:
             from .scoped_permissions import enforce, dispatch_scoped
             try:
@@ -137,7 +146,7 @@ class UserIOToolDispatcher:
                     "error": f"{required_capability}_capability_disabled",
                 }
             if name == "userio.channels.search":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 from .search_surface import search_tool_response
                 return search_tool_response(
                     self._store, arguments, user_id=user_id,
@@ -162,7 +171,7 @@ class UserIOToolDispatcher:
                     result["content"] = markdown
                 return result
             if name == "userio.channels.list":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 query = str(arguments.get("search") or "").strip()
                 if query:
                     from .search_surface import search_response
@@ -181,7 +190,7 @@ class UserIOToolDispatcher:
                     ],
                 }
             if name == "userio.channels.read":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 before_id = arguments.get("before_id")
                 history_limit = arguments.get("history_limit")
@@ -215,7 +224,7 @@ class UserIOToolDispatcher:
                 conversation_id = str(
                     record.get("id") or record.get("conversation_id") or ""
                 )
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     raise KeyError("chat not found")
                 if conversation_id:
                     self._attach_task_reply_associations(
@@ -249,17 +258,9 @@ class UserIOToolDispatcher:
                 else:
                     raise KeyError('unknown meeting operation')
                 return {'ok': True, 'meeting': record}
-            if name.startswith('userio.calls.matrix.'):
-                from .matrix_calls import calls_for
-                calls = calls_for(self._service)
-                if name == 'userio.calls.matrix.start':
-                    call = calls.start(user_id=user_id, **arguments)
-                elif name == 'userio.calls.matrix.get':
-                    call = calls.get(self._required(arguments,'call_id'),user_id)
-                elif name == 'userio.calls.matrix.stop':
-                    call = calls.stop(self._required(arguments,'call_id'),user_id)
-                else: raise KeyError('unknown call operation')
-                return {'ok':True,'call':call}
+            if name.startswith(('userio.calls.matrix.', 'userio.calls.telegram.')):
+                from .connection_calls import dispatch_voice_call
+                return dispatch_voice_call(self._store, self._service, principal, name, arguments)
             if name.startswith('userio.calls.dion.'):
                 from .dion_calls import calls_for
                 calls = calls_for(self._service)
@@ -276,22 +277,6 @@ class UserIOToolDispatcher:
                     call = calls.stop(self._required(arguments,'call_id'),user_id)
                 else:
                     raise KeyError('unknown call operation')
-                return {'ok':True,'call':call}
-            if name.startswith('userio.calls.telegram.'):
-                from .telegram_calls import calls_for
-                calls = calls_for(self._service)
-                if principal.messenger_accounts is not None:
-                    account_ref=(arguments.get('account_ref') if name=='userio.calls.telegram.start'
-                        else calls.get(self._required(arguments,'call_id'),user_id)['account_ref'])
-                    if account_ref not in principal.messenger_accounts:
-                        raise PermissionError('account_scope_denied')
-                if name == 'userio.calls.telegram.start':
-                    call = calls.start(user_id=user_id, **arguments)
-                elif name == 'userio.calls.telegram.get':
-                    call = calls.get(self._required(arguments,'call_id'),user_id)
-                elif name == 'userio.calls.telegram.stop':
-                    call = calls.stop(self._required(arguments,'call_id'),user_id)
-                else: raise KeyError('unknown call operation')
                 return {'ok':True,'call':call}
             if name == "userio.channels.download":
                 file_ref=self._required(arguments,"file_ref")
@@ -455,6 +440,8 @@ class UserIOToolDispatcher:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.users.create":
+                if principal.delegated_credential or principal.derived_session:
+                    return {"ok": False, "error": "personal_login_required"}
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
                 user, token = self._store.create_user(
@@ -472,7 +459,7 @@ class UserIOToolDispatcher:
                     "token_returned_once": True,
                 }
             if name == "userio.inbox.list_new":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 channel = self._optional(arguments, "channel")
                 messages = self._store.new_messages(
                     source=channel, limit=int(arguments.get("limit", 50)), user_id=user_id
@@ -488,18 +475,19 @@ class UserIOToolDispatcher:
                     )
                 return {"ok": True, "messages": messages}
             if name == "userio.conversation.get":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 conversation_id = self._required(arguments, "conversation_id")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     return {"ok": True, "conversation": None}
                 conversation = self._store.conversation(
                     conversation_id, user_id=user_id,
                 )
-                if conversation is not None:
-                    self._attach_task_reply_associations(
-                        conversation.get("messages"),
-                        conversation_id=str(conversation["id"]), user_id=user_id,
-                    )
+                if conversation is None:
+                    raise KeyError("conversation not found")
+                self._attach_task_reply_associations(
+                    conversation.get("messages"),
+                    conversation_id=str(conversation["id"]), user_id=user_id,
+                )
                 return {"ok": True, "conversation": conversation}
             if name == "userio.message.mark_seen":
                 return {
@@ -560,6 +548,8 @@ class UserIOToolDispatcher:
         except (KeyError, TypeError, ValueError) as error:
             if str(error) == "connector_receipt_unknown":
                 return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
+            if refusal := channel_read_lookup_refusal(name, arguments, error):
+                return refusal
             message = format_tool_error(error)
             payload = self._failure(message, retry_allowed=True)
             code = getattr(error, "code", "")
@@ -726,7 +716,8 @@ class UserIOToolDispatcher:
     def _required(arguments: dict[str, Any], key: str) -> str:
         value = arguments.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} is required")
+            from .error_formatting import ToolValidationError
+            raise ToolValidationError(key, "a non-empty string", value)
         return value.strip()
 
     @staticmethod

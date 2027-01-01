@@ -11,20 +11,12 @@ on:
       - 'tests/test_http_file_capability_routing.py'
       - 'tests/test_default_optional_max.py'
       - '.github/workflows/mirror-history-binding.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_telegram_mirror_legacy_projection.py'
-      - 'tests/test_telegram_file_runtime_external.py'
-      - 'tests/test_local_action_runtime_external.py'
-      - 'tests/test_http_file_capability_routing.py'
-      - 'tests/test_default_optional_max.py'
-      - '.github/workflows/mirror-history-binding.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "mirror-history-binding-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
