@@ -14,6 +14,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_DIR = ROOT / '.github' / 'workflows'
 GROUP = '${{ github.workflow }}-${{ github.ref }}'
+# A workflow that also runs on `closed` groups by PR number: a merged PR's ref is the base
+# branch, so grouping by ref would cancel the run of the push to main.
+CLOSING_GROUP = '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
 CANCEL = '${{ github.event_name == \'pull_request\' }}'
 
 
@@ -39,10 +42,13 @@ def _offenders():
     offenders = []
     for path in sorted(WORKFLOW_DIR.glob('*.y*ml')):
         workflow = yaml.safe_load(path.read_text()) or {}
-        if 'pull_request' not in _triggers(workflow):
+        triggers = _triggers(workflow)
+        if 'pull_request' not in triggers:
             continue
+        pull_request = triggers['pull_request'] if isinstance(triggers, dict) else None
+        closes = 'closed' in ((pull_request or {}).get('types') or [])
         concurrency = workflow.get('concurrency') or {}
-        if concurrency.get('group') != GROUP or concurrency.get('cancel-in-progress') != CANCEL:
+        if concurrency.get('group') != (CLOSING_GROUP if closes else GROUP) or concurrency.get('cancel-in-progress') != CANCEL:
             offenders.append(path.name)
     return offenders
 

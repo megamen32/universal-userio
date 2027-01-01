@@ -15,7 +15,7 @@ import urllib.error
 from .events import _log
 from .pcm import _require_real_pcm as validate_pcm
 from .pcm import wav_to_native_pcm, wav_to_pcm8k
-from .phone_tts import PHONE_TTS_LOCK
+from .phone_tts import PHONE_TTS_LOCK, phone_ssh_command
 from .prompts import READY_SPEECH
 from .speech_http import _request
 from .speech_text import text_for_speech
@@ -42,10 +42,9 @@ class CallSpeech:
 
     def _synthesize_phone_minimax(self, text: str) -> bytes:
         """2026-09-27 operator order: MiniMax TTS executed ON the S21 phone
-        (Termux, pure shell) so the call voice survives .190/GPU loss and even
-        an ISP outage (phone egress over 4G; its DNS is flaky -> raw IP via
-        curl --resolve, ip resolved here and cached). Transport: the phone's
-        reverse SSH tunnel on 127.0.0.1:22220; Windows/ADB is not involved.
+        (Termux, pure shell) so voice survives local engine or network loss.
+        Resolve and cache IPv4 for device-side curl over the deployment-owned
+        reverse SSH route.
         Returns 8k pcm like every other tier.
         Host: AGENTCALL_TTS_MINIMAX_HOST (must match the phone's
         ~/.minimax_host). IPv4 ONLY: the Akamai IPv6 edge silently truncates
@@ -66,9 +65,7 @@ class CallSpeech:
             "run-as com.termux sh /data/data/com.termux/files/home/minimax_tts.sh "
             + base64.b64encode(text.encode()).decode() + " " + ip
         )
-        key = "/home/roomhacker/.ssh/phone_gateway_ed25519"
-        if not Path(key).exists():
-            raise RuntimeError("phone tts: reverse-ssh key is missing")
+        command = phone_ssh_command(f"su -c '{inner}'", connect_timeout=8)
         # prepare() synthesizes the alert and attention phrase concurrently,
         # while the phone script uses shared temporary files. Serialize only
         # this phone-side step so the two requests cannot corrupt each other.
@@ -84,11 +81,7 @@ class CallSpeech:
             lease_id = json.loads(claim.stdout)["lease_id"]
             try:
                 result = subprocess.run(
-                    ["ssh", "-i", key, "-p", "22220",
-                     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                     "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
-                     "phone@127.0.0.1", f"su -c '{inner}'"],
-                    capture_output=True, timeout=140,
+                    command, capture_output=True, timeout=140,
                 )
             finally:
                 subprocess.run(

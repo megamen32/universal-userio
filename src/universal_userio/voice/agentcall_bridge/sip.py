@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import asyncio
 import json
 import re
@@ -10,6 +9,7 @@ import subprocess
 import time
 
 from .events import _log
+from .phone_tts import phone_ssh_command
 
 
 GATEWAY_RECONNECT_COMMAND = "am startservice -a com.callagent.gateway.RECONNECT -n com.callagent.gateway/.service.GatewayService"
@@ -135,14 +135,13 @@ class SIPControl:
         )
 
     def _phone_exec(self, *commands: str, timeout_s: float = 20.0) -> bool:
-        """2026-09-26: run root commands on the S21 over the phone's own
-        reverse ssh tunnel (phone autossh -> 95.165.165.65:22104 -> this
-        host's 127.0.0.1:22220 -> termux sshd + su). Works over mobile data
-        with WiFi off; no USB / adb server involved. One shared lease covers
-        the whole command sequence so recovery cannot interfere with another
-        phone operator."""
-        key = "/home/roomhacker/.ssh/phone_gateway_ed25519"
-        if not Path(key).exists():
+        """Recover through the provisioned reverse SSH route under one lease."""
+        try:
+            argv = [
+                phone_ssh_command(f"su -c '{command}'", connect_timeout=8)
+                for command in commands
+            ]
+        except RuntimeError:
             return False
         try:
             claim = subprocess.run(
@@ -160,14 +159,8 @@ class SIPControl:
         except (KeyError, TypeError, json.JSONDecodeError):
             return False
         try:
-            for command in commands:
-                result = subprocess.run(
-                    ["ssh", "-i", key, "-p", "22220",
-                     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                     "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR",
-                    "phone@127.0.0.1", f"su -c '{command}'"],
-                    capture_output=True, timeout=timeout_s,
-                )
+            for command in argv:
+                result = subprocess.run(command, capture_output=True, timeout=timeout_s)
                 if result.returncode != 0:
                     return False
             return True
@@ -188,8 +181,7 @@ class SIPControl:
         then fails silently behind a healthy-looking 'sent' status. Before
         originating: if the peer is down, re-enable WiFi and ask the background
         gateway service to reconnect. Primary channel: the phone's own reverse ssh
-        tunnel (127.0.0.1:22220, root via su) -- works over mobile data,
-        no USB/adb needed. If the lease is busy or the tunnel is unavailable,
+        tunnel works over mobile data without USB or adb. If the lease is busy or the tunnel is unavailable,
         recovery waits without touching the phone through another route."""
         if self._s21_registered():
             return

@@ -180,11 +180,11 @@ class BackendConfig:
             incoming_socket_gid=int(incoming_gid) if incoming_gid is not None else None,
             fast_agent_enabled=os.getenv("AGENTCALL_FAST_AGENT_ENABLED", "1") == "1",
             fast_agent_bin=os.getenv(
-                "AGENTCALL_FAST_AGENT_BIN", "/home/roomhacker/.local/bin/fast-agent"
+                "AGENTCALL_FAST_AGENT_BIN", str(Path.home() / ".local/bin/fast-agent")
             ),
             fast_agent_python=os.getenv(
                 "AGENTCALL_FAST_AGENT_PYTHON",
-                "/home/roomhacker/.local/share/uv/tools/fast-agent-mcp/bin/python",
+                str(Path.home() / ".local/share/uv/tools/fast-agent-mcp/bin/python"),
             ),
             fast_agent_mcp_script=os.getenv(
                 "AGENTCALL_FAST_AGENT_MCP_SCRIPT",

@@ -107,9 +107,18 @@ pub fn pcm16_levels(pcm: &[u8]) -> Result<PcmLevels, AudioError> {
     }
     let count = (pcm.len() / 2).max(1);
     let avg = sum.div_euclid(count as i64) as i32;
+    let mut digital_silence = max - avg <= 1 && avg - min <= 1;
+    // The legacy bias wraps signed PCM16. An opposite-rail sample can
+    // wrap to one quantum when the mean is exactly at one rail.
+    if !digital_silence && (max - avg == 65_535 || avg - min == 65_535) {
+        digital_silence = samples(pcm)?.all(|sample| {
+            let centered = (i32::from(sample) - avg) as i16;
+            (-1..=1).contains(&centered)
+        });
+    }
     Ok(PcmLevels {
         rms: (squares / count as f64).sqrt() as u32,
         peak: min.unsigned_abs().max(max.unsigned_abs()),
-        digital_silence: max - avg <= 1 && avg - min <= 1,
+        digital_silence,
     })
 }

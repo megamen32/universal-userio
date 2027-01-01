@@ -27,3 +27,5 @@ class PreparedCall:
     dot: tuple | None = None  # agentcall_dot.Dot
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
+    # Server-owned alternate caller routing, never an owner/QA grant.
+    named_dot_route: bool = False

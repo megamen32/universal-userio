@@ -98,7 +98,7 @@
       "environment": {},
       "expected": {
         "matrix_inbound": false,
-        "question_phone": false,
+        "question_phone": false, "question_phone_drain": false,
         "telemost_recorder": false
       }
     },
@@ -109,7 +109,7 @@
       },
       "expected": {
         "matrix_inbound": true,
-        "question_phone": false,
+        "question_phone": false, "question_phone_drain": false,
         "telemost_recorder": false
       }
     },
@@ -124,7 +124,7 @@
       },
       "expected": {
         "matrix_inbound": false,
-        "question_phone": true,
+        "question_phone": true, "question_phone_drain": true,
         "telemost_recorder": false
       }
     },
@@ -135,7 +135,7 @@
       },
       "expected": {
         "matrix_inbound": false,
-        "question_phone": false,
+        "question_phone": false, "question_phone_drain": false,
         "telemost_recorder": true
       }
     },
@@ -152,7 +152,7 @@
       },
       "expected": {
         "matrix_inbound": true,
-        "question_phone": true,
+        "question_phone": true, "question_phone_drain": true,
         "telemost_recorder": true
       }
     }

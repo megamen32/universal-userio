@@ -9,6 +9,7 @@ spec.loader.exec_module(phone_tts)
 
 
 def command_for(monkeypatch, jump):
+    monkeypatch.setenv('AGENTCALL_PHONE_SSH_TARGET', 'test-voice-device')
     if jump is None:
         monkeypatch.delenv('AGENTCALL_PHONE_TTS_SSH_JUMP', raising=False)
     else:
@@ -23,16 +24,16 @@ def command_for(monkeypatch, jump):
 
 
 def test_remote_gateway_uses_operator_selected_jump(monkeypatch):
-    command = command_for(monkeypatch, 'roomhacker@192.168.2.100')
-    assert command[command.index('-J') + 1] == 'roomhacker@192.168.2.100'
-    assert 'phone@127.0.0.1' in command
-    assert command[command.index('-p') + 1] == '22220'
+    command = command_for(monkeypatch, 'test-jump')
+    assert command[command.index('-J') + 1] == 'test-jump'
+    assert 'test-voice-device' in command
+    assert '-p' not in command and '-i' not in command
 
 
-def test_canonical_gateway_keeps_direct_loopback(monkeypatch):
+def test_configured_device_without_jump(monkeypatch):
     command = command_for(monkeypatch, None)
     assert '-J' not in command
-    assert 'phone@127.0.0.1' in command
+    assert 'test-voice-device' in command
 
 
 def test_service_can_use_its_scoped_verified_ssh_config(monkeypatch):
@@ -40,4 +41,4 @@ def test_service_can_use_its_scoped_verified_ssh_config(monkeypatch):
     command = command_for(monkeypatch, 'voice-sdk-host')
     assert command[command.index('-F') + 1] == '/etc/agentcall-tts-ssh-config'
     assert command[command.index('-J') + 1] == 'voice-sdk-host'
-    assert 'StrictHostKeyChecking=no' not in command
+    assert 'StrictHostKeyChecking=yes' in command

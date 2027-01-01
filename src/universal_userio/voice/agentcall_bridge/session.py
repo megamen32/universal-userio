@@ -84,7 +84,8 @@ async def handle_call(
         call_mode = prepared.agent_context.get('call_mode') if prepared is not None else ''
         qa_admission = qa_test_admission(call_mode, prepared)
         qa = call_mode == 'qa_incoming' and qa_admission['allowed']
-        if call_mode == 'incoming_guest' and not qa:
+        named_dot_route = bool(prepared is not None and prepared.named_dot_route)
+        if call_mode == 'incoming_guest' and not qa and not named_dot_route:
             promotion = qa_guest_promotion(prepared)
             if promotion['allowed']:
                 qa = True
@@ -123,14 +124,17 @@ async def handle_call(
             phone_keys.start(config.fast_agent_home)
         if host_answered_incoming and not qa and prepared.dot is not None:
             from agentcall_dot import talk_to_dot, wants_assistant
-            if wants_assistant():
+            if not named_dot_route and wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
             else:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
                 words = prepared.dot.words
+                # Alternate callers do not share the owner's redial history.
+                route_options = {"remember_redial": False} if named_dot_route else {}
                 outcome = await talk_to_dot(reader, writer, prepared.dot, phone=phone_keys,
-                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''))
+                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''),
+                                            **route_options)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'

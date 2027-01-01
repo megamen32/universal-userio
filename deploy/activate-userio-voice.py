@@ -33,7 +33,7 @@ def main():
     entries={e['path']:e for e in manifest['entries']}
     files=sorted(p for p in voice.glob('*.py') if p.name!='__init__.py')
     if not files:raise RuntimeError('installed voice source missing')
-    for p in files:
+    for p in sorted(voice.rglob('*.py')):
         rel=p.relative_to(runtime).as_posix()
         if hashlib.sha256(p.read_bytes()).hexdigest()!=entries[rel]['sha256']:
             raise RuntimeError('voice source differs from published release')

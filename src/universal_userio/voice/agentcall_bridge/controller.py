@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -294,7 +295,9 @@ class CallController(CallSpeech, SIPControl, RTCTransport):
                 await self.stream_telegram_transport(request, reader, writer)
                 return
             if request.get("action") == "prepare_incoming":
-                result = self.prepare_incoming(str(request.get("caller_number") or ""))
+                result = self.prepare_incoming(
+                    str(request.get("caller_number") or ""), host_route_admitted=incoming_only,
+                )
             else:
                 result = await self.prepare(
                     str(request.get("message") or ""),
@@ -320,13 +323,20 @@ class CallController(CallSpeech, SIPControl, RTCTransport):
     async def accept_incoming(self, reader, writer):
         await self.accept(reader, writer, incoming_only=True)
 
-    def prepare_incoming(self, caller: str) -> dict[str, Any]:
+    def prepare_incoming(self, caller: str, *, host_route_admitted: bool = False) -> dict[str, Any]:
         expected = normalized_peer_digits(self.config.outbound_target)
         owner = len(expected) >= 8 and normalized_peer_digits(caller) == expected
         dot = None
+        named_dot_route = False
         if owner:
             from agentcall_dot import phone_dot
             dot = phone_dot()
+        elif (host_route_admitted and os.environ.get("AGENTCALL_PHONE_DOT_MAP")
+              and re.fullmatch(r"\+?[0-9 ()-]+", caller)):
+            # Only the host-only incoming socket may select a named route.
+            from agentcall_dot import named_phone_dot
+            dot = named_phone_dot(normalized_peer_digits(caller))
+            named_dot_route = dot is not None
         account_ref, peer_ref = call_peer_snapshot(self.config.peer_account_ref, caller)
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
@@ -346,6 +356,7 @@ class CallController(CallSpeech, SIPControl, RTCTransport):
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
             peer_label=peer_label, host_answered_incoming=True, dot=dot,
+            named_dot_route=named_dot_route,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}

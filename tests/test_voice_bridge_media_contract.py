@@ -24,7 +24,11 @@ def test_native_resampling_keeps_legacy_bytes_and_stream_phase(rate, target):
         assert converted == reference
 
 
-@pytest.mark.parametrize("samples", [[], [-32768], [32767, -32768], [-1, 0, 1], [1, 3]])
+@pytest.mark.parametrize(
+    "samples", [[], [-32768], [32767, -32768], [-1, 0, 1], [1, 3],
+                [-32768] * 65536 + [32767]],
+    ids=["empty", "dc-min", "bipolar", "one-quantum", "biased", "legacy-wrapped-bias"],
+)
 def test_native_levels_keep_legacy_vad_and_silence_values(samples):
     from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels
 

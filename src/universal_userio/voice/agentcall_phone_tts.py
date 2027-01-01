@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 
+from universal_userio.voice.agentcall_bridge.phone_tts import phone_ssh_command
+
 
 class WarmPhoneTts:
     def __init__(self):
@@ -67,19 +69,14 @@ class WarmPhoneTts:
         self._tag = uuid.uuid4().hex
         self._sequence = 0
         self._buffer.clear()
-        # The phone reverse SSH terminates on canonical server-100. Remote
-        # gateways use an operator-selected SSH jump over existing trust.
-        jump = os.environ.get('AGENTCALL_PHONE_TTS_SSH_JUMP', '').strip()
-        jump_args = ['-J', jump] if jump else []
-        ssh_config = os.environ.get('AGENTCALL_PHONE_TTS_SSH_CONFIG', '').strip()
-        config_args = ['-F', ssh_config] if ssh_config else []
+        command = phone_ssh_command(
+            "su -c 'CLASSPATH=/data/local/tmp/phone-tts.dex "
+            "app_process /system/bin PhoneTts --stream " + self._tag + "'",
+            connect_timeout=5,
+        )
         self._process = subprocess.Popen(
-            ['ssh', *config_args, *jump_args, '-i', '/home/roomhacker/.ssh/phone_gateway_ed25519',
-             '-p', '22220', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
-             '-o', 'LogLevel=ERROR', 'phone@127.0.0.1',
-             "su -c 'CLASSPATH=/data/local/tmp/phone-tts.dex "
-             "app_process /system/bin PhoneTts --stream " + self._tag + "'"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
         event = self._event(22)
         if event.get('event') != 'ready' or event.get('run_tag') != self._tag:
             raise RuntimeError('Android TTS readiness response mismatch')

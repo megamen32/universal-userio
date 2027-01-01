@@ -5,15 +5,17 @@ It is asked over FastAGI to start the call and answers with a call id once the d
 up; the sound then goes over AudioSocket. Closing the connection hangs up the dot.
 """
 import asyncio
-import audioop
 import math
 import os
+import re
 import struct
 import sys
 import time
 import uuid
 from pathlib import Path
 from typing import NamedTuple
+
+from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels, resample_pcm16
 
 AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
@@ -65,6 +67,56 @@ def phone_dot() -> Dot | None:
         return _named(Path(os.environ.get("AGENTCALL_DOT_SWITCH", STATE + "incoming-dot")).read_text().strip())
     except OSError:
         return None
+
+
+def named_phone_dot(caller_digits: str) -> Dot | None:
+    """Select an exact registered name from the private incoming caller map.
+
+    Called only after the existing host incoming admission; this is routing,
+    not caller authentication or an owner-mode grant. Unset means disabled.
+    """
+    filename = os.environ.get("AGENTCALL_PHONE_DOT_MAP")
+    if not filename or not re.fullmatch(r"[1-9][0-9]{7,14}", caller_digits):
+        return None
+    try:
+        lines = Path(filename).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        raise ValueError("named_dot_route_unavailable") from None
+    routes = {}
+    names = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise ValueError("named_dot_route_unavailable")
+        number, name = parts
+        # The private map uses canonical normalized ASCII digits only.
+        if (not re.fullmatch(r"[1-9][0-9]{7,14}", number)
+                or (len(number) == 11 and number.startswith("8"))
+                or name == "on" or number in routes or name in names):
+            raise ValueError("named_dot_route_unavailable")
+        routes[number] = name
+        names.add(name)
+    name = routes.get(caller_digits)
+    if name is None:
+        return None
+    registered = dots()
+    matches = [item for item in registered if item.name == name]
+    if len(matches) != 1:
+        raise ValueError("named_dot_route_unavailable")
+    selected = matches[0]
+    primary = phone_dot()
+    if primary is not None and selected.name == primary.name:
+        raise ValueError("named_dot_route_unavailable")
+    ports = {selected.request_port, selected.sound_port}
+    # Reusing either bridge endpoint can select the wrong running Dot.
+    if (len(ports) != 2 or not all(0 < port <= 65535 for port in ports)
+            or any(item is not selected and item.host == selected.host
+                   and ports.intersection((item.request_port, item.sound_port))
+                   for item in registered)):
+        raise ValueError("named_dot_route_unavailable")
+    return selected
 
 
 def matrix_dot(caller: str, callee: str) -> Dot | None:
@@ -132,7 +184,7 @@ class _CallerPCM:
             return body
         if len(body) != 1920:
             return None
-        converted, self.down = audioop.ratecv(body, 2, 1, self.rate, 8000, self.down)
+        converted, self.down = resample_pcm16(body, self.rate, 8000, self.down)
         return converted
 
     def to_caller(self, body):
@@ -143,12 +195,12 @@ class _CallerPCM:
         if self.up is None:
             # Seed one preceding sample so a 20 ms 8 kHz frame yields exactly
             # 20 ms at 48 kHz, including the first frame; keep state thereafter.
-            _, self.up = audioop.ratecv(body[:2], 2, 1, 8000, self.rate, None)
-        converted, self.up = audioop.ratecv(body, 2, 1, 8000, self.rate, self.up)
+            _, self.up = resample_pcm16(body[:2], 8000, self.rate, None)
+        converted, self.up = resample_pcm16(body, 8000, self.rate, self.up)
         return frame(self.kind, converted)
 
 
-async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=None, answer_seconds: float = ANSWER_SECONDS) -> str:
+async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=None, answer_seconds: float = ANSWER_SECONDS, remember_redial: bool = True) -> str:
     """Join the caller with the dot. Returns 'hung_up', or why the assistant takes over:
     'no_answer', 'key' or 'dot_left'. `words` (8 kHz speech) are heard before the ringing. `phone` reports keys that never become a sound (PhoneKeys)."""
     global _last_dot_call
@@ -179,7 +231,7 @@ async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=Non
                 if not answered.is_set():
                     picked_up = time.monotonic() - started
                     answered.set()
-                spoken += audioop.rms(body, 2) > 200
+                spoken += pcm16_levels(body)[0] > 200
                 writer.write(payload)
                 await writer.drain()
 
@@ -254,7 +306,7 @@ async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=Non
         if dot_writer is not None:
             dot_writer.close()
         lasted = time.monotonic() - started
-        if outcome == "hung_up":
+        if outcome == "hung_up" and remember_redial:
             _last_dot_call = (time.monotonic(), lasted)
         print(f"[agentcall] dot picked_up={'no' if picked_up is None else f'{picked_up:.1f}s'} spoke={spoken / 50:.1f}s "
               f"lasted={lasted:.1f}s", file=sys.stderr, flush=True)

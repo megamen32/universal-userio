@@ -24,7 +24,7 @@ def test_admitted_unanswered_restart_without_exact_terminal_proof_is_unknown(
     # The local manager restarted before durable provider terminal proof.
     restarted = service._telegram_calls = telegram_calls.TelegramCalls(service, root)
     assert not restarted.active
-    service.messenger_providers = {}
+    service.telegram_call_relays = {}
     result = fenced(service)
     assert result['call_id'] == call_id and result['store_generation'] == GEN
     assert result['request_id'] == args['request_id']
@@ -37,7 +37,7 @@ def test_admitted_unanswered_restart_without_exact_terminal_proof_is_unknown(
     assert decision['outcome'] == 'call_exists'
     assert decision['safe_to_fallback'] is False
     worker.assert_called_once()
-    provider._capabilities.assert_called_once()
+    provider.verify.assert_called_once()
 
 
 def test_legacy_unanswered_semantics_are_unchanged(setup, monkeypatch):
@@ -46,7 +46,7 @@ def test_legacy_unanswered_semantics_are_unchanged(setup, monkeypatch):
     admitted = calls.start(**args)
     calls._save(dict(admitted, status='unanswered', answered=False))
     service._telegram_calls = telegram_calls.TelegramCalls(service, root)
-    service.messenger_providers = {}
+    service.telegram_call_relays = {}
     result = noticeplace_calls.noticeplace_call(service, OWNER, PAYLOAD, channel='telegram')
     assert result['call_id'] == call_id
     assert result['status'] == 'unanswered' and result['ended'] is True
