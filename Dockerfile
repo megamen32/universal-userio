@@ -17,6 +17,12 @@ WORKDIR /build
 COPY connectors/telegram-grammers /build
 RUN cargo build --release --locked --bin userio-telegram-grammers
 
+FROM rust:1.95-trixie AS mcp-facade-build
+WORKDIR /build
+COPY rust/userio-mcp-facade/Cargo.toml rust/userio-mcp-facade/Cargo.lock /build/
+COPY rust/userio-mcp-facade/src /build/src
+RUN cargo build --release --locked --bin userio-mcp-facade
+
 FROM rust:1.95-trixie AS archive-intake-build
 WORKDIR /build
 COPY tools/userio-archive-intake /build
@@ -80,6 +86,7 @@ COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-h
 COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
 COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
+COPY --from=mcp-facade-build --chmod=0755 /build/target/release/userio-mcp-facade /usr/local/bin/userio-mcp-facade
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
@@ -111,9 +118,12 @@ COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --from=himalaya-build /out/bin/himalaya /opt/userio-migration-deps/himalaya
 COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
-# Site add-ons: a public clone has only the README of this directory and no
-# release.json. scripts/container_release.py puts them into its release context.
+# Optional installation add-ons stay outside the public source package.
 COPY --chmod=u=rwX,go=rX deploy/containers/external/ /opt/userio-migration-deps/
+# Keep the deployed standalone entry and its sibling modules together, including
+# direct public-clone image builds that do not use the release context helper.
+COPY --chmod=0755 scripts/userio_hermes_dispatcher.py /opt/userio-migration-deps/userio_hermes_dispatcher.py
+COPY --chmod=u=rwX,go=rX scripts/userio_hermes_dispatcher_lib/ /opt/userio-migration-deps/userio_hermes_dispatcher_lib/
 COPY --chmod=0644 deploy/containers/release.jso[n] /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \

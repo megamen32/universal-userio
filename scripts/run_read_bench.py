@@ -102,7 +102,15 @@ def call_http(base, name, payload):
     }
 
 
-def base_arguments(store, chat):
+def base_arguments(store, old_chat, new_chat):
+    """Arguments per measured case: the "old" case reads the oldest chat."""
+    return {
+        "old": _arguments_for_chat(store, old_chat or new_chat),
+        "new": _arguments_for_chat(store, new_chat or old_chat),
+    }
+
+
+def _arguments_for_chat(store, chat):
     account = store._connection.execute(
         "SELECT id FROM provider_accounts ORDER BY id LIMIT 1"
     ).fetchone()
@@ -229,19 +237,17 @@ def main():
     ).fetchone()
     old_chat = str(old_row[0]) if old_row else ""
     new_chat = str(new_row[0]) if new_row else ""
-    arguments = base_arguments(service._store, new_chat)
-    # accounts.add is annotated read-only because it only returns a login URL,
-    # but it is not a store read and must not enter this benchmark.
+    arguments = base_arguments(service._store, old_chat, new_chat)
+    # accounts.add returns a provider login URL, not a local-store read.
     specs = sorted(s.name for s in TOOL_SPECS
                    if s.name in PROVEN_READ_TOOLS and s.name != "userio.accounts.add")
     results = []
     for name in specs:
         runs = []
         for index in range(3):
-            chat = old_chat if index == 2 else new_chat
-            payload = base_arguments(service._store, chat).get(name, {})
-            run = call_http(base, name, payload)
-            run["case"] = "old" if index == 2 else "new"
+            case = "old" if index == 2 else "new"
+            run = call_http(base, name, arguments[case].get(name, {}))
+            run["case"] = case
             runs.append(run)
         ordered = sorted(runs, key=lambda run: run["elapsed"])
         results.append({
