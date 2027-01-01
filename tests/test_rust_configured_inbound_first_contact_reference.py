@@ -8,7 +8,16 @@ def test_actual_first_contact_is_bound_before_message_and_cursor():
     assert "ensure_first_contact(" in page
     assert page.index("ensure_first_contact(")<page.index("apply_row(")
     effect=(RUST/"configured_inbound_conversation.rs").read_text()
-    assert "Sha256" in effect and "email-read-only" in effect
+    # First contact now shares the same pure, owner-bound ID function with
+    # local creation rather than repeating the digest inline.
+    assert "crate::create_conversation_key_candidate::deterministic_local_id(owner,key)" in effect
+    first=effect.split("fn ensure_first_contact(",1)[1]
+    assert first.index("canonical_key(account, row.peer_id)?") < first.index("deterministic_id(owner, &key)")
+    assert first.index("deterministic_id(owner, &key)") < first.index('include_str!("inbound_conversation_insert.sql")')
+    helper=(RUST/"create_conversation_key_candidate.rs").read_text().split("fn deterministic_local_id",1)[1].split("#[path",1)[0]
+    assert "Sha256" in helper and r'Sha256::digest(format!("{owner}\0{key}").as_bytes())' in helper
+    assert 'format!("conv_{}",&digest[..24])' in helper
+    assert "email-read-only" in effect
     assert "reply_rules" in effect and "contact_address_aliases" in effect
 
 def test_actual_insert_sql_replay_scope_and_nullable_identity():

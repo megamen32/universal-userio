@@ -66,10 +66,18 @@ def test_configured_raw_accounts_use_existing_mask_and_concrete_public_effect():
     source=(ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
     completion=(ROOT / "rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
     dispatch=(ROOT / "rust/userio-read-store/src/read_configured_metadata_owner_dispatch.rs").read_text()
-    assert '"/v1/accounts" => Some(Self::Accounts)' in source
+    target=(ROOT / "rust/userio-read-store/src/read_configured_metadata_target.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]' in source and "mod target;" in source
+    assert '"/v1/accounts" => Some(Self::Accounts)' in target
+    assert 'Some(Self::Accounts)' in target.split('raw_target.starts_with("/v1/accounts?")',1)[1].split("\n",1)[0]
     gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
-    assert "ConfiguredMetadataTarget::Accounts" in gate
-    assert "VerifiedOwnerTarget::Accounts { query }" in source
+    assert "target::supported(raw_target)" in gate
+    supported=target.split("fn supported",1)[1]
+    assert "ConfiguredMetadataTarget::Accounts" in supported
+    assert "Self::Accounts => Some(VerifiedOwnerTarget::Accounts { query })" in target
+    verify=source.split("fn verify_private_configured_metadata",1)[1]
+    assert "ConfiguredMetadataTarget::from_raw(raw_target)" in verify
+    assert "target.matches_raw(raw_target, &parsed)" in verify
     assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
     assert "parsed.query_pairs()" in dispatch
     assert "read: capabilities.read" in dispatch and "send: capabilities.send" in dispatch
