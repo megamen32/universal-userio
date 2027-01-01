@@ -17,6 +17,12 @@ WORKDIR /build
 COPY connectors/telegram-grammers /build
 RUN cargo build --release --locked --bin userio-telegram-grammers
 
+FROM rust:1.95-trixie AS mcp-facade-build
+WORKDIR /build
+COPY rust/userio-mcp-facade/Cargo.toml rust/userio-mcp-facade/Cargo.lock /build/
+COPY rust/userio-mcp-facade/src /build/src
+RUN cargo build --release --locked --bin userio-mcp-facade
+
 FROM rust:1.95-trixie AS archive-intake-build
 WORKDIR /build
 COPY tools/userio-archive-intake /build
@@ -166,6 +172,7 @@ COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-h
 COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
 COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
+COPY --from=mcp-facade-build --chmod=0755 /build/target/release/userio-mcp-facade /usr/local/bin/userio-mcp-facade
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
 COPY --from=native-server-build --chmod=0644 /build/native-writer-sqlite-manifest.txt /opt/universal-userio/native-core-source/native-writer-sqlite-manifest.txt
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/

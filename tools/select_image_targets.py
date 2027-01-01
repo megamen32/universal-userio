@@ -15,7 +15,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "62e326e8e039d69df932875c929b54fc83b106dc0597da8502069411f2b7ef2d",
+    "Dockerfile": "05a050e9f51cbc3e06b769ced6d90395a78e352e6ab2ae96db3ede3da7e9f070",
     ".dockerignore": "77c6f62012c0e4d25e7a032f6d0a6400622d6bd13898a9a06eeb47b5c4bf824f",
 }
 
@@ -94,6 +94,15 @@ def affected(path: str) -> tuple[str, ...]:
         relative = path.removeprefix("rust/userio-native-server/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND + ("native-server",)
+        if relative.startswith("tests/") or relative == "README.md":
+            return ()
+        return ALL
+    # The reusable stdio facade is copied into backend and inherited by voice;
+    # neither standalone native-server nor portable-voice includes it.
+    if path.startswith("rust/userio-mcp-facade/"):
+        relative = path.removeprefix("rust/userio-mcp-facade/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND
         if relative.startswith("tests/") or relative == "README.md":
             return ()
         return ALL

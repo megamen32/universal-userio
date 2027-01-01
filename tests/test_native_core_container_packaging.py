@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 MARKER = 'deploy/containers/check_userio_core.py'
 PACKAGE_PATHS = ('setup.cfg', 'MANIFEST.in')
+FACADE_PATHS = ('rust/userio-mcp-facade/Cargo.toml', 'rust/userio-mcp-facade/Cargo.lock',
+                'rust/userio-mcp-facade/src/lib.rs')
 UNICODE_ATTRIBUTION_PATHS = tuple(
     f'rust/userio-core/tests/fixtures/unicode-15.0.0/{name}'
     for name in ('CaseFolding.txt', 'LICENSE', 'PROVENANCE.md', 'CaseFolding.part2.txt', 'CaseFolding.part3.txt')
@@ -40,9 +42,10 @@ class CoreContainerPackaging(unittest.TestCase):
             git(root, 'init', '-q', '-b', 'main')
             git(root, 'config', 'user.email', 'fixture@example.invalid')
             git(root, 'config', 'user.name', 'Fixture')
-            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, *PACKAGE_PATHS, MARKER,
+            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, *PACKAGE_PATHS, *FACADE_PATHS, MARKER,
                      'src/universal_userio/service.py', 'rust/userio-core/target/cache',
-                     'rust/userio-core/tests/fixture.txt', 'rust/unrelated/Cargo.toml']
+                     'rust/userio-core/tests/fixture.txt', 'rust/unrelated/Cargo.toml',
+                     'rust/userio-mcp-facade/tests/mcp_facade.rs', 'rust/userio-mcp-facade/target/cache']
             for name in paths:
                 p = root / name
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -59,10 +62,10 @@ class CoreContainerPackaging(unittest.TestCase):
             with tarfile.open(dest) as archive:
                 names = archive.getnames()
                 identity = json.load(archive.extractfile('deploy/containers/release.json'))
-                for name in (*CRATE_PATHS, *PACKAGE_PATHS, MARKER):
+                for name in (*CRATE_PATHS, *PACKAGE_PATHS, *FACADE_PATHS, MARKER):
                     self.assertIn(name, names)
                     self.assertEqual(archive.extractfile(name).read(), ('committed ' + name).encode())
-                for name in paths[-3:]:
+                for name in paths[-5:]:
                     self.assertNotIn(name, names)
             new = runtime_release.build_manifest(root, revision=rev, container_native=True)
             self.assertEqual({e['path']: e['sha256'] for e in new['entries']}[CRATE_PATHS[1]],
