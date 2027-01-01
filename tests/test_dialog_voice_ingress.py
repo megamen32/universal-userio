@@ -116,8 +116,10 @@ def test_voice_retry_worker_is_started_by_runtime_and_processes_existing_work():
 
 def test_runtime_starts_voice_retry_worker_at_service_start():
     runtime_source = open("src/universal_userio/runtime.py").read()
-    assert "voice_retries = _voice_retry_queue(service)" in runtime_source
-    assert "voice_retries.start_background()" in runtime_source
+    main_source = runtime_source.split("def main() -> None:", 1)[1]
+    assert "voice_retries = _voice_retry_queue(service)" in main_source
+    assert "voice_retries.start_background()" in main_source
+    assert main_source.index("voice_retries.start_background()") < main_source.index("server.serve_forever")
 
 
 def test_durable_voice_retry_uses_backoff_and_stops_at_attempt_limit(tmp_path):
@@ -193,11 +195,113 @@ def test_parallel_durable_retry_claim_executes_saved_row_once(tmp_path):
     assert calls == [record]
 
 
+def test_distinct_stores_for_one_database_cannot_retry_same_row_concurrently(tmp_path):
+    import sqlite3
+    import threading
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    class Store:
+        def __init__(self):
+            self._lock = threading.RLock()
+            self._connection = sqlite3.connect(tmp_path / "shared.db", check_same_thread=False)
+
+    first_store, second_store = Store(), Store()
+    entered, release = threading.Event(), threading.Event()
+    calls, results = [], []
+
+    def work(record):
+        calls.append(record)
+        entered.set()
+        release.wait(5)
+        return True
+
+    record = {"entry": {"user_id": "u"}, "payload": {}}
+    first = VoiceRetryQueue(first_store, work)
+    second = VoiceRetryQueue(second_store, work)
+    first.add("voice-claim", lambda: False, record=record)
+    threads = [threading.Thread(target=lambda queue=queue: results.append(queue.retry_once()))
+               for queue in (first, second)]
+    threads[0].start()
+    try:
+        assert entered.wait(1)
+        threads[1].start()
+        threads[1].join(1)
+        assert not threads[1].is_alive(), "second consumer must not enter the provider"
+        assert results == [False]
+        assert calls == [record]
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.ident:
+                thread.join(5)
+        first_store._connection.close()
+        second_store._connection.close()
+    assert calls == [record]
+    assert results == [False, True]
+
+
+def _hold_voice_claim_before_effect(database, entered, release):
+    import sqlite3
+    import threading
+    from types import SimpleNamespace
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    store = SimpleNamespace(_lock=threading.RLock(), _connection=sqlite3.connect(database))
+    def work(_record):
+        entered.set()
+        release.wait(10)  # Fixture stops before any download/transcription effect.
+        return False
+
+    try:
+        VoiceRetryQueue(store, work).retry_once()
+    finally:
+        store._connection.close()
+
+
+def test_voice_claim_releases_on_process_exit_before_effect(tmp_path):
+    import multiprocessing
+    import sqlite3
+    import threading
+    from types import SimpleNamespace
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    database = str(tmp_path / "process-claims.db")
+    store = SimpleNamespace(_lock=threading.RLock(), _connection=sqlite3.connect(database))
+    effects = []
+    record = {"entry": {"user_id": "u"}, "payload": {}}
+    queue = VoiceRetryQueue(store, lambda item: effects.append(item) or True)
+    queue.add("voice-process-claim", lambda: False, record=record)
+    context = multiprocessing.get_context("spawn")
+    entered, release = context.Event(), context.Event()
+    child = context.Process(target=_hold_voice_claim_before_effect,
+                            args=(database, entered, release))
+    child.start()
+    try:
+        assert entered.wait(5)
+        assert queue.retry_once() is False
+        assert effects == []
+        assert queue.pending == 1
+        child.terminate()
+        child.join(5)
+        assert not child.is_alive()
+        assert queue.retry_once() is True
+        assert effects == [record]
+        assert queue.pending == 0
+    finally:
+        if child.is_alive():
+            release.set()
+            child.join(5)
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+        store._connection.close()
+
+
 def test_runtime_serves_saved_retry_without_waiting_for_new_voice(tmp_path, monkeypatch):
     import threading
     from universal_userio.runtime import build_service
     from universal_userio.store import SQLiteUserIOStore
-    from universal_userio.inbound_connector import VoiceRetryQueue
+    from universal_userio.inbound_connector import VoiceRetryQueue, _voice_retry_queue
 
     path = tmp_path / "restore.db"
     previous = SQLiteUserIOStore(path)
@@ -215,6 +319,12 @@ def test_runtime_serves_saved_retry_without_waiting_for_new_voice(tmp_path, monk
         "USERIO_AI_ENDPOINT": "http://127.0.0.1:1/v1", "USERIO_AI_TOKEN": "fixture",
         "USERIO_AI_MODEL": "fixture"})
     try:
+        # Constructing the service (also used by stdio) must not start a worker.
+        # The HTTP runtime owns the retry consumer and starts it before serving.
+        assert not hasattr(service, "voice_retry_queue")
+        assert not done.is_set()
+        voice_retries = _voice_retry_queue(service)
+        voice_retries.start_background()
         assert done.wait(2)
         assert seen == [record]
     finally:

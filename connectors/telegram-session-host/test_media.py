@@ -133,8 +133,12 @@ def test_messenger_download_resolves_handle_for_exact_stored_message(world):
     with pytest.raises(ConnectorError):
         messenger.media(ACCOUNT, cid, mid)
     assert host.downloads == ['fixture-file-7']
+    # The wrong index must fail for the correct peer, not the prior mismatch.
+    host.download_peer = 42
+    prior_reads = host.calls.count('get_messages')
     with pytest.raises(ConnectorError):
         messenger.media(ACCOUNT, cid, mid, attachment_index=1)
+    assert host.calls.count('get_messages') == prior_reads
     assert host.downloads == ['fixture-file-7']
 
     # Existing voice transcription can still submit a direct scoped handle.
