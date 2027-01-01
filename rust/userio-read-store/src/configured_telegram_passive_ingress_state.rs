@@ -215,7 +215,9 @@ impl PassiveOtherState {
         matches!(self.attachments.as_slice(), [row] if row.0 == 0 && row.1 == "voice"
             && row.9.as_deref() == Some("completed")
             && row.8.as_deref().is_some_and(|text| !text.is_empty()
-                && body.strip_prefix("[Voice message]\n").is_some_and(|actual| actual.starts_with(text))))
+                && body.strip_prefix("[Voice message]\n").is_some_and(|actual|
+                    // Legacy Python stores transcript[:32000], counting Unicode characters.
+                    actual.chars().take(32_000).eq(text.chars()))))
     }
 
 }
