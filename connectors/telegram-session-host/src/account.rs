@@ -88,16 +88,6 @@ fn mutation(method: &str, key: &str) -> String {
     format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
 }
 impl App {
-    /// What may really be asked of this account. The person of a link let a product read and
-    /// write, never change the profile; a stranger can be written to only once resolved.
-    pub(super) fn offers(&self, g: &V) -> Vec<&'static str> {
-        let mut caps = capabilities(g);
-        if self.linked {
-            let resolves = caps.contains(&"contact.resolve");
-            caps.retain(|c| *c != "set_profile" && (*c != "first_contact" || resolves));
-        }
-        caps
-    }
     pub(super) fn record(&self, e: &V) -> Result<()> {
         let cursor = e["cursor"].as_str().context("cursor")?;
         let (key, body) = match e["event_type"].as_str() {
@@ -254,7 +244,7 @@ impl App {
         self.submit(method, args, Some(&k))
     }
     pub(super) fn account_op(&self, op: &str, x: &V) -> Result<V> {
-        ensure!(self.offers(&self.refresh(None)?).contains(&op));
+        ensure!(capabilities(&self.refresh(None)?).contains(&op));
         if op == "account_events" {
             return self.feed(x);
         }

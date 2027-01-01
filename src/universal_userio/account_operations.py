@@ -32,9 +32,6 @@ def run(api, tool, account_ref, operation, *, conversation_id=None, confirm=Fals
             return {'ok': True, 'flags': {name: can.get(name, False) for name in FLAGS}}
         flags = {name: sum(name in caps for _, caps in routes) == 1 and (name in READ or name == 'read_receipts' or writable)
                  for name in FLAGS}
-        if grant and grant.get('linked'):
-            # The core opens a chat by itself; for a person only seen so far it asks who that is.
-            flags.update(set_profile=False, conversation=flags['profile'])
         return {'ok': True, 'flags': flags}
     elif operation not in READ:
         raise ValueError('unsupported_operation')
