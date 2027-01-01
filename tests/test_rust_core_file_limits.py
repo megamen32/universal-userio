@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 from contextlib import nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -44,8 +45,14 @@ class Store:
     def capability_enabled(self, *_args, **_kwargs):
         return self.enabled
 
-    def message(self, message_id, *, user_id):
+    def message(self, message_id, *, source=None, user_id):
         assert message_id == REF and user_id == OWNER
+        # The scoped consumer must propagate the source parsed from file_ref.
+        # This fixture has a message only in Telegram; the same identifier in
+        # another source is absent, just as in the actual store.
+        assert source in {"telegram", "max"}, "exact source must reach the store"
+        if source != "telegram":
+            return None
         return {"conversation_id":CHAT}
 
     def conversation(self, chat_id, *, user_id):
@@ -93,7 +100,8 @@ class FileLimitsConsumers(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def dispatch(self, evaluator, scoped, mode, *, allowed=True, enabled=True, mutate=False):
+    def dispatch(self, evaluator, scoped, mode, *, allowed=True, enabled=True, mutate=False,
+                 source="telegram", hidden=False):
         store = Store(evaluator)
         store.enabled = enabled
         calls = []
@@ -103,10 +111,13 @@ class FileLimitsConsumers(unittest.TestCase):
             if mutate:
                 os.environ["MAX_MCP_FILE_BYTES"] = "7"
             return ChannelFile("fixture.txt","text/plain",DATA)
+        connection = principal(scoped, allowed=allowed)
+        if hidden:
+            connection = replace(connection, hidden_chats=(CHAT,))
         with patch("universal_userio.connector_download.configured_download",side_effect=download):
             result = UserIOToolDispatcher(store,SimpleNamespace()).dispatch(
-                "userio.channels.download", {"file_ref":"telegram:"+REF,"mode":mode},
-                principal=principal(scoped,allowed=allowed))
+                "userio.channels.download", {"file_ref":source+":"+REF,"mode":mode},
+                principal=connection)
         return result,calls
 
     def test_owner_and_scoped_selected_base64_transport(self):
@@ -154,6 +165,25 @@ class FileLimitsConsumers(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(calls,[])
                 self.assertEqual(seen,[])
+
+    def test_cross_source_lookup_denies_before_download_or_evaluator(self):
+        seen=[]
+        result,calls=self.dispatch(fake_limits(seen),True,"base64",source="max")
+        self.assertFalse(result["ok"],result)
+        self.assertEqual(calls,[])
+        self.assertEqual(seen,[])
+
+    def test_hidden_connection_denies_before_download_or_evaluator(self):
+        for scoped in (False,True):
+            with self.subTest(scoped=scoped):
+                seen=[]
+                result,calls=self.dispatch(fake_limits(seen),scoped,"base64",hidden=True)
+                self.assertEqual(result,{"ok":False,"error":"connection_read_scope_only"})
+                self.assertEqual(calls,[])
+                self.assertEqual(seen,[])
+                control,control_calls=self.dispatch(fake_limits(seen),scoped,"base64")
+                self.assertTrue(control["ok"],control)
+                self.assertEqual(control_calls,[(0,8)])
 
     def test_selected_evaluator_failure_never_falls_back(self):
         for scoped in (False,True):
