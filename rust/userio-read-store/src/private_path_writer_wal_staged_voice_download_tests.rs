@@ -55,9 +55,17 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
     std::env::set_var("USERIO_CONNECTORS_V1",json!([{"user_id":"fictional-owner","account_ref":"telegram:voice","url":endpoint,"token_file":token_path.to_str().unwrap()}]).to_string());
     let count = Arc::new(AtomicUsize::new(0));
     let observed = count.clone();
+    let fixture_path = path.clone();
     let fake = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while observed.load(AtomicOrdering::SeqCst) < 2 && Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        // Durable fixture changes are committed and the temporary connection
+        // closed before the simulated provider returns any response bytes.
+        let change = |sql: &str| {
+            let db = rusqlite::Connection::open(&fixture_path).unwrap();
+            assert_eq!(db.execute(sql, []).unwrap(), 1);
+            db.close().unwrap();
+        };
+        while observed.load(AtomicOrdering::SeqCst) < 6 && Instant::now() < deadline {
             let Ok((mut stream, _)) = listener.accept() else {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
@@ -87,8 +95,13 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
             }
             assert_eq!(authorization, "Bearer fictional-token");
             let index = observed.fetch_add(1, AtomicOrdering::SeqCst);
-            let response = if index == 0 {
+            let response = if matches!(index, 0 | 1 | 2 | 4) {
                 assert!(first.starts_with("GET /v1/capabilities "));
+                if index == 0 {
+                    change("UPDATE voice_transcription_retries SET attempts=1");
+                } else if index == 1 {
+                    change("UPDATE provider_accounts SET enabled=0 WHERE id='telegram:voice'");
+                }
                 json!({"version":1,"capabilities":["download"]})
             } else {
                 assert!(first.starts_with("POST /v1/execute "));
@@ -101,13 +114,16 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
                     request["input"],
                     json!({"media_handle":"fictional-private-handle"})
                 );
+                if index == 3 {
+                    change("UPDATE voice_transcription_retries SET attempts=1");
+                }
                 json!({"version":1,"request_id":request["request_id"],"ok":true,"effect":"accepted","result":{"content":{"dataBase64":"YXVkaW8=","mimeType":"audio/ogg"}}})
             };
             drop(reader);
             let body = response.to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
         }
-        assert_eq!(observed.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(observed.load(AtomicOrdering::SeqCst), 6);
     });
     assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
     assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
@@ -120,6 +136,43 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
             .unwrap();
         })
         .unwrap();
+    primary.with_primary(|_, db| {
+        db.execute("UPDATE conversations SET peer_id='99' WHERE id='voice-room'", []).unwrap();
+    }).unwrap();
+    assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
+    primary.with_primary(|_, db| {
+        db.execute("UPDATE conversations SET peer_id='88' WHERE id='voice-room'", []).unwrap();
+        db.execute("UPDATE voice_transcription_retries SET retry_key='fictional-owner|telegram:voice|99:32'", []).unwrap();
+    }).unwrap();
+    assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
+    primary.with_primary(|_, db| {
+        db.execute("UPDATE voice_transcription_retries SET retry_key='fictional-owner|telegram:voice|88:32'", []).unwrap();
+    }).unwrap();
+
+    // Changed queue after capability GET: no POST, no usable download.
+    assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
+    primary.with_primary(|_, db| {
+        db.execute("UPDATE voice_transcription_retries SET attempts=0", []).unwrap();
+    }).unwrap();
+    // Revoked account after capability GET: no POST.
+    assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 2);
+    primary.with_primary(|_, db| {
+        db.execute("UPDATE provider_accounts SET enabled=1 WHERE id='telegram:voice'", []).unwrap();
+    }).unwrap();
+    // Exact correlated response nevertheless cannot be used after the
+    // selected queue row changes while the POST is in flight.
+    assert!(download_due_voice_retry(&mut primary, 1730000000.0).is_err());
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 4);
+    primary.with_primary(|_, db| {
+        let attempts: i64 = db.query_row("SELECT attempts FROM voice_transcription_retries", [], |r|r.get(0)).unwrap();
+        assert_eq!(attempts, 1);
+        db.execute("UPDATE voice_transcription_retries SET attempts=0", []).unwrap();
+    }).unwrap();
+
     let receipt = download_due_voice_retry(&mut primary, 1730000000.0)
         .unwrap()
         .unwrap();
