@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from universal_userio.connector_contract import ConnectorRegistry
+
 from universal_userio.contracts import InboxMessage
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import json_rpc_response
@@ -60,20 +64,47 @@ def test_consumer_exclusion_covers_all_mcp_read_paths(tmp_path) -> None:
         hidden_id, visible_id,
     }
 
-    hidden_read = json_rpc_response(surface, {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {
-            "name": "userio.channels.read",
-            "arguments": {
-                "channel": "telegram", "chat_id": hidden_id, "ignored_chats": ignored_chats,
-            },
-        },
-    })
-    assert hidden_read["result"]["structuredContent"] == {"ok": False, "error": "chat not found"}
-
     assert {chat["id"] for chat in surface.dispatch(
         "userio.channels.list", {"channel": "telegram"},
     )["chats"]} == {hidden_id, visible_id}
+
+
+@pytest.mark.parametrize("has_other_connector", [False, True])
+@pytest.mark.parametrize("selector", ["chat_id", "message_id"])
+def test_hidden_and_missing_read_selectors_have_identical_refusals(tmp_path, has_other_connector, selector):
+    store = SQLiteUserIOStore(tmp_path / "visibility.sqlite3")
+    try:
+        service = UserIOService(store, Generator(), Outbox())
+        if has_other_connector:
+            # Exercise configured_read without registering the hidden chat's account.
+            service.connector_registry = ConnectorRegistry({(store.owner().user_id, "telegram:other"): [object()]})
+        message_id = "hidden-fixture-message"
+        hidden_id, _ = service.receive(
+            InboxMessage("telegram", message_id, "fixture", "fixture body", 1.0), route_id="telegram",
+        )
+        surface = UserIOMcpSurface(store, service)
+
+        def read(value):
+            return json_rpc_response(surface, {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "userio.channels.read", "arguments": {
+                    "channel": "telegram", selector: value, "ignored_chats": [hidden_id],
+                }},
+            })["result"]
+
+        hidden = read(hidden_id if selector == "chat_id" else message_id)
+        missing = read("absent-fixture-id")
+        assert hidden["isError"] is missing["isError"] is True
+        lookup_tool = (
+            "userio.channels.list" if selector == "chat_id"
+            else "a separate userio.channels.read by chat_id"
+        )
+        assert hidden["structuredContent"] == missing["structuredContent"] == {
+            "ok": False, "error": f"field {selector}: expected an accessible ID from {lookup_tool}",
+            "code": "chat_not_found",
+        }
+    finally:
+        store.close()
 
 
 def test_mail_unread_filter_is_applied_before_limit(tmp_path) -> None:

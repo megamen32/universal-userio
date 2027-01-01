@@ -4,13 +4,13 @@ from universal_userio.search_surface import SearchArgumentsInvalid
 
 def test_format_tool_error_explains_invalid_scope_and_allowed_values():
     assert format_tool_error(
-        SearchArgumentsInvalid("invalid scope"), {"scope": "threads"}
-    ) == "field scope: expected conversation or message, got threads; allowed: conversation, message"
+        SearchArgumentsInvalid("invalid scope")
+    ) == "field scope: expected conversation or message; allowed: conversation, message"
 
 
 def test_format_tool_error_does_not_echo_secret_value():
     error = ValueError("invalid token super-secret-token")
-    text = format_tool_error(error, {"token": "super-secret-token"})
+    text = format_tool_error(error)
     assert "super-secret-token" not in text
     assert text == "invalid arguments: invalid token"
 
@@ -26,12 +26,15 @@ def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
     surface = UserIOMcpSurface(store, UserIOService(store, object(), object()))
     cases = [
         ("userio.channels.search", {"scope": "threads"},
-         "field scope: expected a known value, got threads; allowed: conversation, message", None),
-        ("userio.channels.search", {"scope": 42}, "field scope: expected string, got integer", None),
-        ("userio.channels.search", {"extra": "unknown"}, "search requires query, conversation_id or message_id", None),
+         "field scope: expected a known value, got string; allowed: conversation, message", None),
+        ("userio.channels.search", {"scope": 42},
+         "field scope: expected string, got integer; allowed: conversation, message", None),
+        ("userio.channels.search", {"extra": "unknown"},
+         "field arguments: expected search requires at least one selector; allowed: query, conversation_id, message_id", None),
         ("userio.channels.search", {"scope": "super-secret-value"},
-         "field scope: expected a known value, got <redacted>; allowed: conversation, message", None),
-        ("userio.diagnostic.get", {"conversation_id": "missing"}, "diagnostic_chat_not_found",
+         "field scope: expected a known value, got string; allowed: conversation, message", None),
+        ("userio.diagnostic.get", {"conversation_id": "missing"},
+         "field conversation_id: expected an accessible ID from userio.channels.list",
          "Fix the reported argument and call the same tool again."),
     ]
     for tool, arguments, expected, next_step in cases:
@@ -67,14 +70,14 @@ def test_validate_tool_arguments_rejects_missing_wrong_and_unknown_fields():
         "additionalProperties": False,
     }
     for arguments, expected in [
-        ({}, "field channel: expected a required string"),
-        ({"channel": 42}, "field channel: expected string, got integer"),
-        ({"channel": "telegram", "extra": True}, "field extra: expected no additional fields; allowed: channel, limit"),
+        ({}, "field channel: expected a required string; allowed: telegram, whatsapp"),
+        ({"channel": 42}, "field channel: expected string, got integer; allowed: telegram, whatsapp"),
+        ({"channel": "telegram", "extra": True}, "field arguments: expected no additional fields, got an unexpected field; allowed: channel, limit"),
     ]:
         try:
             validate_tool_arguments(schema, arguments)
         except ValueError as error:
-            assert format_tool_error(error, arguments) == expected
+            assert format_tool_error(error) == expected
         else:
             raise AssertionError("validation unexpectedly accepted arguments")
 
@@ -92,9 +95,9 @@ def test_json_rpc_validates_tool_schema_before_dispatch(tmp_path):
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "userio.channels.list", "arguments": arguments},
         }, principal=store.owner())
-    assert "field limit: expected integer, got many" in call({"limit": "many"})["result"]["structuredContent"]["error"]
+    assert "field limit: expected integer, got string" in call({"limit": "many"})["result"]["structuredContent"]["error"]
     assert call({"nope": True})["result"]["structuredContent"]["warnings"] == [
-        "field nope is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"
+        "field arguments: ignored unexpected fields; allowed: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"
     ]
     assert call({"channel": "Telegram"})["result"]["structuredContent"]["ok"] is True
     store.close()
@@ -132,13 +135,37 @@ def test_read_only_unknown_fields_become_warnings_but_writes_refuse(tmp_path):
     read = endpoint.post({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"userio.channels.list","arguments":{"unknown":"x"}}}, principal=store.owner())
     payload = read["result"]["structuredContent"]
     assert payload["ok"] is True
-    assert payload["warnings"] == ["field unknown is unknown and was ignored; known: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"]
+    assert payload["warnings"] == ["field arguments: ignored unexpected fields; allowed: channel, limit, ignored_chats, search, scope, mode, match_type, offset, conversation_ids, account_ref"]
     write = endpoint.post({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"userio.messages.prepare","arguments":{"text":"hello","request_id":"req-1","unknown":"x"}}}, principal=store.owner())
-    assert "field unknown" in write["result"]["structuredContent"]["error"]
+    assert "field arguments" in write["result"]["structuredContent"]["error"]
     store.close()
 
 
-def test_enum_error_keeps_allowed_once_and_truncates_got():
+def test_formatter_never_echoes_a_value_or_internal_exception():
     from universal_userio.error_formatting import ToolValidationError
-    text = format_tool_error(ToolValidationError("channel", "a known value", "x" * 100, ("telegram", "whatsapp")))
-    assert text == "field channel: expected a known value, got " + ("x" * 37) + "...; allowed: telegram, whatsapp"
+
+    private = "private memo / credential 8ab30"
+    fault = ToolValidationError("channel", "a known value", private, ("telegram", "whatsapp"))
+    assert format_tool_error(fault) == (
+        "field channel: expected a known value, got string; allowed: telegram, whatsapp"
+    )
+    assert private not in format_tool_error(ValueError(f"unexpected backend failure: {private}"))
+
+
+def test_aliases_preserve_exact_sources_and_explicit_enum_members():
+    from universal_userio.error_formatting import validate_tool_arguments
+
+    for source in ("email", "gmail", "mail", "gmail:fixture", "Email"):
+        schema = {"properties": {"source": {"type": "string"}}}
+        assert validate_tool_arguments(schema, {"source": source}) == ({"source": source}, ())
+
+    for field in ("source", "provider"):
+        schema = {"properties": {field: {"type": "string", "enum": ["email", "mail", "gmail", "telegram"]}}}
+        for exact in ("email", "gmail", "mail"):
+            assert validate_tool_arguments(schema, {field: exact}) == ({field: exact}, ())
+        assert validate_tool_arguments(schema, {field: "тг"}) == ({field: "telegram"}, ())
+
+    schema = {"properties": {"channel": {"type": "string", "enum": ["email", "mail", "gmail", "telegram"]}}}
+    for alias in ("email", "gmail", "mail", "Gmail", "почта"):
+        assert validate_tool_arguments(schema, {"channel": alias}) == ({"channel": "mail"}, ())
+    assert validate_tool_arguments(schema, {"channel": "тг"}) == ({"channel": "telegram"}, ())

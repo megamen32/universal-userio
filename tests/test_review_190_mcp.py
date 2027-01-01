@@ -115,7 +115,9 @@ def test_telemost_start_still_rejects_other_unknown_fields(mcp, monkeypatch):
         "url": "https://telemost.yandex.ru/j/12345678901234", "request_id": "r190-request-0001",
         "confirm": True, "bogus": True,
     }, modern=False)
-    assert "field bogus: expected no additional fields" in result["structuredContent"]["error"]
+    assert result["isError"] is True
+    assert "field arguments: expected no additional fields" in result["structuredContent"]["error"]
+    assert "bogus" not in result["structuredContent"]["error"]
 
 
 def test_question_phone_workflow_parses_with_unique_mapping_keys():

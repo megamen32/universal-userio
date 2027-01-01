@@ -1,0 +1,331 @@
+name: Standing integration CI
+on:
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+# Reserved for the Agent Herder dispatcher. Do not push or open PRs from integration.
+# An own PR can have a skipped workflow receipt, but none of its jobs takes a runner.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  project:
+    permissions:
+      contents: read
+      actions: read
+    uses: megamen32/agent-herder/.github/workflows/project-ci.yml@d9cc856cd15cb905b42fcb23c0e24bbd99bd7305
+    with:
+      python: '3.x'
+      short: |
+        python3 scripts/validate_no_credentials.py
+        python3 scripts/validate_agent_plugin.py
+
+  paths:
+    if: >-
+      github.event_name == 'push' || (!github.event.pull_request.draft &&
+      (github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      lanes: ${{ steps.lanes.outputs.changes }}
+      public-build: ${{ steps.public-build.outputs.build }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: lanes
+        with:
+          # Compare the batch with main, never with the previous integration tip.
+          base: main
+          ref: ${{ github.event_name == 'push' && github.sha || '' }}
+          filters: |
+            agent-plugin-package:
+              - 'plugin.json'
+              - 'mcp.json'
+              - 'skills/userio/SKILL.md'
+              - 'plugins/universal-userio/**'
+              - 'scripts/validate_agent_plugin.py'
+              - '.github/workflows/agent-plugin-package.yml'
+            agentcall-archive-push:
+              - 'src/universal_userio/agentcall_archive_wire.py'
+              - 'src/universal_userio/agentcall_archive_bridge.py'
+              - 'src/universal_userio/agentcall_archive_ownership.py'
+              - 'tools/userio-archive-intake/**'
+              - 'tests/test_agentcall_archive_readback.py'
+              - 'Dockerfile'
+              - 'scripts/container_release.py'
+              - 'src/universal_userio/agentcall_archive_push.py'
+              - 'src/universal_userio/agentcall_archive_ingress.py'
+              - 'src/universal_userio/inbound_connector.py'
+              - 'src/universal_userio/http_api.py'
+              - 'src/universal_userio/call_audio.py'
+              - 'tests/test_agentcall_archive_push.py'
+              - 'tests/test_agentcall_archive_mount.py'
+              - '.github/workflows/agentcall-archive-push.yml'
+            connector-live-history:
+              - 'src/universal_userio/**'
+              - 'tests/test_connector_live_history_external.py'
+              - 'tests/test_inbound_connector_startup.py'
+              - '.github/workflows/connector-live-history.yml'
+            deep-link-browser:
+              - 'src/universal_userio/http_api.py'
+              - 'src/universal_userio/search.py'
+              - 'src/universal_userio/static/landing.html'
+              - 'web/universal-userio-web/**'
+              - '.github/workflows/deep-link-browser.yml'
+            dion-live-history:
+              - 'src/universal_userio/**'
+              - 'tests/test_dion_history_connector.py'
+              - '.github/workflows/dion-live-history.yml'
+            history-routing-completion:
+              - 'src/universal_userio/**'
+              - 'tests/test_custom_history_binding.py'
+              - 'tests/test_history_search.py'
+              - 'tests/test_semantic_fingerprint.py'
+              - 'tests/test_semantic_response_identity.py'
+              - 'tests/test_semantic_write_hotspot.py'
+              - 'tests/test_remove_after.py'
+              - '.github/workflows/history-routing-completion.yml'
+            isolated-matrix-media:
+              - '.github/workflows/isolated-matrix-media.yml'
+              - 'tests/manual/isolated_matrix_media/**'
+              - 'tests/test_isolated_matrix_media.py'
+              - 'deploy/containers/requirements.txt'
+              - 'src/universal_userio/matrix_calls.py'
+              - 'src/universal_userio/matrix_call_worker.py'
+              - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/mcp_dispatch.py'
+            local-history-bindings:
+              - 'src/universal_userio/**'
+              - 'tests/test_local_history_external.py'
+              - 'tests/test_vk_history_connector.py'
+              - '.github/workflows/local-history-bindings.yml'
+            local-ocr:
+              - 'tools/userio-ocr/**'
+              - 'src/universal_userio/mcp_files.py'
+              - 'src/universal_userio/mcp_surface.py'
+              - 'tests/test_mcp_local_ocr.py'
+              - 'tests/fixtures/userio-ocr.png'
+              - 'Dockerfile'
+              - '.github/workflows/local-ocr.yml'
+            matrix-provider-bridge:
+              - 'deploy/matrix-provider-bridge/**'
+              - '.github/workflows/matrix-provider-bridge.yml'
+            matrix-terminal-receipt:
+              - '.github/workflows/matrix-terminal-receipt.yml'
+              - 'tests/test_matrix_calls.py'
+              - 'tests/test_matrix_inbound_calls.py'
+              - 'tests/test_matrix_call_answer_worker.py'
+              - 'tests/test_voice_incoming_host_contract.py'
+              - 'tests/test_voice_dot.py'
+              - 'tests/test_voice_phone_keys.py'
+              - 'tests/test_voice_answer_first.py'
+              - 'tests/test_matrix_fixture_barge.py'
+              - 'tests/test_matrix_fixture_receipts.py'
+              - 'tests/test_matrix_request_closure.py'
+              - 'tests/test_matrix_fenced_generation.py'
+              - 'tests/test_noticeplace_calls.py'
+              - 'tests/test_telegram_fenced_generation.py'
+              - 'tests/test_telegram_fenced_terminal.py'
+              - 'tests/test_telegram_calls.py'
+              - 'tests/test_missing_call_http_status.py'
+              - 'tests/test_noticeplace_fenced_binding.py'
+              - 'tests/test_telegram_missed_terminal_receipt.py'
+              - 'tests/test_telegram_call_transport.py'
+              - 'src/universal_userio/noticeplace_calls.py'
+              - 'src/universal_userio/telegram_terminal_receipt.py'
+              - 'deploy/telegram-qr-connector/call-ipc.mjs'
+              - 'deploy/telegram-qr-connector/call-ipc.test.mjs'
+              - 'src/universal_userio/telegram_calls.py'
+              - 'src/universal_userio/http_api.py'
+              - 'src/universal_userio/matrix_calls.py'
+              - 'src/universal_userio/matrix_call_worker.py'
+              - 'src/universal_userio/matrix_inbound_calls.py'
+              - 'src/universal_userio/voice/matrix_call_answer_worker.py'
+              - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_dot.py'
+              - 'src/universal_userio/voice/agentcall_phone_keys.py'
+            max-connector:
+              - 'src/universal_userio/**'
+              - 'tests/test_max*'
+              - 'tests/test_*connector*'
+              - '.github/workflows/max-connector.yml'
+            mcp-facade:
+              - 'rust/userio-mcp-facade/**'
+              - '.github/workflows/mcp-facade.yml'
+            mirror-history-binding:
+              - 'src/universal_userio/**'
+              - 'tests/test_telegram_mirror_legacy_projection.py'
+              - 'tests/test_telegram_file_runtime_external.py'
+              - 'tests/test_local_action_runtime_external.py'
+              - 'tests/test_http_file_capability_routing.py'
+              - 'tests/test_default_optional_max.py'
+              - '.github/workflows/mirror-history-binding.yml'
+            question-phone-route:
+              - '.github/workflows/question-phone-route.yml'
+              - 'src/universal_userio/question_call_core.py'
+              - 'src/universal_userio/question_phone_route.py'
+              - 'src/universal_userio/question_phone_gateway.py'
+              - 'src/universal_userio/voice/agentcall_question_call.py'
+              - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/runtime.py'
+              - 'src/universal_userio/noticeplace_calls.py'
+              - 'src/universal_userio/http_api.py'
+              - 'tests/test_question_phone_*.py'
+            relay-history-binding:
+              - 'src/universal_userio/**'
+              - 'tests/test_messenger_relay.py'
+              - 'tests/test_telegram_*delivery*.py'
+              - 'tests/test_telegram_auto_retry_http.py'
+              - '.github/workflows/relay-history-binding.yml'
+            telegram-rust-connector:
+              - 'connectors/telegram-grammers/**'
+              - '.github/workflows/telegram-rust-connector.yml'
+              - 'scripts/container_release.py'
+              - 'tests/test_container_release_revision.py'
+              - 'tests/test_registered_telegram_*.py'
+              - 'tests/test_telegram_legacy_source_retirement.py'
+              - 'tests/test_telegram_rust_package.py'
+              - 'deploy/userio-telegram-ingress.service'
+              - 'deploy/telegram-qr-connector/server.mjs'
+              - 'deploy/telegram-qr-connector/typing-route.test.mjs'
+              - 'deploy/telegram-qr-connector/read-receipt*.mjs'
+              - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
+            telegram-session-host:
+              - 'connectors/telegram-session-host/**'
+              - 'src/universal_userio/inbound_connector.py'
+              - 'src/universal_userio/account_links.py'
+              - '.github/workflows/telegram-session-host.yml'
+            vk-live-history:
+              - 'src/universal_userio/**'
+              - 'tests/test_vk_history_connector.py'
+              - '.github/workflows/vk-live-history.yml'
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: public-build
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            build:
+              - '!AGENTS.md'
+              - '!README.md'
+              - '!docs/**/*.md'
+
+  # Keep the independent main and manual release/artifact entrypoints in the
+  # called workflows. Each integration job uses the exact candidate SHA.
+  public-build:
+    needs: paths
+    if: github.event_name == 'push' || needs.paths.outputs.public-build == 'true'
+    uses: ./.github/workflows/public-build.yml
+
+  new-file-limits:
+    needs: paths
+    uses: ./.github/workflows/new-file-limits.yml
+
+  agent-plugin-package:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'agent-plugin-package')
+    uses: ./.github/workflows/agent-plugin-package.yml
+
+  agentcall-archive-push:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'agentcall-archive-push')
+    uses: ./.github/workflows/agentcall-archive-push.yml
+
+  connector-live-history:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'connector-live-history')
+    uses: ./.github/workflows/connector-live-history.yml
+
+  deep-link-browser:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'deep-link-browser')
+    uses: ./.github/workflows/deep-link-browser.yml
+
+  dion-live-history:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'dion-live-history')
+    uses: ./.github/workflows/dion-live-history.yml
+
+  history-routing-completion:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'history-routing-completion')
+    uses: ./.github/workflows/history-routing-completion.yml
+
+  isolated-matrix-media:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'isolated-matrix-media')
+    uses: ./.github/workflows/isolated-matrix-media.yml
+
+  local-history-bindings:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'local-history-bindings')
+    uses: ./.github/workflows/local-history-bindings.yml
+
+  local-ocr:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'local-ocr')
+    uses: ./.github/workflows/local-ocr.yml
+
+  matrix-provider-bridge:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'matrix-provider-bridge')
+    uses: ./.github/workflows/matrix-provider-bridge.yml
+
+  matrix-terminal-receipt:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'matrix-terminal-receipt')
+    uses: ./.github/workflows/matrix-terminal-receipt.yml
+
+  max-connector:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'max-connector')
+    uses: ./.github/workflows/max-connector.yml
+
+  mcp-facade:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'mcp-facade')
+    uses: ./.github/workflows/mcp-facade.yml
+
+  mirror-history-binding:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'mirror-history-binding')
+    uses: ./.github/workflows/mirror-history-binding.yml
+
+  question-phone-route:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'question-phone-route')
+    uses: ./.github/workflows/question-phone-route.yml
+
+  relay-history-binding:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'relay-history-binding')
+    uses: ./.github/workflows/relay-history-binding.yml
+
+  telegram-rust-connector:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'telegram-rust-connector')
+    uses: ./.github/workflows/telegram-rust-connector.yml
+
+  telegram-session-host:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'telegram-session-host')
+    uses: ./.github/workflows/telegram-session-host.yml
+
+  vk-live-history:
+    needs: paths
+    if: contains(fromJSON(needs.paths.outputs.lanes || '[]'), 'vk-live-history')
+    uses: ./.github/workflows/vk-live-history.yml

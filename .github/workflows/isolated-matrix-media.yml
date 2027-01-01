@@ -1,6 +1,7 @@
 name: Isolated Matrix media QA
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/isolated-matrix-media.yml'
@@ -16,6 +17,7 @@ on:
       - 'setup.cfg'
       - 'MANIFEST.in'
       - 'src/universal_userio/mcp_dispatch.py'
+
 permissions:
   contents: read
 concurrency:
@@ -48,8 +50,7 @@ jobs:
           mkdir -m 0700 "$RUNNER_TEMP/matrix-qa-image"
           source="$(git rev-parse HEAD)"
           tree="$(git rev-parse HEAD^{tree})"
-          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$source" \
-            -f tests/manual/isolated_matrix_media/Dockerfile -t userio-matrix-media-qa:local .
+          bash tests/manual/isolated_matrix_media/build_image.sh
           image="$(docker image inspect --format '{{.Id}}' userio-matrix-media-qa:local)"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$source"

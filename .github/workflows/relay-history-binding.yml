@@ -9,18 +9,12 @@ on:
       - 'tests/test_telegram_*delivery*.py'
       - 'tests/test_telegram_auto_retry_http.py'
       - '.github/workflows/relay-history-binding.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_messenger_relay.py'
-      - 'tests/test_telegram_*delivery*.py'
-      - 'tests/test_telegram_auto_retry_http.py'
-      - '.github/workflows/relay-history-binding.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "relay-history-binding-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:

@@ -1,0 +1,13 @@
+name: Standing integration CI
+on:
+  push:
+    branches: [integration]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  integration:
+    uses: ./.github/workflows/integration-ci.yml

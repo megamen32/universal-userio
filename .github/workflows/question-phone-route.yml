@@ -1,6 +1,7 @@
 name: Owner question phone route (offline)
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - '.github/workflows/question-phone-route.yml'

@@ -75,20 +75,25 @@ def test_actual_legacy_code_commit_and_rollback_on_disposable_store():
         db.close()
 
 
-def refresh_prefix(rollback):
-    # Actual legacy selection and old-record conditional update only.
-    # The removed suffix starts token generation; never execute it.
+def refresh_prefix(rollback=False, *, read_only=False):
+    # Execute every actual precondition, including the grant-family identity
+    # and legacy restriction guards. Stop before mutation for read-only mode,
+    # or immediately after the conditional revoke for the rollback witness.
     tree = ast.parse((ROOT / "src/universal_userio/store.py").read_text())
     node, = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "rotate_oauth_refresh"]
     block = node.body[1]
     assert isinstance(block, ast.With)
-    assert "UPDATE api_tokens" in ast.unparse(block.body[2])
-    assert "secrets.token_urlsafe" in ast.unparse(block.body[3])
-    block.body = block.body[:3] + [
+    index, = [i for i, stmt in enumerate(block.body)
+              if "UPDATE api_tokens SET revoked_at" in ast.unparse(stmt)]
+    assert isinstance(block.body[index], ast.If)
+    assert "secrets.token_urlsafe" in ast.unparse(block.body[index + 1])
+    stop = index if read_only else index + 1
+    block.body = block.body[:stop] + [
         ast.parse("raise RollbackFixture()" if rollback else "return True").body[0]
     ]
     node.body = node.body[:2]
-    scope = {"time": SimpleNamespace(time=lambda: 10.0), "RollbackFixture": RollbackFixture}
+    scope = {"time": SimpleNamespace(time=lambda: 10.0), "RollbackFixture": RollbackFixture,
+             "__name__": "universal_userio.store", "__package__": "universal_userio"}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), "<refresh prerequisite>", "exec"), scope)
     return scope["rotate_oauth_refresh"]
 
@@ -96,16 +101,37 @@ def refresh_prefix(rollback):
 def test_actual_legacy_refresh_old_row_prerequisite_and_rollback():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE api_tokens (id TEXT PRIMARY KEY,token_hash BLOB UNIQUE,kind TEXT,"
-               "token_type TEXT,revoked_at REAL,expires_at REAL,oauth_client_id TEXT)")
-    db.execute("INSERT INTO api_tokens VALUES (?,?, 'oauth','refresh',NULL,20,'fixture-client')",
-               ("fixture-old", SQLiteUserIOStore._token_hash(REFRESH)))
+    db.executescript("CREATE TABLE api_tokens (id TEXT PRIMARY KEY,user_id TEXT,token_hash BLOB UNIQUE,kind TEXT,"
+                     "token_type TEXT,revoked_at REAL,expires_at REAL,oauth_client_id TEXT,"
+                     "oauth_connection_id TEXT,hidden_chats TEXT);"
+                     "CREATE TABLE oauth_connections (id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER);"
+                     "INSERT INTO oauth_connections VALUES ('fixture-family','fixture-owner','fixture-client',0);")
+    db.execute("INSERT INTO api_tokens VALUES (?, 'fixture-owner',?, 'oauth','refresh',NULL,20,"
+               "'fixture-client','fixture-family',NULL)", ("fixture-old", SQLiteUserIOStore._token_hash(REFRESH)))
     db.commit()
     store = SimpleNamespace(_connection=db, _lock=RLock(), _token_hash=SQLiteUserIOStore._token_hash)
     args = {"refresh_token": REFRESH, "client_id": "fixture-client"}
     try:
         assert refresh_prefix(False)(store, **{**args, "client_id": "other-fixture"}) is None
         assert refresh_prefix(False)(store, **{**args, "refresh_token": "fictional-missing"}) is None
+        for column, value, restore in (("user_id", "wrong-owner", "fixture-owner"),
+                                        ("client_id", "wrong-client", "fixture-client"),
+                                        ("id", "wrong-family", "fixture-family")):
+            with db:
+                db.execute(f"UPDATE oauth_connections SET {column}=?", (value,))
+            assert refresh_prefix(False)(store, **args) is None
+            assert db.execute("SELECT revoked_at FROM api_tokens").fetchone()[0] is None
+            with db:
+                db.execute(f"UPDATE oauth_connections SET {column}=?", (restore,))
+        with db:
+            db.execute("UPDATE oauth_connections SET legacy=1")
+            db.execute("INSERT INTO api_tokens VALUES ('fixture-restricted-access','fixture-owner',?,"
+                       "'oauth','access',NULL,20,'fixture-client','fixture-family',?)",
+                       (SQLiteUserIOStore._token_hash('fictional-restricted-access'), '["fictional-chat"]'))
+        assert refresh_prefix(False)(store, **args) is None
+        assert db.execute("SELECT revoked_at FROM api_tokens WHERE id='fixture-old'").fetchone()[0] is None
+        with db:
+            db.execute("DELETE FROM api_tokens WHERE id='fixture-restricted-access'")
         with pytest.raises(RollbackFixture):
             refresh_prefix(True)(store, **args)
         assert db.execute("SELECT revoked_at FROM api_tokens").fetchone()[0] is None

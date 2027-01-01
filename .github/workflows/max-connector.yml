@@ -8,17 +8,12 @@ on:
       - 'tests/test_max*'
       - 'tests/test_*connector*'
       - '.github/workflows/max-connector.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_max*'
-      - 'tests/test_*connector*'
-      - '.github/workflows/max-connector.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "max-connector-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:

@@ -1,7 +1,7 @@
 """Keys that the phone reports as events reach the call; nothing about them reaches GPT Admin or the log."""
 import asyncio
 import json
-import socket
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +22,7 @@ def test_events_become_keys_and_the_digits_stay_here(tmp_path, monkeypatch, caps
     sent = []
     monkeypatch.setattr(phone_keys, "gptadmin_exec", lambda code, keys: sent.append((code, keys)))
 
-    async def scenario(reserved):
+    async def scenario():
         closed = asyncio.Event()
 
         async def phone(reader, writer):
@@ -31,36 +31,31 @@ def test_events_become_keys_and_the_digits_stay_here(tmp_path, monkeypatch, caps
                              b"DTMF Event: 7 Volume: 0 Duration: 50 Endbit: 1\nDTMF Event: 11 Volume: 0 Duration: 50 Endbit: 1\n")
                 await reader.read()
             finally:
-                # EOF does not close the server half; asyncio waits for both halves.
                 writer.close()
                 await writer.wait_closed()
-            closed.set()
+                closed.set()
 
         keys = []
         listener = phone_keys.PhoneKeys(keys.append)
-        listener.start(str(tmp_path))
-        server = None
-        try:
-            await asyncio.sleep(0.4)  # the phone starts later than the call
-            server = await asyncio.start_server(phone, sock=reserved)
-            while len(keys) < 2:
-                await asyncio.sleep(0.02)
-            listener.close()
+        # Reserve a port without listening: the stand-in starts after the client.
+        async with await asyncio.start_server(phone, "127.0.0.1", 0, start_serving=False) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(phone_keys.random, "randint", lambda *_: port)
+            listener.start(str(tmp_path))
+            try:
+                await asyncio.sleep(0.4)
+                await server.start_serving()
+                while len(keys) < 2:
+                    await asyncio.sleep(0.02)
+            finally:
+                listener.close()
+                await asyncio.gather(listener.task, return_exceptions=True)
             await asyncio.wait_for(closed.wait(), 2)
-        finally:
-            listener.close()
-            if server is not None:
-                server.close()
-                await server.wait_closed()
         return keys
 
-    with socket.socket() as reserved:
-        reserved.bind(("127.0.0.1", 0))
-        port = reserved.getsockname()[1]
-        monkeypatch.setattr(phone_keys.random, "randint", lambda *_: port)
-        assert asyncio.run(asyncio.wait_for(scenario(reserved), 10)) == ["7", "#"]
+    assert asyncio.run(asyncio.wait_for(scenario(), 10)) == ["7", "#"]
     assert len(sent) == 1 and "shell:phone" in sent[0][0] and sent[0][1]["GPTADMIN_MCP_TOKEN"] == "t"
-    assert "7" not in capsys.readouterr().err.replace(str(port), "")
+    assert re.fullmatch(r"\[agentcall\] phone keys connected after=\d+\.\ds\n", capsys.readouterr().err)
 
 
 def test_without_a_phone_nothing_starts(monkeypatch):
@@ -131,6 +126,7 @@ def test_a_broken_link_is_made_again(tmp_path, monkeypatch, capsys):
                     await asyncio.sleep(0.02)
             finally:
                 listener.close()
+                await asyncio.gather(listener.task, return_exceptions=True)
         return len(calls), keys
 
     assert asyncio.run(asyncio.wait_for(scenario(), 10)) == (2, ["0"])

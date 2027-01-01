@@ -94,3 +94,61 @@ def test_the_pass_for_typos_stops_in_time_and_keeps_the_connection_usable(histor
     assert search_messages(store, "ремонт машины", match_type="fuzzy", limit=10)["results"] == []
     monkeypatch.undo()
     assert len(search_messages(store, "ремонт машины", match_type="fuzzy", limit=10)["results"]) == 10
+
+def test_broad_exact_page_scopes_conversations_once_before_hydration(tmp_path):
+    """Broad FTS must not revisit each conversation for every matching message."""
+    from contextlib import contextmanager
+
+    store = SQLiteUserIOStore(tmp_path / "scoped-page.sqlite3")
+    service = UserIOService(store, object(), object())
+    ids = {}
+    for peer in ("visible", "hidden", "alias"):
+        ids[peer], _ = service.receive(
+            InboxMessage("sms", f"seed-{peer}", peer, "seed", 1.0), route_id="sms"
+        )
+    uid = store._user(None)
+    try:
+        with store._connection as db:
+            db.executemany(
+                "INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at)"
+                " VALUES (?,'sms',?,?,?,'common synthetic',?)",
+                [(uid, f"{peer}-{i}", ids[peer], peer, 1000.0 + group * 1500 + i)
+                 for group, peer in enumerate(("visible", "hidden", "alias"))
+                 for i in range(1500)],
+            )
+            db.execute("INSERT INTO phone_conversation_aliases VALUES (?,?,?)",
+                       (uid, ids["alias"], ids["visible"]))
+            db.execute("UPDATE messages SET deleted_at=1 WHERE user_id=? AND message_id=?",
+                       (uid, "visible-1499"))
+        original = store._read_connection
+        plans = []
+
+        @contextmanager
+        def explained():
+            with original() as db:
+                class Proxy:
+                    def execute(self, sql, args=()):
+                        if sql.startswith("WITH page AS"):
+                            plans.extend(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, args))
+                        return db.execute(sql, args)
+
+                    def __getattr__(self, attr):
+                        return getattr(db, attr)
+
+                yield Proxy()
+
+        store._read_connection = explained
+        found = search_messages(store, "common", match_type="exact", limit=5, offset=2,
+                                excluded_chats=[ids["hidden"]])["results"]
+        assert [row["message_id"] for row in found] == [
+            "visible-1496", "visible-1495", "visible-1494", "visible-1493", "visible-1492",
+        ]
+        # The one lookup by conversation primary key is for hydrating the page,
+        # not for testing every candidate. A rare or absent term must still
+        # start from FTS, as test_the_exact_pass_never_walks_all_messages covers.
+        assert plans
+        id_lookups = [step for step in plans
+                      if step.startswith("SEARCH c ") and "user_id=? AND id=?" in step]
+        assert len(id_lookups) == 1, plans
+    finally:
+        store.close()

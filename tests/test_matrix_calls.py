@@ -579,3 +579,41 @@ def test_terminal_update_is_exact_and_never_invents_pcm(voice_id, pcm, routed, a
     before = dict(record)
     assert matrix_calls.terminal_update(record, voice_id, pcm, routed=routed, max_pcm_bytes=96000) == expected
     assert record == before
+
+
+def test_connection_direct_room_uses_verified_matrix_identity_and_two_members(tmp_path, monkeypatch):
+    service = Mock()
+    service._store.capability_enabled.return_value = True
+    service._store.default_user_id = 'owner'
+    service._store.accounts.return_value = [{
+        'id': 'matrix:fixture', 'provider': 'matrix', 'enabled': True,
+        'display_name': 'Readable label, not a Matrix ID', 'credential_ref': 'synthetic'}]
+    monkeypatch.setattr(matrix_calls.ConnectorSecrets, 'load', lambda *a, **k: {
+        'homeserver': 'https://matrix.example.invalid', 'access_token': 'fixture',
+        'matrix_user_id': '@self:example.invalid'})
+    members = {'@self:example.invalid': {}, '@peer:example.invalid': {}}
+    whoami = {'user_id': '@self:example.invalid'}
+    def request(url, token):
+        if url.endswith('/whoami'):
+            return whoami
+        assert url.endswith('/joined_members')
+        return {'joined': members}
+    monkeypatch.setattr(matrix_calls, 'request_json', request)
+    started = []
+    monkeypatch.setattr(matrix_calls.threading.Thread, 'start', lambda self: started.append(self))
+    calls = MatrixCalls(service, tmp_path)
+    args = dict(user_id='owner', account_ref='matrix:fixture', room_id='!r:example.invalid',
+                target='@peer:example.invalid', purpose='Synthetic only',
+                request_id='credential-bound-room-0001', confirm=True, require_direct_room=True)
+    members['@third:example.invalid'] = {}
+    with pytest.raises(PermissionError, match='membership mismatch'):
+        calls.start(**args)
+    members.pop('@third:example.invalid')
+    whoami['user_id'] = '@wrong:example.invalid'
+    with pytest.raises(ValueError, match='identity changed'):
+        calls.start(**args)
+    assert not started
+    whoami['user_id'] = '@self:example.invalid'
+    receipt = calls.start(**args)
+    assert receipt['participants'] == ['@peer:example.invalid', '@self:example.invalid']
+    assert len(started) == 1
