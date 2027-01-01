@@ -130,3 +130,87 @@ def test_semantic_candidate_limit_applies_after_visibility(dispatch, monkeypatch
     assert first["mode_used"] == "semantic"
     assert [row["conversation_id"] for row in first["results"]] == ["visible-new"]
     assert [row["conversation_id"] for row in second["results"]] == ["visible-old"]
+
+
+def test_exact_message_read_uses_channel_before_admission(dispatch):
+    store, _, call = dispatch
+    for source in ("max", "vk"):
+        store.ingest(InboxMessage(source, "shared-id", source, source, 1),
+                     conversation_id=source + "-fixture", policy=ConversationPolicy(source))
+    principal = replace(store.owner(), hidden_chats=("vk-fixture",))
+    args = {"channel": "max", "message_id": "shared-id", "include_images": False}
+    control = call("userio.channels.read", args, principal=store.owner())
+    assert control["ok"] and control["message"]["conversation_id"] == "max-fixture"
+    restricted = call("userio.channels.read", args, principal=principal)
+    assert restricted["ok"] and restricted["message"] == control["message"]
+    assert call("userio.channels.read", {**args, "channel": "vk"}, principal=principal) == {
+        "ok": False, "error": "closed for this connection",
+    }
+    assert not call("userio.channels.read", {**args, "channel": "telegram"}, principal=principal)["ok"]
+
+
+def test_messenger_history_hides_absence_like_hidden_chat(dispatch):
+    store, _, call = dispatch
+    account = "max:fixture"
+    store.register_account(account_id=account, provider="max", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    for n, chat in ((101, "visible"), (102, "hidden")):
+        store.ingest(InboxMessage("max", f"{account}|{n}:1", chat, "body", n, peer_id=str(n)),
+                     conversation_id=chat, policy=ConversationPolicy("max"), account_ref=account)
+    args = {"account_ref": account}
+    principal = replace(store.owner(), hidden_chats=("hidden",))
+    assert call("userio.messenger.history", {**args, "conversation_id": "visible"},
+                principal=principal)["ok"]
+    assert call("userio.messenger.history", {**args, "conversation_id": "hidden"},
+                principal=store.owner())["ok"]
+    expected = {"ok": False, "error": "closed for this connection"}
+    assert call("userio.messenger.history", {**args, "conversation_id": "hidden"},
+                principal=principal) == expected
+    assert call("userio.messenger.history", {**args, "conversation_id": "absent"},
+                principal=principal) == expected
+    assert call("userio.messenger.history", {**args, "conversation_id": "absent"},
+                principal=store.owner())["error"] == "conversation_not_found"
+
+
+def test_visible_source_activity_cost_does_not_scale_with_list_rows(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "activity.sqlite")
+    account = "max:fixture"
+    store.register_account(account_id=account, provider="max", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    try:
+        for i in range(1, 21):
+            add_message(store, f"visible-{i}", i, account=account)
+        add_message(store, "hidden", 100, account=account)
+        # Populate only the synthetic hidden history; the read query should
+        # traverse it once per source, not once per returned conversation.
+        store._connection.executemany(
+            "INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,received_at) "
+            "VALUES (?, 'max', ?, 'hidden', 'fixture', '', ?)",
+            [(store.owner().user_id, f"bulk-{i}", i) for i in range(101, 3101)],
+        )
+        grants = [{"account_ref": account, "chats": None, "access": "read_only"}]
+
+        def list_and_count(ids=None):
+            calls = 0
+
+            def progress():
+                nonlocal calls
+                calls += 1
+                return 0
+
+            store._connection.set_progress_handler(progress, 100)
+            try:
+                rows = store.conversations(conversation_ids=ids, hidden_chats=("hidden",),
+                                           chat_grants=grants)
+            finally:
+                store._connection.set_progress_handler(None, 0)
+            return rows, calls
+
+        one, one_cost = list_and_count(["visible-20"])
+        many, many_cost = list_and_count()
+        assert len(one) == 1 and len(many) == 20
+        assert [row["id"] for row in many] == [f"visible-{i}" for i in range(20, 0, -1)]
+        assert {row["account_last_at"] for row in one + many} == {20}
+        assert many_cost < one_cost * 8, (one_cost, many_cost)
+    finally:
+        store.close()

@@ -85,6 +85,13 @@ def test_personal_tokens_multiple_clients_revocation_and_user_isolation(tmp_path
         search = "/v1/search?q=needle&limit=1&source=max"
         found = call("GET", search, first["token"])[1]["results"]
         assert [row["id"] for row in found] == [visible["id"]]
+        store.ingest(InboxMessage("max", "older-visible-message", "older-visible", "older", 0),
+                     conversation_id="older-visible", policy=ConversationPolicy("max"), user_id=alice.user_id)
+        limited = call("GET", listing + "&limit=1", first["token"])
+        assert limited[0] == 200 and [row["id"] for row in limited[1]["conversations"]] == [visible["id"]]
+        for invalid in ("0", "101", "not-a-number", "1&limit=2"):
+            assert call("GET", listing + "&limit=" + invalid, first["token"])[0] == 400
+        assert len(call("GET", listing + "&limit=1", second["token"])[1]["conversations"]) == 3
         hidden_id = "fixture-other-hidden"
         hidden_path = "/v1/conversations/" + hidden_id
         assert call("GET", hidden_path, first["token"])[:2] == (403, {"error": "closed for this connection"})

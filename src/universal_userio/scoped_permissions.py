@@ -66,7 +66,10 @@ def _scoped_conversation(store, principal, source, *, chat_id=None, message_id=N
     if chat_id:
         conversation = store.conversation(str(chat_id), user_id=principal.user_id)
     else:
-        message = store.message(str(message_id), user_id=principal.user_id)
+        # Matrix's public channel also covers matrix:<account> sources.
+        # Keep that existing family admission rather than treating it as exact.
+        message = store.message(str(message_id), source=None if source == 'matrix' else source,
+                                user_id=principal.user_id)
         conversation = store.conversation(str(message['conversation_id']), user_id=principal.user_id) if message else None
     if conversation is None:
         raise KeyError('chat_not_found')

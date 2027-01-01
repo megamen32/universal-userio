@@ -2157,9 +2157,18 @@ def handler(
                     for item in conversation_ids
                 ):
                     self._reply(400, {"error": "invalid conversation_ids"}); return
+            limit = 100
+            if principal is not None and "limit" in folder_query:
+                raw_limit = folder_query["limit"]
+                try:
+                    if len(raw_limit) != 1 or not 1 <= int(raw_limit[0]) <= 100:
+                        raise ValueError
+                    limit = int(raw_limit[0])
+                except ValueError:
+                    self._reply(400, {"error": "limit_must_be_1_to_100"}); return
             conversations = service._store.conversations(
                 source=source, exact_source=exact_source, account_ref=account_ref, user_id=user_id,
-                conversation_ids=conversation_ids,
+                conversation_ids=conversation_ids, limit=limit,
                 hidden_chats=principal.hidden_chats if principal else (),
                 chat_grants=principal.messenger_grants if principal else None,
             )

@@ -6769,6 +6769,25 @@ class SQLiteUserIOStore:
             predicate, bindings = chat_grants_sql(chat_grants, alias="mc")
             activity_scope += " AND " + predicate
             activity_values.append(bindings)
+        # Restricted list rows share the same visible activity per source.
+        # Materialize it for the selected sources once, not once per chat.
+        uid = self._user(user_id)
+        activity_cte = ""
+        activity_from = ""
+        activity_expr = "(SELECT MAX(m.received_at) FROM messages m WHERE m.user_id=c.user_id AND m.source=c.source)"
+        activity_params = []
+        if hidden_chats or chat_grants is not None:
+            activity_cte = f"""
+                WITH source_activity AS MATERIALIZED (
+                    SELECT s.source, (SELECT MAX(m.received_at) FROM messages m {activity_join}
+                        WHERE m.user_id=? AND m.source=s.source{activity_scope}) AS last_at
+                    FROM (SELECT DISTINCT c.source FROM conversations c
+                          WHERE c.user_id=? {source_sql}) s
+                )
+            """
+            activity_from = "LEFT JOIN source_activity sa ON sa.source=c.source"
+            activity_expr = "sa.last_at"
+            activity_params = [uid, *activity_values, uid, *values]
         # Sort strictly by the latest message timestamp so the UI's "fresh on top"
         # rule never drifts because of bookkeeping fields like updated_at.
         # `preview` is the latest body; if that happens to be an attachment
@@ -6778,6 +6797,7 @@ class SQLiteUserIOStore:
         with self._lock:
             rows = self._connection.execute(
                 f"""
+                {activity_cte}
                 SELECT c.id,c.source,c.sender,c.identity_id,c.updated_at,c.account_ref,c.peer_id,
                        (SELECT body FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS preview,
@@ -6808,9 +6828,8 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       (SELECT MAX(m.received_at) FROM messages m {activity_join}
-                        WHERE m.user_id=c.user_id AND m.source=c.source{activity_scope}) AS account_last_at
-                FROM conversations c LEFT JOIN telegram_read_state trs
+                       {activity_expr} AS account_last_at
+                FROM conversations c {activity_from} LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
@@ -6820,7 +6839,7 @@ class SQLiteUserIOStore:
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [*activity_values, self._user(user_id), *values, limit],
+                [*activity_params, uid, *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 

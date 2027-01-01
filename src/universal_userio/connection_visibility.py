@@ -180,7 +180,10 @@ def dispatch(store, service, principal, name, args):
                 from .mcp_surface import UserIOMcpSurface
                 return UserIOMcpSurface(store, service, scoped)._include_read_media(
                     {"ok": True, **result}, arguments=args, principal=scoped)
-        return dispatch_scoped(store, service, scoped, name, args)
+        result = dispatch_scoped(store, service, scoped, name, args)
+        if name == "userio.messenger.history" and not result.get("ok") and result.get("error") == "conversation_not_found":
+            return {"ok": False, "error": CLOSED}
+        return result
     except KeyError as error:
         # Keep the requested denial text without distinguishing hidden from absent chats.
         return {"ok": False, "error": CLOSED if error.args == ("chat_not_found",) else str(error).strip("'")}
