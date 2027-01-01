@@ -14,7 +14,12 @@ import threading
 import time
 import uuid
 
-from universal_userio.voice.agentcall_bridge.handset import phone_ssh_command
+try:
+    from universal_userio.voice.agentcall_bridge.handset import phone_ssh_command
+except ModuleNotFoundError as error:
+    if error.name != 'universal_userio':
+        raise
+    from agentcall_bridge.handset import phone_ssh_command
 
 
 class WarmPhoneTts:

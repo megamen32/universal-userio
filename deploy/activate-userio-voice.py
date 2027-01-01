@@ -9,9 +9,77 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
+
+
+VOICE_ABI3_EXPORTS = ('voice_pcm16_levels', 'voice_resample_pcm16')
+
+
+def _python_interpreter_for_service(unit, *, optional=False):
+    load_state = subprocess.check_output(
+        ['systemctl', 'show', '--property=LoadState', '--value', unit],
+        text=True, timeout=10,
+    ).strip()
+    if load_state == 'not-found' and optional:
+        return None
+    if load_state != 'loaded':
+        raise RuntimeError(f'cannot verify Python environment for {unit}: load state {load_state or "unknown"}')
+
+    definition = subprocess.check_output(
+        ['systemctl', 'show', '--property=ExecStart', '--value', unit],
+        text=True, timeout=10,
+    ).strip()
+    match = re.search(r'(?:^|[;{ ]+)path=([^;}\s]+)', definition)
+    if not match:
+        raise RuntimeError(f'cannot determine the Python executable for {unit}; refusing voice activation')
+    executable = Path(match.group(1))
+    interpreter = str(executable)
+    if not executable.name.startswith('python'):
+        try:
+            first_line = executable.open('rb').readline(4096).decode('utf-8', 'replace').strip()
+        except OSError:
+            first_line = ''
+        if first_line.startswith('#!'):
+            shebang = first_line[2:].strip().split()
+            if shebang and Path(shebang[0]).name.startswith('python'):
+                interpreter = shebang[0]
+            else:
+                interpreter = ''
+        else:
+            interpreter = ''
+    python = Path(interpreter) if interpreter else None
+    if python is None or not python.is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError(f'cannot verify a Python executable for {unit}; refusing voice activation')
+    return str(python)
+
+
+def _check_voice_abi3(unit, interpreter):
+    probe = (
+        'import _userio_core; '
+        f'names = {VOICE_ABI3_EXPORTS!r}; '
+        'missing = [name for name in names if not callable(getattr(_userio_core, name, None))]; '
+        'assert not missing, "missing native exports: " + ", ".join(missing)'
+    )
+    try:
+        result = subprocess.run(
+            [interpreter, '-I', '-c', probe],
+            check=False, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(
+            f'cannot verify ABI3 voice exports in {unit} ({interpreter}); '
+            'update the service Python environment before activation'
+        ) from error
+    if result.returncode:
+        detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else f'exit status {result.returncode}'
+        names = ', '.join(VOICE_ABI3_EXPORTS)
+        raise RuntimeError(
+            f'{unit} Python {interpreter} is missing the required ABI3 voice exports '
+            f'({names}); update the userio-core wheel in that service environment before activation: {detail}'
+        )
 
 
 def main():
@@ -49,6 +117,11 @@ def main():
     adapter=Path(args.adapter).resolve()
     if hashlib.sha256(adapter.read_bytes()).hexdigest()!=args.adapter_sha256:
         raise RuntimeError('published Exmanager adapter differs')
+    gateway_python = _python_interpreter_for_service('agentcall-gatewayd.service')
+    _check_voice_abi3('agentcall-gatewayd.service', gateway_python)
+    transcriber_python = _python_interpreter_for_service('agentcall-transcribe@.service', optional=True)
+    if transcriber_python is not None:
+        _check_voice_abi3('agentcall-transcribe@.service', transcriber_python)
     legacy=Path('/usr/local/lib/agentcall')
     backup=receipt.with_suffix('.rollback');backup.mkdir(mode=0o700,parents=True,exist_ok=False)
     targets={p.name:p for p in files};targets['agentcall_secretary_voice.py']=adapter
