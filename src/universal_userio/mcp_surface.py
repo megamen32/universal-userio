@@ -366,6 +366,8 @@ class UserIOMcpSurface:
                         for g in principal.messenger_grants or ()))
             and (not principal.meeting_recorder or spec.name in MEETING_RECORDING_TOOLS)
             and (principal.messenger_accounts is None or spec.name.startswith('userio.messenger.')
+                 or (principal.hidden_chats and principal.messenger_grants is not None
+                     and spec.name == 'userio.draft.reconcile_delivery')
                  or principal.messenger_grants is not None and spec.name in {
                     'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',

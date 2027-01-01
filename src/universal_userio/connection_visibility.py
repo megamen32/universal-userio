@@ -17,6 +17,7 @@ TOOLS = frozenset({
 # resolution, forwarding, sharing and other unbound operations remain denied.
 WRITE_TOOLS = frozenset({
     "userio.messages.prepare", "userio.messages.send", "userio.messages.schedule",
+    "userio.draft.status", "userio.draft.reconcile_delivery",
     "userio.messages.scheduled_list", "userio.messages.scheduled_edit",
     "userio.messages.scheduled_cancel",
     "userio.messenger.propose", "userio.messenger.approve", "userio.messenger.get",
@@ -117,6 +118,8 @@ def _chat_write(store, service, principal, name, args):
             raise PermissionError(CLOSED)
         require_visible(principal, store.resolve_conversation_id(cid, user_id=principal.user_id))
     scoped = replace(principal, messenger_grants=write_grants(principal, read_accounts(store, principal)))
+    if name in {"userio.draft.status", "userio.draft.reconcile_delivery"}:
+        return _draft_recovery(store, service, scoped, name, args)
     try:
         # The existing scoped authorization checks the exact target before
         # creating a draft or approving an independently supplied draft id.
@@ -124,6 +127,42 @@ def _chat_write(store, service, principal, name, args):
     except KeyError:
         # An absent draft/chat must not be distinguishable from a hidden one.
         raise PermissionError(CLOSED) from None
+
+
+def _draft_recovery(store, service, principal, name, args):
+    from .draft_status import read_draft_status
+    from .mcp_surface import UserIOMcpSurface
+    from .scoped_permissions import _scoped_conversation
+
+    if not store.capability_enabled("send", user_id=principal.user_id):
+        raise PermissionError("send_capability_disabled")
+    if name == "userio.draft.status":
+        # Counter-read needs the exact chat and the original draft/request ID.
+        # The dispatch guard checks hidden chat IDs; the existing counter-read
+        # checks the write grant and the draft's real conversation binding.
+        result = read_draft_status(store, principal, args)
+        if result.get("error") in {"conversation_not_found", "draft_scope_denied"}:
+            raise PermissionError(CLOSED)
+        if result.get("error") == "draft_not_found":
+            # A draft outside the requested visible chat must not reveal that
+            # its ID exists elsewhere. Preserve the exact-chat absent result.
+            return {"ok": True, "draft": {"state": "absent"}}
+        return result
+
+    # Reconciliation must bind the original durable draft, not a chat
+    # supplied in the expected snapshot. Never consult a provider before
+    # verifying ownership, visibility and the existing write grant.
+    draft_id = args.get("draft_id")
+    if not isinstance(draft_id, str) or not draft_id:
+        raise ValueError("draft_id is required")
+    try:
+        draft = store.draft(draft_id, user_id=principal.user_id)
+        _, access = _scoped_conversation(store, principal, None, chat_id=draft.conversation_id)
+        if access != "read_write":
+            raise PermissionError(CLOSED)
+    except (KeyError, PermissionError):
+        raise PermissionError(CLOSED) from None
+    return UserIOMcpSurface(store, service, principal)._reconcile_delivery(args, principal)
 
 
 def chat_grants_sql(grants, *, alias="c"):
@@ -181,6 +220,7 @@ def _channels(store, principal, name, args):
 def dispatch(store, service, principal, name, args):
     from .mcp_dispatch import UserIOToolDispatcher
     from .scoped_permissions import _scoped_conversation, dispatch_scoped, enforce
+    from .service import DeliveryUnavailableError
 
     # Reuse account grants; reject paths without an auditable chat binding.
     if not allowed_tool(principal, name) or principal.meeting_recorder:
@@ -271,5 +311,10 @@ def dispatch(store, service, principal, name, args):
     except KeyError as error:
         # Keep the requested denial text without distinguishing hidden from absent chats.
         return {"ok": False, "error": CLOSED if error.args == ("chat_not_found",) else str(error).strip("'")}
+    except DeliveryUnavailableError as error:
+        from .error_formatting import format_tool_error
+        message = ("delivery outcome is unknown; reconciliation is required before retry"
+                   if error.code == "delivery_outcome_unknown" else format_tool_error(error))
+        return {"ok": False, "error": message, "code": error.code, "retry_allowed": False}
     except (PermissionError, ValueError, TypeError, RuntimeError) as error:
         return {"ok": False, "error": str(error).strip("'")}

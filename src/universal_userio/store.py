@@ -421,7 +421,8 @@ class SQLiteUserIOStore:
                 token_type TEXT NOT NULL DEFAULT 'access',
                 expires_at REAL,
                 oauth_client_id TEXT,
-                scope TEXT
+                scope TEXT,
+                name TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON api_tokens(user_id,revoked_at);
             CREATE TABLE IF NOT EXISTS account_links (
@@ -517,6 +518,7 @@ class SQLiteUserIOStore:
             ("expires_at", "REAL"),
             ("oauth_client_id", "TEXT"),
             ("scope", "TEXT"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
             ("account_refs", "TEXT"),
             ("mandate_id", "TEXT"),
             ("hidden_chats", "TEXT"),
@@ -1652,7 +1654,7 @@ class SQLiteUserIOStore:
         with self._lock:
             row = self._connection.execute(
                 f"""
-                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs,t.oauth_client_id,
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.name,t.account_refs,t.oauth_client_id,
                     c.id AS oauth_connection_id,CASE WHEN t.kind='oauth' AND c.legacy=0 THEN c.hidden_chats ELSE t.hidden_chats END AS hidden_chats
                 FROM api_tokens t JOIN users u ON u.id=t.user_id
                 LEFT JOIN oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id
@@ -1683,7 +1685,11 @@ class SQLiteUserIOStore:
             )),
             token_id=str(row['token_id']),
             oauth_connection_id=row["oauth_connection_id"], oauth_client_id=row["oauth_client_id"],
-            delegated_credential=row["kind"] == "oauth" or row["kind"] == "personal" and row["scope"] is not None,
+            # Legacy named personal tokens predate the scope column, but
+            # remain delegated credentials, not browser/owner logins.
+            delegated_credential=(row["kind"] == "oauth" or (
+                row["kind"] == "personal" and (row["scope"] is not None or bool(row["name"]))
+            )),
         )
 
     def register_oauth_client(
