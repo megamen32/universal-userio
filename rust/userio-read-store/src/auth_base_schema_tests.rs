@@ -58,6 +58,42 @@ fn known_preadditive_tables_are_left_unchanged() {
 }
 
 #[test]
+fn exact_legacy_hidden_chats_suffix_is_compatible_but_unknown_shapes_are_refused() {
+    for (suffix, compatible) in [
+        ("", true),
+        ("ALTER TABLE api_tokens ADD COLUMN hidden_chats TEXT;", true),
+        ("ALTER TABLE api_tokens ADD COLUMN hidden_chats INTEGER;", false),
+        ("ALTER TABLE api_tokens ADD COLUMN hidden_chats TEXT NOT NULL DEFAULT '';", false),
+        ("ALTER TABLE api_tokens ADD COLUMN hidden_chats TEXT;
+          ALTER TABLE api_tokens ADD COLUMN unknown_extra TEXT;", false),
+    ] {
+        let mut db = Connection::open_in_memory().unwrap();
+        let mut tx = db.transaction().unwrap();
+        stage_auth_base_schema(&mut tx).unwrap();
+        tx.execute_batch(
+            "ALTER TABLE api_tokens ADD COLUMN account_refs TEXT;
+             ALTER TABLE api_tokens ADD COLUMN mandate_id TEXT;",
+        )
+        .unwrap();
+        tx.execute_batch(suffix).unwrap();
+        let before = catalogue(&tx);
+        let outcome = stage_auth_base_schema(&mut tx);
+        if compatible {
+            assert_eq!(outcome.unwrap(), 0);
+        } else {
+            assert!(matches!(
+                outcome,
+                Err(AuthBaseSchemaError::IncompatibleObject("api_tokens"))
+            ));
+        }
+        assert_eq!(catalogue(&tx), before);
+        assert!(!tx.is_autocommit());
+        tx.rollback().unwrap();
+        assert!(catalogue(&db).is_empty());
+    }
+}
+
+#[test]
 fn malformed_or_conflicting_metadata_refuses_without_changes() {
     for ddl in [
        "CREATE TABLE users(id TEXT PRIMARY KEY)",
