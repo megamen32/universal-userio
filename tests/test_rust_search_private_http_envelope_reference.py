@@ -256,7 +256,10 @@ def observed_mcp_dispatch(request, *, read_only=False, meeting=False, messenger=
 def test_mcp_dispatch_admission_actual_transport_and_restriction_reference():
     fixture=Path(__file__).resolve().parents[1]/"rust/userio-core/tests/fixtures/mcp_search_boundary.json"
     for case in json.loads(fixture.read_text()):
-        assert observed_mcp_dispatch(case["request"],**case["principal"])==case["legacy_expected"]
+        expected = case["legacy_expected"]
+        if "wire_tool_error" in case:
+            expected = {**expected, "tool_error": case["wire_tool_error"]}
+        assert observed_mcp_dispatch(case["request"], **case["principal"]) == expected
     source=(fixture.parents[2]/"src/mcp_search_boundary.rs").read_text()
     assert "restrict_http(" in source and "restrict_mcp_tail(" in source
     assert "std::ptr::eq(" in source

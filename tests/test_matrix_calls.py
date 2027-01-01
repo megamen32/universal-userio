@@ -652,3 +652,41 @@ def test_matrix_worker_lifecycle_is_bound_and_terminal_is_monotonic(tmp_path, mo
     if mode.startswith("selected"):
         assert selected and selected[0] == "active"
     assert not calls.active
+
+
+def test_connection_direct_room_uses_verified_matrix_identity_and_two_members(tmp_path, monkeypatch):
+    service = Mock()
+    service._store.capability_enabled.return_value = True
+    service._store.default_user_id = 'owner'
+    service._store.accounts.return_value = [{
+        'id': 'matrix:fixture', 'provider': 'matrix', 'enabled': True,
+        'display_name': 'Readable label, not a Matrix ID', 'credential_ref': 'synthetic'}]
+    monkeypatch.setattr(matrix_calls.ConnectorSecrets, 'load', lambda *a, **k: {
+        'homeserver': 'https://matrix.example.invalid', 'access_token': 'fixture',
+        'matrix_user_id': '@self:example.invalid'})
+    members = {'@self:example.invalid': {}, '@peer:example.invalid': {}}
+    whoami = {'user_id': '@self:example.invalid'}
+    def request(url, token):
+        if url.endswith('/whoami'):
+            return whoami
+        assert url.endswith('/joined_members')
+        return {'joined': members}
+    monkeypatch.setattr(matrix_calls, 'request_json', request)
+    started = []
+    monkeypatch.setattr(matrix_calls.threading.Thread, 'start', lambda self: started.append(self))
+    calls = MatrixCalls(service, tmp_path)
+    args = dict(user_id='owner', account_ref='matrix:fixture', room_id='!r:example.invalid',
+                target='@peer:example.invalid', purpose='Synthetic only',
+                request_id='credential-bound-room-0001', confirm=True, require_direct_room=True)
+    members['@third:example.invalid'] = {}
+    with pytest.raises(PermissionError, match='membership mismatch'):
+        calls.start(**args)
+    members.pop('@third:example.invalid')
+    whoami['user_id'] = '@wrong:example.invalid'
+    with pytest.raises(ValueError, match='identity changed'):
+        calls.start(**args)
+    assert not started
+    whoami['user_id'] = '@self:example.invalid'
+    receipt = calls.start(**args)
+    assert receipt['participants'] == ['@peer:example.invalid', '@self:example.invalid']
+    assert len(started) == 1

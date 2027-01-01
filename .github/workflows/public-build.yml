@@ -4,17 +4,12 @@ name: Public clone builds
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-    paths-ignore:
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'docs/**/*.md'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  group: "public-build-${{ github.event.pull_request.number || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   tests:

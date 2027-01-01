@@ -1,17 +1,9 @@
 name: Local attachment OCR
 on:
-  pull_request:
-    paths:
-      - 'tools/userio-ocr/**'
-      - 'src/universal_userio/mcp_files.py'
-      - 'src/universal_userio/mcp_surface.py'
-      - 'tests/test_mcp_local_ocr.py'
-      - 'tests/fixtures/userio-ocr.png'
-      - 'Dockerfile'
-      - '.github/workflows/local-ocr.yml'
+  workflow_call:
   workflow_dispatch:
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "local-ocr-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   mcp-ocr:

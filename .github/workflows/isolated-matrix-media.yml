@@ -1,30 +1,11 @@
 name: Isolated Matrix media QA
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/isolated-matrix-media.yml'
-      - 'tests/manual/isolated_matrix_media/**'
-      - 'tests/test_isolated_matrix_media.py'
-      - 'deploy/containers/requirements.txt'
-      - 'Dockerfile'
-      - 'pyproject.toml'
-      - 'setup.cfg'
-      - 'MANIFEST.in'
-      - 'rust/userio-core/**'
-      - 'rust/userio-core-python/**'
-      - 'rust/userio-provider-http/**'
-      - 'scripts/check_installed_native_core.py'
-      - 'src/universal_userio/connector_contract.py'
-      - 'src/universal_userio/rust_core_binding.py'
-      - 'src/universal_userio/matrix_calls.py'
-      - 'src/universal_userio/matrix_call_worker.py'
-      - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
-      - 'src/universal_userio/mcp_dispatch.py'
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "isolated-matrix-media-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   matrix-media:

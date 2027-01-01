@@ -11,10 +11,6 @@ from .store import SQLiteUserIOStore
 class PersonalTokens:
     def __init__(self, store: SQLiteUserIOStore) -> None:
         self.store = store
-        with store._lock, store._connection:
-            columns = {row["name"] for row in store._connection.execute("PRAGMA table_info(api_tokens)")}
-            if "name" not in columns:
-                store._connection.execute("ALTER TABLE api_tokens ADD COLUMN name TEXT NOT NULL DEFAULT ''")
 
     def list(self, user_id: str) -> list[dict]:
         with self.store._lock:

@@ -76,6 +76,8 @@ pub(crate) struct StoredTokenMetadata {
     role: String,
     token_id: String,
     scope: Scope,
+    oauth_client_id: Option<String>,
+    oauth_connection_id: Option<String>,
 }
 
 impl StoredTokenMetadata {
@@ -105,6 +107,9 @@ struct Row {
     scope: Option<String>,
     account_refs: Option<String>,
     expires_at: Option<f64>,
+    oauth_client_id: Option<String>,
+    oauth_connection_id: Option<String>,
+    hidden_chats: Option<String>,
 }
 impl Row {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -117,6 +122,9 @@ impl Row {
             scope: row.get(5)?,
             account_refs: row.get(6)?,
             expires_at: row.get(7)?,
+            oauth_client_id: row.get(8)?,
+            oauth_connection_id: row.get(9)?,
+            hidden_chats: row.get(10)?,
         })
     }
 
@@ -126,6 +134,26 @@ impl Row {
             .iter()
             .any(|s| s.is_empty())
             || self.expires_at.is_some_and(|t| !t.is_finite() || t <= now)
+        {
+            return Err(invalid);
+        }
+        // A native read route cannot yet enforce hidden-conversation visibility.
+        // Never project a more powerful principal or turn this into a no-match
+        // that would let the next verifier accept the same request.
+        let hidden: Vec<String> = serde_json::from_str(
+            self.hidden_chats
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("[]"),
+        )
+        .map_err(|_| StoredTokenError::UnsupportedMetadata)?;
+        if !hidden.is_empty()
+            || (self.kind == "oauth"
+                && (self.oauth_client_id.as_deref().is_none_or(str::is_empty)
+                    || self
+                        .oauth_connection_id
+                        .as_deref()
+                        .is_none_or(str::is_empty)))
         {
             return Err(invalid);
         }
@@ -154,6 +182,8 @@ impl Row {
             role: self.role,
             token_id: self.token_id,
             scope,
+            oauth_client_id: self.oauth_client_id,
+            oauth_connection_id: self.oauth_connection_id,
         })
     }
 }
@@ -200,15 +230,21 @@ fn grants(raw: Option<&str>) -> Result<Vec<AccountGrant>, StoredTokenError> {
 }
 
 const MATCH_DIGEST: &str =
-    "SELECT u.id,u.username,u.role,t.id,t.kind,t.scope,t.account_refs,t.expires_at
+    "SELECT u.id,u.username,u.role,t.id,t.kind,t.scope,t.account_refs,t.expires_at,t.oauth_client_id,c.id,
+       CASE WHEN t.kind='oauth' AND c.legacy=0 THEN c.hidden_chats ELSE t.hidden_chats END
 FROM main.api_tokens t JOIN main.users u ON u.id=t.user_id COLLATE BINARY
+LEFT JOIN main.oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id AND c.client_id=t.oauth_client_id
 WHERE t.token_hash=?1 AND t.revoked_at IS NULL AND t.token_type='access'
-  AND t.kind<>'task_mandate' AND (t.expires_at IS NULL OR t.expires_at>?2)";
+  AND t.kind<>'task_mandate' AND (t.kind<>'oauth' OR c.id IS NOT NULL)
+  AND (t.expires_at IS NULL OR t.expires_at>?2)";
 const RECHECK_ID: &str =
-    "SELECT u.id,u.username,u.role,t.id,t.kind,t.scope,t.account_refs,t.expires_at
+    "SELECT u.id,u.username,u.role,t.id,t.kind,t.scope,t.account_refs,t.expires_at,t.oauth_client_id,c.id,
+       CASE WHEN t.kind='oauth' AND c.legacy=0 THEN c.hidden_chats ELSE t.hidden_chats END
 FROM main.api_tokens t JOIN main.users u ON u.id=t.user_id COLLATE BINARY
+LEFT JOIN main.oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id AND c.client_id=t.oauth_client_id
 WHERE t.id=?1 COLLATE BINARY AND t.token_hash=?3 AND t.revoked_at IS NULL AND t.token_type='access'
-  AND t.kind<>'task_mandate' AND (t.expires_at IS NULL OR t.expires_at>?2)";
+  AND t.kind<>'task_mandate' AND (t.kind<>'oauth' OR c.id IS NOT NULL)
+  AND (t.expires_at IS NULL OR t.expires_at>?2)";
 
 /// The trusted store must resolve a current matched receipt first. Unlike
 /// NoRefusalObserved, Unavailable means the negative gate did not run at

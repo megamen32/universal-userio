@@ -4,7 +4,9 @@ pub(super) fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
        CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
-       revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+       revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT,oauth_client_id TEXT,oauth_connection_id TEXT,hidden_chats TEXT);
+       CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
+       INSERT INTO oauth_connections VALUES('fixture-family','fictional-owner','fixture-client',0,'[]');
        INSERT INTO users VALUES('fictional-owner','fixture','user');").unwrap();
     db
 }
@@ -114,6 +116,7 @@ fn restricted_and_expiry_shapes_never_fall_back_to_owner() {
             .scope(),
         Scope::MeetingRecorder
     ));
+    db.execute("UPDATE api_tokens SET oauth_client_id='fixture-client',oauth_connection_id='fixture-family' WHERE id='oauth'", []).unwrap();
     let oauth = match_stored_bearer(&db, "fixture-oauth", 10.0)
         .unwrap()
         .unwrap();
@@ -330,6 +333,13 @@ fn rechecked_receipt_projects_exact_legacy_restriction_presence_and_token_identi
         let id = format!("fictional-id-{name}");
         let bearer = format!("fictional-input-{name}");
         insert(&db, &id, &bearer, kind, "access", scope, refs, None);
+        if kind == "oauth" {
+            db.execute(
+                "UPDATE api_tokens SET oauth_client_id='fixture-client',oauth_connection_id='fixture-family' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+        }
         let receipt = match_stored_bearer(&db, &bearer, 10.0).unwrap().unwrap();
         let facts = receipt.restriction_facts(10.0).unwrap().unwrap();
         assert_eq!(facts.token_id(), id);
@@ -469,4 +479,109 @@ fn stale_changed_or_invalid_receipt_never_produces_fresh_restriction_facts() {
     )
     .unwrap();
     assert!(receipt.restriction_facts(12.0).unwrap().is_none());
+}
+
+#[test]
+fn oauth_identity_and_hidden_policy_cannot_be_lost_by_match_or_recheck() {
+    let db = fixture();
+    insert(
+        &db,
+        "oauth",
+        "fixture-oauth",
+        "oauth",
+        "access",
+        Some("userio"),
+        None,
+        Some(20.0),
+    );
+    // No family, wrong owner, wrong client: none may become a principal.
+    assert!(match_stored_bearer(&db, "fixture-oauth", 10.0)
+        .unwrap()
+        .is_none());
+    db.execute("UPDATE api_tokens SET oauth_client_id='wrong-client',oauth_connection_id='fixture-family' WHERE id='oauth'", []).unwrap();
+    assert!(match_stored_bearer(&db, "fixture-oauth", 10.0)
+        .unwrap()
+        .is_none());
+    db.execute(
+        "UPDATE api_tokens SET oauth_client_id='fixture-client' WHERE id='oauth'",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE oauth_connections SET user_id='other-owner'", [])
+        .unwrap();
+    assert!(match_stored_bearer(&db, "fixture-oauth", 10.0)
+        .unwrap()
+        .is_none());
+    db.execute("UPDATE oauth_connections SET user_id='fictional-owner'", [])
+        .unwrap();
+    let matched = match_stored_bearer(&db, "fixture-oauth", 10.0)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(matched.metadata().scope(), Scope::OAuthUserio));
+    assert!(matched.still_matches(10.0).unwrap());
+    db.execute("INSERT INTO oauth_connections VALUES ('other-family','fictional-owner','fixture-client',0,'[]')", []).unwrap();
+    db.execute(
+        "UPDATE api_tokens SET oauth_connection_id='other-family' WHERE id='oauth'",
+        [],
+    )
+    .unwrap();
+    assert!(!matched.still_matches(10.0).unwrap());
+    db.execute(
+        "UPDATE api_tokens SET oauth_connection_id='fixture-family' WHERE id='oauth'",
+        [],
+    )
+    .unwrap();
+    for value in [r#"["fictional-hidden"]"#, "invalid-json"] {
+        db.execute(
+            "UPDATE oauth_connections SET hidden_chats=?1 WHERE id='fixture-family'",
+            [value],
+        )
+        .unwrap();
+        assert!(matches!(
+            match_stored_bearer(&db, "fixture-oauth", 10.0),
+            Err(StoredTokenError::UnsupportedMetadata)
+        ));
+        assert!(matches!(
+            matched.still_matches(10.0),
+            Err(StoredTokenError::UnsupportedMetadata)
+        ));
+    }
+    db.execute(
+        "UPDATE oauth_connections SET hidden_chats='[]',legacy=1 WHERE id='fixture-family'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE api_tokens SET hidden_chats=?1 WHERE id='oauth'",
+        [r#"["fictional-legacy-hidden"]"#],
+    )
+    .unwrap();
+    assert!(matches!(
+        match_stored_bearer(&db, "fixture-oauth", 10.0),
+        Err(StoredTokenError::UnsupportedMetadata)
+    ));
+    insert(
+        &db,
+        "personal",
+        "fixture-personal",
+        "personal",
+        "access",
+        Some("full_access"),
+        None,
+        None,
+    );
+    db.execute(
+        "UPDATE api_tokens SET hidden_chats=?1 WHERE id='personal'",
+        [r#"["fictional-hidden"]"#],
+    )
+    .unwrap();
+    assert!(matches!(
+        match_stored_bearer(&db, "fixture-personal", 10.0),
+        Err(StoredTokenError::UnsupportedMetadata)
+    ));
+    db.execute("UPDATE api_tokens SET revoked_at=11 WHERE id='oauth'", [])
+        .unwrap();
+    assert!(match_stored_bearer(&db, "fixture-oauth", 12.0)
+        .unwrap()
+        .is_none());
 }

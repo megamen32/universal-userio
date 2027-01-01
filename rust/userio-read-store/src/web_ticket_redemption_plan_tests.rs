@@ -13,6 +13,7 @@ fn row<'a>(db: &'a Connection, prepared: &PreparedTicketLookup) -> VerifiedTicke
         audience: AUDIENCE,
         user_id: "fictional-user",
         code_challenge: CHALLENGE,
+        source_token_id: None,
         expires_at: 101.0,
     }
 }
