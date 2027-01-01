@@ -238,7 +238,7 @@ def test_the_reader_uses_the_room_envelope_and_the_callers_own_membership():
     def runner(request, timeout):
         return Response()
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, nxt = reader.poll("s1")
     assert nxt == "s2"
     assert len(calls) == 1
@@ -279,7 +279,7 @@ def test_the_reader_falls_back_to_the_persistent_room_members():
         def read(self):
             return json.dumps({"joined": {OWN: {}, CALLER: {}}}).encode()
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, _nxt = reader.poll("s1")
     assert len(calls) == 1
     assert calls[0].joined == tuple(sorted((OWN, CALLER)))
@@ -327,12 +327,14 @@ def test_the_reader_checks_our_own_live_device_membership():
     def runner(request, timeout):
         if request.full_url.endswith("/state"):
             return Response(state)
+        if request.full_url.endswith("/devices"):
+            return Response({"devices": [{"device_id": "D"}, {"device_id": "OTHER"}]})
         return Response(payload)
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN,
-                                     runner=runner, own_device="D")
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
     calls, _ = reader.poll("s1")
     assert len(calls) == 1 and calls[0].device_in_call is True
+    assert calls[0].own_device == "D"
     state[:] = [own({})]
     calls, _ = reader.poll("s1")
     assert len(calls) == 1 and calls[0].device_in_call is False
@@ -342,6 +344,73 @@ def test_the_reader_checks_our_own_live_device_membership():
     state[:] = [own(live, device="OTHER")]
     calls, _ = reader.poll("s1")
     assert len(calls) == 1 and calls[0].device_in_call is False
+    assert calls[0].own_device == "D"
+
+
+@pytest.mark.parametrize("replacement", ["cleared", "new_session"])
+def test_a_ring_cannot_answer_after_its_referenced_membership_is_replaced(replacement):
+    module = load()
+    now_ms = int(time.time() * 1000)
+    member = {
+        "type": module.MEMBER, "event_id": "$m1",
+        "state_key": "_" + CALLER + "_DEV_m.call", "sender": CALLER,
+        "origin_server_ts": now_ms - 1000,
+        "content": {"call_id": "mcall1", "expires": 240000,
+                    "membershipID": "session-1",
+                    "foci_preferred": [{"type": "livekit",
+                                        "livekit_service_url": "https://rtc.example/sfu/get"}]},
+    }
+    ring = {
+        "type": module.RING, "event_id": "$r1", "sender": CALLER,
+        "origin_server_ts": now_ms,
+        "content": {"m.mentions": {"user_ids": [OWN]},
+                    "m.relates_to": {"event_id": "$m1", "rel_type": "m.reference"},
+                    "notification_type": "ring"},
+    }
+    replacements = {
+        "cleared": {"type": module.MEMBER, "event_id": "$clear",
+                    "state_key": member["state_key"], "sender": CALLER,
+                    "origin_server_ts": now_ms, "content": {}},
+        "new_session": {"type": module.MEMBER, "event_id": "$m2",
+                         "state_key": member["state_key"], "sender": CALLER,
+                         "origin_server_ts": now_ms,
+                         "content": {"call_id": "mcall1", "expires": 240000,
+                                     "membershipID": "session-2",
+                                     "foci_preferred": [{"type": "livekit",
+                                                         "livekit_service_url": "https://rtc.example/sfu/get"}]}},
+    }
+    current = replacements[replacement]
+    joined = [
+        {"type": "m.room.member", "state_key": OWN, "sender": OWN,
+         "content": {"membership": "join"}},
+        {"type": "m.room.member", "state_key": CALLER, "sender": CALLER,
+         "content": {"membership": "join"}},
+    ]
+    payload = {"next_batch": "s3", "rooms": {"join": {ROOM: {
+        "timeline": {"events": [ring]}, "state": {"events": joined}}}}}
+
+    class Response:
+        def __init__(self, value):
+            self.value = value
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return json.dumps(self.value).encode()
+
+    def runner(request, timeout):
+        if "/event/" in request.full_url:
+            return Response(member)
+        if request.full_url.endswith("/state"):
+            return Response(joined + [current])
+        return Response(payload)
+
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN,
+                                     runner=runner, own_device="D")
+    calls, cursor = reader.poll("s2")
+    assert cursor == "s3"
+    assert calls == []
 
 
 def test_the_reader_finds_the_call_membership_in_the_room_state():
@@ -379,7 +448,7 @@ def test_the_reader_finds_the_call_membership_in_the_room_state():
             return Response(state)
         return Response(payload)
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, nxt = reader.poll("s1")
     assert nxt == "s2"
     assert len(calls) == 1
@@ -398,10 +467,11 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
     that ring instead of dropping it with the batch that carried it.
     """
     module = load()
+    now_ms = int(time.time() * 1000)
     member_event = {
         "type": "org.matrix.msc3401.call.member", "event_id": "$m1",
         "state_key": "_" + CALLER + "_DEV_m.call", "sender": CALLER,
-        "origin_server_ts": 1700000000000,
+        "origin_server_ts": now_ms,
         "content": {"call_id": "mcall1", "expires": 240000,
                     "membershipID": "session-1",
                     "foci_preferred": [{"type": "livekit",
@@ -409,7 +479,7 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
     }
     ring_event = {
         "type": "org.matrix.msc4075.rtc.notification", "event_id": "$r1",
-        "sender": CALLER, "origin_server_ts": 1700000001000,
+        "sender": CALLER, "origin_server_ts": now_ms + 1000,
         "content": {"m.mentions": {"user_ids": [OWN]},
                     "m.relates_to": {"event_id": "$m1", "rel_type": "m.reference"},
                     "notification_type": "ring"},
@@ -419,12 +489,13 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
          "content": {"membership": "join"}},
         {"type": "m.room.member", "state_key": CALLER, "sender": CALLER,
          "content": {"membership": "join"}},
+        member_event,
     ]
     batches = {
         # The membership was published in an earlier batch and is only in the
         # room state now; the ring arrives in the next one.
         "s1": {"next_batch": "s2", "rooms": {"join": {ROOM: {
-            "timeline": {"events": []}, "state": {"events": room_state}}}}},
+            "timeline": {"events": []}, "state": {"events": room_state[:2]}}}}},
         "s2": {"next_batch": "s3", "rooms": {"join": {ROOM: {
             "timeline": {"events": [ring_event]}, "state": {"events": room_state}}}}},
     }
@@ -453,7 +524,7 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
             return Response(room_state)
         return Response({"joined": {OWN: {}, CALLER: {}}})
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     # The first batch carries the membership only: no call yet.
     first, cursor = reader.poll("s0")
     assert first == []
@@ -472,9 +543,9 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
     assert call.joined == tuple(sorted((OWN, CALLER)))
     # The call is admitted inside its own lifetime.
     assert module.admit_call(call, own_user_id=OWN, allowed_accounts=(OWN,),
-                             now=1700000001) is None
+                             now=now_ms / 1000 + 1) is None
     assert module.admit_call(call, own_user_id=OWN, allowed_accounts=(OWN,),
-                             now=1700000242) == "call_expired"
+                             now=now_ms / 1000 + 242) == "call_expired"
 
 
 def test_the_reader_answers_the_call_form_of_a_real_client():
@@ -485,10 +556,11 @@ def test_the_reader_answers_the_call_form_of_a_real_client():
     membership, or the call stays unanswered.
     """
     module = load()
+    now_ms = int(time.time() * 1000)
     membership = {
         "type": "org.matrix.msc3401.call.member", "event_id": "$m1",
         "state_key": "_" + CALLER + "_9KrATrt4uw_m.call", "sender": CALLER,
-        "origin_server_ts": 1793138322433,
+        "origin_server_ts": now_ms,
         "content": {"application": "m.call", "call_id": "", "device_id": "9KrATrt4uw",
                     "expires": 14400000, "membershipID": "session-1",
                     "foci_preferred": [{"type": "livekit",
@@ -523,7 +595,7 @@ def test_the_reader_answers_the_call_form_of_a_real_client():
             return Response({"joined": {OWN: {}, CALLER: {}}})
         return Response(payload)
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, cursor = reader.poll("s1")
     assert cursor == "s2"
     assert len(calls) == 1
@@ -534,7 +606,7 @@ def test_the_reader_answers_the_call_form_of_a_real_client():
     assert call.focus["livekit_service_url"].startswith("https://rtc.chat.bezrabotnyi.com")
     # The call of a real client is admitted in a one-to-one room.
     assert module.admit_call(call, own_user_id=OWN, allowed_accounts=(OWN,),
-                             now=1793138323) is None
+                             now=now_ms / 1000 + 1) is None
 
 
 def test_a_new_call_of_the_same_device_is_not_the_previous_call():
@@ -543,7 +615,7 @@ def test_a_new_call_of_the_same_device_is_not_the_previous_call():
     membership = {
         "type": "org.matrix.msc3401.call.member", "event_id": "$m2",
         "state_key": "_" + CALLER + "_DEV_m.call", "sender": CALLER,
-        "origin_server_ts": 1700000100000,
+        "origin_server_ts": int(time.time() * 1000),
         "content": {"application": "m.call", "call_id": "", "device_id": "DEV",
                     "expires": 14400000, "membershipID": "session-2",
                     "foci_preferred": [{"type": "livekit",
@@ -572,7 +644,7 @@ def test_a_new_call_of_the_same_device_is_not_the_previous_call():
             return Response({"joined": {OWN: {}, CALLER: {}}})
         return Response(payload)
 
-    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, _ = reader.poll("s1")
     assert len(calls) == 1
     # The same device with a new session is a new call.

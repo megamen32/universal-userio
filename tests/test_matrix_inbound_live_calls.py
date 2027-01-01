@@ -59,6 +59,16 @@ class _InboundHarness:
         return worker
 
 
+def test_reader_resolved_device_is_passed_to_the_answer_transport():
+    module = load()
+    harness = _InboundHarness(module, [call(module, own_device="RESOLVED_DEVICE")])
+    harness.vault.load = lambda *args, **kwargs: {
+        "homeserver": "https://matrix.example", "access_token": "t",
+        "matrix_user_id": OWN, "device_id": ""}
+    assert harness.worker().poll_once() == 1
+    assert harness.sent[0]["identity"]["device_id"] == "RESOLVED_DEVICE"
+
+
 def test_answering_twice_and_right_after_restart_keeps_no_receipt_file(tmp_path):
     module = load()
     fixture = call(module)

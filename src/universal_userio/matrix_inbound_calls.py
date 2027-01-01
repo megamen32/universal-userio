@@ -65,6 +65,7 @@ class InboundMatrixCall:
     membership_id: str = ""
     device_session: str = ""
     device_in_call: bool = False
+    own_device: str = ""
 
     @property
     def key(self) -> str:
@@ -94,7 +95,7 @@ class MatrixCallReader:
         self.homeserver = homeserver.rstrip("/")
         self.token = token
         self.own_user_id = own_user_id
-        self.own_device = own_device
+        self.own_device = str(own_device or "").strip()
         self.runner = runner
         self.sync = sync
         if not self.homeserver or not self.token or not self.own_user_id:
@@ -159,16 +160,37 @@ class MatrixCallReader:
                 members[str(event.get("state_key") or "")] = event
         return members
 
+    def _resolve_own_device(self) -> str:
+        """Resolve and retain the Matrix device used by this reader and answer."""
+        if self.own_device:
+            return self.own_device
+        request = urllib.request.Request(
+            self.homeserver + "/_matrix/client/v3/devices",
+            headers={"Authorization": "Bearer " + self.token})
+        with self.runner(request, timeout=20) as response:
+            data = json.loads(response.read())
+        devices = data.get("devices") if isinstance(data, dict) else None
+        if not isinstance(devices, list):
+            raise RuntimeError("invalid Matrix devices response")
+        self.own_device = next((str(device.get("device_id") or "").strip()
+                                for device in devices
+                                if isinstance(device, dict)
+                                and str(device.get("device_id") or "").strip()), "")
+        if not self.own_device:
+            raise RuntimeError("Matrix answer device is unknown")
+        return self.own_device
+
     def _own_device_in_call(self, room_id: str, room: Mapping[str, Any]) -> bool:
         """The room state says our own device already has a live call member."""
         members = self._call_members(room_id, room)
+        own_device = self._resolve_own_device()
         prefix = "_" + self.own_user_id + "_"
         suffix = "_m.call"
         now_ms = int(time.time() * 1000)
         for state_key, event in members.items():
             if not state_key.startswith(prefix) or not state_key.endswith(suffix):
                 continue
-            if self.own_device and state_key[len(prefix):-len(suffix)] != self.own_device:
+            if state_key[len(prefix):-len(suffix)] != own_device:
                 continue
             content = event.get("content") or {}
             foci = content.get("foci_preferred")
@@ -196,15 +218,24 @@ class MatrixCallReader:
         event_id = str(relates.get("event_id") or "")
         if event_id:
             event = self._event(room_id, event_id)
-            if event.get("type") == MEMBER and str(event.get("sender") or "") == caller:
-                return event
+            if event.get("type") != MEMBER or str(event.get("sender") or "") != caller:
+                return None
+            state_key = str(event.get("state_key") or "")
+            current = self._call_members(room_id, room).get(state_key)
+            if current is None or not self._same_live_session(room_id, event, current):
+                return None
+            # Keep the referenced event as the session identity. Current state
+            # is only the authority that this exact session is still active.
+            return event
         members = self._call_members(room_id, room)
         return next((value for key, value in sorted(
             members.items(),
             key=lambda item: int(item[1].get("origin_server_ts") or 0),
             reverse=True)
             if key.startswith("_" + caller + "_")
-            and str(value.get("sender") or "") == caller), None)
+            and str(value.get("sender") or "") == caller
+            and isinstance((value.get("content") or {}).get("foci_preferred"), list)
+            and bool((value.get("content") or {}).get("foci_preferred"))), None)
 
     def _session_member(self, room_id: str, member: Mapping[str, Any]) -> Mapping[str, Any] | None:
         """Find the initial membership for a device-scoped ID without created_ts."""
@@ -232,6 +263,32 @@ class MatrixCallReader:
                 return member
             member = previous
         return None  # Do not answer if the session start cannot be established.
+
+    def _same_live_session(self, room_id: str, historical: Mapping[str, Any],
+                           current: Mapping[str, Any]) -> bool:
+        """Whether current room state still carries the referenced live call."""
+        if (not historical.get("state_key")
+                or historical.get("state_key") != current.get("state_key")
+                or historical.get("sender") != current.get("sender")):
+            return False
+        content = current.get("content") or {}
+        foci = content.get("foci_preferred")
+        if not isinstance(foci, list) or not foci:
+            return False
+        historical_session = self._session_member(room_id, historical)
+        current_session = self._session_member(room_id, current)
+        if historical_session is None or current_session is None:
+            return False
+        expires = content.get("expires")
+        if type(expires) is int and expires > 0:
+            started = (_created_ts(current_session)
+                       or int(current_session.get("origin_server_ts") or 0))
+            if started <= 0 or int(time.time() * 1000) > started + expires:
+                return False
+        return bool(
+            str((historical.get("content") or {}).get("call_id") or "")
+                == str(content.get("call_id") or "")
+            and _call_identity(historical_session) == _call_identity(current_session))
 
     def poll(self, cursor: str | None, *, limit: int = DEFAULT_LIMIT) -> tuple[list[InboundMatrixCall], str]:
         query = {"timeout": "0", "filter": json.dumps({"types": [MEMBER, RING]}, separators=(",", ":"))}
@@ -298,6 +355,7 @@ class MatrixCallReader:
                     continue
                 add_signal(caller, ring, member)
             delta_members = self._delta_members(room)
+            current_members: dict[str, Mapping[str, Any]] | None = None
             for member in delta_members.values():
                 caller = str(member.get("sender") or "")
                 if not caller or caller == self.own_user_id:
@@ -305,6 +363,13 @@ class MatrixCallReader:
                 content = member.get("content") or {}
                 if not content.get("foci_preferred"):
                     # A cleared membership is the end of a call, not a call.
+                    continue
+                if current_members is None:
+                    current_members = self._call_members(room_id, room)
+                state_key = str(member.get("state_key") or "")
+                current = current_members.get(state_key)
+                if current is None or not self._same_live_session(room_id, member, current):
+                    log.warning("matrix inbound call skipped reason=membership_not_current")
                     continue
                 add_signal(caller, member, member)
             if not signals:
@@ -331,6 +396,7 @@ class MatrixCallReader:
                     membership_id=str(content.get("membershipID") or ""),
                     device_session=device_session,
                     device_in_call=device_in_call,
+                    own_device=self.own_device,
                 ))
                 if len(calls) >= limit:
                     break
@@ -686,7 +752,8 @@ class MatrixInboundCallWorker:
                     request = build_answer_request(
                         call,
                         account={"id": account["id"], "matrix_user_id": own_user_id},
-                        secret=secret, identity={"device_id": secret.get("device_id", "")},
+                        secret=secret,
+                        identity={"device_id": call.own_device or secret.get("device_id", "")},
                         rtc_auth_url=self.rtc_auth_url)
                     base = {
                         "call_id": receipt_id,
