@@ -78,7 +78,7 @@ fn list(db: &Connection, account: &str) -> Result<Vec<V>> {
     Ok(rows)
 }
 
-impl App {
+impl AccountApp {
     /// Never fails the operation itself. A connection of its own: callers may hold `claims`.
     pub(super) fn notice(&self, op: &V, writes: bool) {
         let db = self.notices.lock().unwrap();

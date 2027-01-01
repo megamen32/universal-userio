@@ -184,7 +184,7 @@ def test_webhook_and_poll_deliver_only_the_own_users_messages_and_stop_after_rev
         store.close()
 
 
-def test_old_initialize_client_keeps_tools_and_events_while_resource_subscription_is_gone(tmp_path):
+def test_old_initialize_client_keeps_tools_events_and_legacy_resource_subscription(tmp_path):
     service = UserIOService(SQLiteUserIOStore(tmp_path / "userio.sqlite3"), Generator(), Outbox())
     server, base = serve(service)
     try:
@@ -195,15 +195,17 @@ def test_old_initialize_client_keeps_tools_and_events_while_resource_subscriptio
         assert reply["result"]["protocolVersion"] == "2024-11-05"
         assert reply["result"]["capabilities"] == {
             "tools": {"listChanged": False},
-            "resources": {"subscribe": False, "listChanged": False},
+            "resources": {"subscribe": True, "listChanged": False},
             "events": {},
             "extensions": {EXTENSION_ID: {}},
         }
         assert "error" not in mcp(base, "test-token", "tools/list")[1]
         called = mcp(base, "test-token", "tools/call", {"name": "userio.channels.list", "arguments": {}})[1]
         assert called["result"]["isError"] is False
-        assert mcp(base, "test-token", "resources/subscribe", {"uri": "userio://inbox/unread"})[1]["error"]["code"] == -32601
-        assert mcp(base, "test-token", "resources/unsubscribe", {"uri": "userio://inbox/unread"})[1]["error"]["code"] == -32601
+        subscribed = mcp(base, "test-token", "resources/subscribe", {"uri": "userio://inbox/unread"})[1]
+        assert subscribed["result"] == {}
+        unsubscribed = mcp(base, "test-token", "resources/unsubscribe", {"uri": "userio://inbox/unread"})[1]
+        assert unsubscribed["result"] == {}
         listed = mcp(base, "test-token", "events/list")[1]["result"]
         assert [(item["name"], item["delivery"]) for item in listed["events"]] == [(EVENT_NAME, ["poll", "webhook"])]
         polled = mcp(base, "test-token", "events/poll", {"name": EVENT_NAME, "cursor": None})[1]["result"]
@@ -378,6 +380,69 @@ def test_in_flight_delivery_cannot_advance_recreated_subscription(tmp_path):
     assert len(list(vault.root.iterdir())) == 1
     store.close()
 
+
+
+def test_transient_secret_store_failure_preserves_cursor_and_does_not_block_other_subscriptions(tmp_path):
+    store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
+    service = UserIOService(store, Generator(), Outbox())
+    owner = UserPrincipal(store.owner().user_id, "owner", "owner")
+    now = [1000.0]
+    hooks = {ALICE_URL: Receiver(), BOB_URL: Receiver()}
+
+    class FailOnceVault:
+        def __init__(self):
+            self.storage = ConnectorSecrets(tmp_path / "secrets")
+            self.failed_ref = None
+            self.failed = False
+
+        def save(self, record):
+            return self.storage.save(record)
+
+        def load(self, reference, **kwargs):
+            if reference == self.failed_ref and not self.failed:
+                self.failed = True
+                raise OSError("temporary vault I/O failure")
+            return self.storage.load(reference, **kwargs)
+
+        def delete(self, reference, **kwargs):
+            return self.storage.delete(reference, **kwargs)
+
+    vault = FailOnceVault()
+    events = EventSubscriptions(
+        store,
+        sender=lambda url, body, headers: hooks[url](url, body, headers),
+        clock=lambda: now[0],
+        vault=vault,
+    )
+    created = {}
+    for url, hook in hooks.items():
+        created[url] = events.dispatch(
+            "events/subscribe", subscription(url, hook.secret, cursor="0", ttlMs=60_000), owner,
+        )
+    failing_id = created[ALICE_URL]["id"]
+    stale = store.event_subscription(failing_id)
+    vault.failed_ref = stale["secret_ref"]
+
+    service.receive(
+        InboxMessage("telegram", "vault-retry-1", "anna", "one", 1001.0, conversation_kind="direct"),
+        route_id="telegram",
+    )
+
+    assert events.deliver_due() == 1
+    pending = store.event_subscription(failing_id)
+    assert pending is not None
+    assert pending["cursor"] == 0
+    assert pending["attempt_count"] == 0
+    assert pending["last_error"] == "secret_store_unavailable"
+    assert pending["next_attempt_at"] == now[0] + 30.0
+    assert [json.loads(body).get("eventId") for body in hooks[BOB_URL].bodies[1:]] == ["telegram:vault-retry-1"]
+
+    now[0] += 31.0
+    assert events.deliver_due() == 1
+    recovered = store.event_subscription(failing_id)
+    assert recovered is not None and recovered["cursor"] > 0
+    assert [json.loads(body).get("eventId") for body in hooks[ALICE_URL].bodies[1:]] == ["telegram:vault-retry-1"]
+    store.close()
 
 def test_pure_event_helpers():
     assert endpoint_failure(ssl.SSLError("x")).reason == "tls_error"

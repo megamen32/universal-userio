@@ -37,6 +37,14 @@ PYTHON
 case "$target" in
 backend | voice)
     run '/usr/sbin/asterisk -V; /opt/userio-migration-deps/himalaya --version; test -x /usr/local/bin/userio-telegram-grammers; test -x /opt/userio-ocr/userio-ocr; test -x /opt/userio-dion-call-helper'
+    # Import the exact standalone entry in its deployed layout, without running
+    # main or using any runtime configuration/network.
+    run 'test -x /opt/userio-migration-deps/userio_hermes_dispatcher.py; python -I -B -c "import importlib.util, sys; spec = importlib.util.spec_from_file_location(\"public_dispatcher_smoke\", \"/opt/userio-migration-deps/userio_hermes_dispatcher.py\"); module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module; spec.loader.exec_module(module); assert callable(module.main)"'
+    # Launch the packaged stdio facade without a provider, session or secret.
+    run 'echo "{\"connectors\":[]}" >/tmp/facade-smoke.json
+         echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" |
+             userio-mcp-facade --config /tmp/facade-smoke.json |
+             python -c "import json, sys; assert json.load(sys.stdin)[\"result\"][\"serverInfo\"][\"name\"] == \"userio-mcp-facade\""'
     serves_api
     ;;
 portable-voice)

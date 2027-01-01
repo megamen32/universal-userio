@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict, deque
+from threading import Condition
 from typing import Any, TextIO
 
 from .contracts import UserPrincipal
@@ -10,7 +12,7 @@ from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
 from .mcp_events import EVENTS_METHODS, EventSubscriptions, EventsError, advertised
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
 from .mcp_annotations import tool_annotations
-from .error_formatting import format_tool_error, validate_tool_arguments
+from .error_formatting import format_tool_error, result_validation_fault, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -24,10 +26,46 @@ _INSTRUCTIONS = (
 )
 
 
+class ResourceSubscriptionHub:
+    """Compatibility notifications for legacy HTTP MCP resource subscriptions."""
+
+    def __init__(self) -> None:
+        self._condition = Condition()
+        self._subscriptions: dict[str, set[str]] = defaultdict(set)
+        self._events: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
+
+    def subscribe(self, user_id: str, uri: str) -> None:
+        with self._condition:
+            self._subscriptions[user_id].add(uri)
+
+    def unsubscribe(self, user_id: str, uri: str) -> None:
+        with self._condition:
+            self._subscriptions[user_id].discard(uri)
+
+    def publish(self, user_id: str, uri: str) -> None:
+        with self._condition:
+            if uri not in self._subscriptions.get(user_id, set()):
+                return
+            self._events[user_id].append({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": {"uri": uri},
+            })
+            self._condition.notify_all()
+
+    def wait(self, user_id: str, timeout: float = 30.0) -> dict[str, Any] | None:
+        with self._condition:
+            if not self._events[user_id]:
+                self._condition.wait(timeout)
+            return self._events[user_id].popleft() if self._events[user_id] else None
+
+
 # REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
     surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None,
-    events: EventSubscriptions | None = None, compact: bool = True,
+    events: EventSubscriptions | None = None,
+    subscription_hub: ResourceSubscriptionHub | None = None,
+    compact: bool = True,
 ) -> dict[str, Any] | None:
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Invalid Request")
@@ -80,14 +118,19 @@ def json_rpc_response(
             # server/discover plus per-request _meta, so never claim it here.
             protocol = "2024-11-05"
             can_read = principal is None or surface._store.capability_enabled("read", user_id=principal.user_id)
+            can_subscribe = (
+                principal is not None and subscription_hub is not None and can_read
+                and not principal.hidden_chats
+                and surface._store.capability_enabled("subscribe", user_id=principal.user_id)
+            )
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
                 "instructions": _INSTRUCTIONS,
                 "capabilities": {
                     "tools": {"listChanged": False},
-                    # Resource subscription was never published; events are the way to be told what arrives.
-                    "resources": {"subscribe": False, "listChanged": False},
+                    # Legacy resource notifications are available only when an HTTP hub is wired.
+                    "resources": {"subscribe": can_subscribe, "listChanged": False},
                     **(advertised(surface._store, principal) if events is not None else {}),
                 },
             }
@@ -95,14 +138,11 @@ def json_rpc_response(
             if method == "tools/call":
                 tool_name = params.get("name")
                 if not isinstance(tool_name, str) or not tool_name:
-                    return _tool_call_error(request_id, "field name: expected a non-empty string", modern=modern)
+                    return _finish(request_id, method, _tool_call_result("field name: expected a non-empty string"), modern, principal)
                 tool_arguments = params.get("arguments", {})
-                if isinstance(tool_arguments, dict):
-                    tool_arguments = dict(tool_arguments)
-                    if tool_name in {"userio.channels.list", "userio.channels.search"} and tool_arguments.get("channel") == "gmail":
-                        tool_arguments["channel"] = "mail"
-                    if tool_name == "userio.meetings.telemost.start" and tool_arguments.get("confirm") is True:
-                        tool_arguments.pop("confirm")
+                if tool_name == "userio.meetings.telemost.start" and isinstance(tool_arguments, dict):
+                    # Cached clients may still send this retired flag; it did not authorize entry.
+                    tool_arguments = {key: value for key, value in tool_arguments.items() if key != "confirm"}
                 spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
                 ignored_fields: tuple[str, ...] = ()
                 if spec is not None:
@@ -113,16 +153,20 @@ def json_rpc_response(
                         )
                         params = {**params, "arguments": normalized}
                     except ValueError as error:
-                        return _tool_call_error(request_id, format_tool_error(error, tool_arguments), modern=modern)
+                        return _finish(request_id, method, _tool_call_result(format_tool_error(error)), modern, principal)
             result = surface.dispatch(method, params, principal=principal)
             if method == "tools/call" and ignored_fields and isinstance(result, dict):
-                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                known = ", ".join(spec.input_schema.get("properties", {})) or "none"
                 result["warnings"] = [
-                    f"field {field} is unknown and was ignored; known: {known}"
-                    for field in ignored_fields
+                    f"field arguments: ignored unexpected fields; allowed: {known}",
                 ]
             if method == "tools/call":
                 result = dict(result)
+                if spec is not None:
+                    fault = result_validation_fault(result, spec.input_schema)
+                    if fault is not None:
+                        result.setdefault("code", result["error"])
+                        result["error"] = format_tool_error(fault)
                 media_blocks = result.pop("_mcp_content_blocks", [])
                 if compact:
                     result = compact_tool_result(params.get("name"), result)
@@ -151,6 +195,28 @@ def json_rpc_response(
             if events is None:
                 return _error(request_id, -32601, "Method not found")
             result = events.dispatch(method, params, principal)
+        elif method in {"resources/subscribe", "resources/unsubscribe"}:
+            # Keep pre-extension notifications for configured legacy HTTP clients only.
+            if modern or subscription_hub is None:
+                return _error(request_id, -32601, "Method not found")
+            uri = params.get("uri")
+            if not isinstance(uri, str) or not uri:
+                return _error(request_id, -32602, "uri is required")
+            if uri != "userio://inbox/unread":
+                return _error(request_id, -32602, "resource is not subscribable")
+            if principal is None:
+                return _error(request_id, -32603, "subscriptions unavailable")
+            if not surface._store.capability_enabled("read", user_id=principal.user_id):
+                return _error(request_id, -32003, "read capability disabled")
+            if principal.hidden_chats:
+                return _error(request_id, -32003, "connection_read_scope_only")
+            if not surface._store.capability_enabled("subscribe", user_id=principal.user_id):
+                return _error(request_id, -32003, "subscribe capability disabled")
+            if method == "resources/subscribe":
+                subscription_hub.subscribe(principal.user_id, uri)
+            else:
+                subscription_hub.unsubscribe(principal.user_id, uri)
+            result = {}
         elif method == "ping" and not modern:
             result = {}
         else:
@@ -163,6 +229,12 @@ def json_rpc_response(
         return _error(request_id, -32002, str(error).strip("'") or "resource not found")
     except (TypeError, ValueError) as error:
         return _error(request_id, -32602, str(error) or "Invalid params")
+    return _finish(request_id, method, result, modern, principal)
+
+
+def _finish(request_id: Any, method: Any, result: dict[str, Any], modern: bool,
+            principal: UserPrincipal | None) -> dict[str, Any]:
+    """Wrap one result; every modern success or tool error gets the same envelope."""
     if modern:
         result = dict(result)
         result.setdefault("resultType", "complete")
@@ -180,17 +252,14 @@ def sse_message(payload: dict[str, Any]) -> bytes:
 
 
 
-def _tool_call_error(request_id: Any, message: str, *, modern: bool = False) -> dict[str, Any]:
+def _tool_call_result(message: str) -> dict[str, Any]:
     payload = {"ok": False, "error": message}
-    result = {
+    return {
         "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
         "structuredContent": payload,
         "isError": True,
     }
-    if modern:
-        result["resultType"] = "complete"
-        result["_meta"] = {"io.modelcontextprotocol/serverInfo": _SERVER_INFO}
-    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     error = {"code": code, "message": message}

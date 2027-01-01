@@ -215,7 +215,10 @@ UserIO поддерживает официальное расширение MCP 
 
 Сервер объявляет расширение в `server/discover` (`capabilities.extensions`) и в старом
 `initialize` (`capabilities.events`), но только когда у пользователя включены права
-чтения и подписки. Старая подписка на ресурс (`resources/subscribe`) удалена.
+чтения и подписки. Для совместимости со старыми HTTP-клиентами legacy-транспорт также
+сохраняет `resources/subscribe` и `resources/unsubscribe` для `userio://inbox/unread`;
+они доступны только при включённых правах чтения и подписки, не объявляются в stdio
+или современном stateless-транспорте и не заменяют MCP Events.
 
 - `events/list` — описания типов событий: аргументы (`account_ref`, `conversation_id`),
   схема полезной нагрузки и способы доставки (`poll`, `webhook`).

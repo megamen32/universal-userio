@@ -126,7 +126,7 @@ fn rows(list: &V, name: &str) -> Result<Vec<V>> {
         .collect()
 }
 
-impl App {
+impl AccountApp {
     pub(super) fn own_showcase(&self) -> Result<V> {
         let full = self.submit("get_full_user", json!({"user_id":null}), None)?;
         let stories = self.submit("get_own_stories", json!({}), None)?;

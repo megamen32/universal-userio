@@ -64,6 +64,7 @@ ACCOUNT_ADD_SPEC = ToolSpec(
 
 
 TOOL_SPECS = (
+    ToolSpec("userio.connection.get", "Identify this authenticated connection without exposing credentials or hidden chats.", schema({})),
     ACCOUNT_ADD_SPEC,
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
@@ -695,7 +696,8 @@ TELEMOST_SPECS = (
     ToolSpec('userio.meetings.telemost.start',
         'Join one explicitly requested Telemost meeting as a visible, muted recorder in one call; no separate approval. Never replay accepted or UNKNOWN joins.',
         schema({'url':{'type':'string','maxLength':2048},'request_id':{'type':'string','minLength':16,'maxLength':128},
-                'max_seconds':{'type':'integer','minimum':30,'maximum':7200}},
+                'max_seconds':{'type':'integer','minimum':30,'maximum':7200},
+                'confirm':{'type':'boolean','description':'Deprecated and ignored; the call itself authorizes the join.'}},
                ['url','request_id'])),
     ToolSpec('userio.meetings.telemost.get','Read recording, audio links and transcription for this owned meeting.',
         schema({'meeting_id':{'type':'string'}},['meeting_id'])),

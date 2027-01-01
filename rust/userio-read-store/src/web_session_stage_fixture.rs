@@ -16,6 +16,7 @@ mod principal_verified_stage_tests;
 enum Scenario {
     Normal,
     CurrentRole,
+    Derived,
     Revoked,
     Orphan,
     Unavailable,
@@ -46,12 +47,12 @@ impl Fixture {
         let connection = Connection::open_in_memory()?;
         connection.execute_batch(
             "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL);
-             CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+             CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL, source_token_id TEXT);
              INSERT INTO users VALUES ('fictional-user','fictional-name','owner');",
         )?;
         let digest = credential_digest(&fictional_cookie());
         connection.execute(
-            "INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0)",
+            "INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0,NULL)",
             params![digest.as_slice()],
         )?;
         match scenario {
@@ -60,6 +61,7 @@ impl Fixture {
                 connection
                     .execute_batch("UPDATE users SET role='user',username='fictional-renamed';")?;
             }
+            Scenario::Derived => connection.execute_batch("UPDATE oauth_sessions SET source_token_id='fixture-source';")?,
             Scenario::Revoked => connection.execute_batch("DELETE FROM oauth_sessions;")?,
             Scenario::Orphan => connection.execute_batch("DELETE FROM users;")?,
             Scenario::Unavailable => connection.execute_batch("DROP TABLE oauth_sessions;")?,
@@ -91,7 +93,7 @@ fn lookup_fixture(connection: &Connection, digest: [u8; 32], now: f64) -> rusqli
         return Ok(Stage::Unavailable);
     }
     let mut statement = connection.prepare(
-        "SELECT u.id,u.username,u.role,s.expires_at FROM main.oauth_sessions s
+        "SELECT u.id,u.username,u.role,s.expires_at,s.source_token_id FROM main.oauth_sessions s
          JOIN main.users u ON u.id=s.user_id
          WHERE s.session_hash=? AND s.expires_at>? LIMIT 2",
     )?;
@@ -103,6 +105,7 @@ fn lookup_fixture(connection: &Connection, digest: [u8; 32], now: f64) -> rusqli
     let username: String = row.get(1)?;
     let current_role: String = row.get(2)?;
     let expires_at: f64 = row.get(3)?;
+    let source_token_id: Option<String> = row.get(4)?;
     if rows.next()?.is_some() {
         return Ok(Stage::Unavailable);
     }
@@ -113,6 +116,7 @@ fn lookup_fixture(connection: &Connection, digest: [u8; 32], now: f64) -> rusqli
         username: &username,
         current_role: &current_role,
         expires_at,
+        source_token_id: source_token_id.as_deref(),
     });
     Ok(match project_web_session(observation, now) {
         WebSessionProjection::Matched(row) => Stage::Projected {
@@ -218,14 +222,15 @@ impl ReadOnlyFixtureFile {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
             "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL);
-             CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+             CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL, source_token_id TEXT);
              CREATE TABLE api_tokens (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
-                revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+                revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT,oauth_client_id TEXT,oauth_connection_id TEXT,hidden_chats TEXT);
+             CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
              INSERT INTO users VALUES ('fictional-session-user','fixture-session','owner'),
                                       ('fictional-stored-user','fixture-stored','user');"
         ).unwrap();
         db.execute(
-            "INSERT INTO oauth_sessions VALUES (?1,'fictional-session-user',21.0)",
+            "INSERT INTO oauth_sessions VALUES (?1,'fictional-session-user',21.0,NULL)",
             params![credential_digest(&fictional_cookie()).as_slice()],
         )
         .unwrap();
@@ -301,4 +306,11 @@ fn same_opened_read_store_observes_both_fictional_credentials_without_admission(
     drop(bearer);
     drop(opened);
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn actual_linked_cookie_never_projects_an_unrestricted_user() {
+    let store = Fixture::new(Scenario::Derived).unwrap();
+    let header = format!("userio_web_session={}", fictional_cookie());
+    assert_eq!(store.observe(&[&header], 20.0), Stage::Unavailable);
 }

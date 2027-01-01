@@ -2388,6 +2388,8 @@ class PreparedCall:
     dot: tuple | None = None  # agentcall_dot.Dot
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
+    # Server-owned alternate caller routing, never an owner/QA grant.
+    named_dot_route: bool = False
 
 
 # REMOVE_AFTER 2027-03-28: retire the legacy Python call lifecycle controller implementation behind the Rust call owner;
@@ -2965,7 +2967,8 @@ class CallController:
                 await self.stream_telegram_transport(request, reader, writer)
                 return
             if request.get("action") == "prepare_incoming":
-                result = self.prepare_incoming(str(request.get("caller_number") or ""))
+                result = self.prepare_incoming(str(request.get("caller_number") or ""),
+                                               host_route_admitted=incoming_only)
             else:
                 result = await self.prepare(
                     str(request.get("message") or ""),
@@ -3146,13 +3149,21 @@ class CallController:
             try: await writer.wait_closed()
             except (BrokenPipeError, ConnectionResetError): pass
 
-    def prepare_incoming(self, caller: str) -> dict[str, Any]:
+    def prepare_incoming(self, caller: str, *, host_route_admitted: bool = False) -> dict[str, Any]:
         expected = normalized_peer_digits(self.config.outbound_target)
         owner = len(expected) >= 8 and normalized_peer_digits(caller) == expected
         dot = None
+        named_dot_route = False
         if owner:
             from agentcall_dot import phone_dot
             dot = phone_dot()
+        elif (host_route_admitted and os.environ.get("AGENTCALL_PHONE_DOT_MAP")
+              and re.fullmatch(r"\+?[0-9 ()-]+", caller)):
+            # Only the existing host-only incoming socket may select the
+            # explicit named route. It does not confer owner mode.
+            from agentcall_dot import named_phone_dot
+            dot = named_phone_dot(normalized_peer_digits(caller))
+            named_dot_route = dot is not None
         account_ref, peer_ref = call_peer_snapshot(self.config.peer_account_ref, caller)
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
@@ -3172,6 +3183,7 @@ class CallController:
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
             peer_label=peer_label, host_answered_incoming=True, dot=dot,
+            named_dot_route=named_dot_route,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}
@@ -4355,7 +4367,8 @@ async def handle_call(
         call_mode = prepared.agent_context.get('call_mode') if prepared is not None else ''
         qa_admission = qa_test_admission(call_mode, prepared)
         qa = call_mode == 'qa_incoming' and qa_admission['allowed']
-        if call_mode == 'incoming_guest' and not qa:
+        named_dot_route = bool(prepared is not None and prepared.named_dot_route)
+        if call_mode == 'incoming_guest' and not qa and not named_dot_route:
             promotion = qa_guest_promotion(prepared)
             if promotion['allowed']:
                 qa = True
@@ -4394,14 +4407,18 @@ async def handle_call(
             phone_keys.start(config.fast_agent_home)
         if host_answered_incoming and not qa and prepared.dot is not None:
             from agentcall_dot import talk_to_dot, wants_assistant
-            if wants_assistant():
+            if not named_dot_route and wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
             else:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
                 words = prepared.dot.words
+                # An alternate caller does not share the owner's redial
+                # history, nor acquire the owner's physical key listener.
+                route_options = {"remember_redial": False} if named_dot_route else {}
                 outcome = await talk_to_dot(reader, writer, prepared.dot, phone=phone_keys,
-                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''))
+                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''),
+                                            **route_options)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'

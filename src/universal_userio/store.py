@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -313,6 +314,14 @@ class SQLiteUserIOStore:
                 "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
                 "ON messages(user_id,conversation_id,deleted_at,seen_at)"
             )
+            # Count nonblank live text without reading every message body. The
+            # existing conversation/time and UNIQUE document-rowid indexes already
+            # support the other measured lookup plans.
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_text_coverage_idx "
+                "ON messages(user_id) WHERE deleted_at IS NULL "
+                "AND length(trim(coalesce(body,''))) > 0"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
@@ -412,7 +421,8 @@ class SQLiteUserIOStore:
                 token_type TEXT NOT NULL DEFAULT 'access',
                 expires_at REAL,
                 oauth_client_id TEXT,
-                scope TEXT
+                scope TEXT,
+                name TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON api_tokens(user_id,revoked_at);
             CREATE TABLE IF NOT EXISTS account_links (
@@ -508,8 +518,10 @@ class SQLiteUserIOStore:
             ("expires_at", "REAL"),
             ("oauth_client_id", "TEXT"),
             ("scope", "TEXT"),
+            ("name", "TEXT NOT NULL DEFAULT ''"),
             ("account_refs", "TEXT"),
             ("mandate_id", "TEXT"),
+            ("hidden_chats", "TEXT"),
         ):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE api_tokens ADD COLUMN {name} {definition}")
@@ -517,6 +529,8 @@ class SQLiteUserIOStore:
             "CREATE UNIQUE INDEX IF NOT EXISTS api_tokens_task_mandate_idx "
             "ON api_tokens(mandate_id) WHERE kind='task_mandate' AND mandate_id IS NOT NULL"
         )
+        from .oauth_connections import ensure_schema
+        ensure_schema(self._connection)
 
     def _contact_names_migration(self) -> None:
         columns = {str(row["name"]) for row in self._connection.execute("PRAGMA table_info(contact_names)")}
@@ -1654,16 +1668,25 @@ class SQLiteUserIOStore:
     def authenticate_token_id(self, token_id: str) -> UserPrincipal | None:
         return self._authenticate_token('t.id', token_id)
 
-    def _authenticate_token(self, field: str, value: str) -> UserPrincipal | None:
+    def _authenticate_token(self, field: str, value: str, *, bridge_family: bool = False) -> UserPrincipal | None:
         with self._lock:
             row = self._connection.execute(
                 f"""
-                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs FROM api_tokens t JOIN users u ON u.id=t.user_id
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.name,t.account_refs,t.oauth_client_id,
+                    c.id AS oauth_connection_id,CASE WHEN t.kind='oauth' AND c.legacy=0 THEN c.hidden_chats ELSE t.hidden_chats END AS hidden_chats
+                FROM api_tokens t JOIN users u ON u.id=t.user_id
+                LEFT JOIN oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id
+                    AND c.client_id=t.oauth_client_id
                 WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
-                  AND t.kind<>'task_mandate'
-                  AND (t.expires_at IS NULL OR t.expires_at>?)
+                  AND t.kind<>'task_mandate' AND (t.kind<>'oauth' OR c.id IS NOT NULL)
+                  AND (t.expires_at IS NULL OR t.expires_at>? OR
+                    (? AND t.kind='oauth' AND c.legacy=0 AND EXISTS (
+                        SELECT 1 FROM api_tokens r WHERE r.kind='oauth' AND r.token_type='refresh'
+                        AND r.user_id=t.user_id AND r.oauth_client_id=t.oauth_client_id
+                        AND r.oauth_connection_id=c.id AND r.revoked_at IS NULL AND r.expires_at>?
+                    )))
                 """,
-                (value, time.time()),
+                (value, time.time(), bridge_family, time.time()),
             ).fetchone()
         return None if row is None else UserPrincipal(
             str(row["id"]), str(row["username"]), str(row["role"]),
@@ -1674,7 +1697,17 @@ class SQLiteUserIOStore:
                                 if row['scope'] in {'messenger_actions','telegram_admin'} else tuple(g['account_ref'] for g in json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None),
             meeting_recorder=row['kind']=='personal' and row['scope']=='meeting_recording',
             messenger_grants=tuple(json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None,
+            hidden_chats=tuple(dict.fromkeys(
+                self.resolve_conversation_id(cid, user_id=row['id'])
+                for cid in json.loads(row['hidden_chats'] or '[]')
+            )),
             token_id=str(row['token_id']),
+            oauth_connection_id=row["oauth_connection_id"], oauth_client_id=row["oauth_client_id"],
+            # Legacy named personal tokens predate the scope column, but
+            # remain delegated credentials, not browser/owner logins.
+            delegated_credential=(row["kind"] == "oauth" or (
+                row["kind"] == "personal" and (row["scope"] is not None or bool(row["name"]))
+            )),
         )
 
     def register_oauth_client(
@@ -1770,16 +1803,17 @@ class SQLiteUserIOStore:
             )
         return UserPrincipal(user_id, username, "user"), True
 
-    def create_oauth_session(self, user_id: str, *, lifetime: int = 600) -> str:
+    def create_oauth_session(self, user_id: str, *, lifetime: int = 600, source_token_id: str | None = None) -> str:
         session = secrets.token_urlsafe(32)
         with self._lock, self._connection:
             self._connection.execute(
-                "INSERT INTO oauth_sessions VALUES (?,?,?)",
-                (self._token_hash(session), user_id, time.time() + lifetime),
+                "INSERT INTO oauth_sessions(session_hash,user_id,expires_at,source_token_id) VALUES (?,?,?,?)",
+                (self._token_hash(session), user_id, time.time() + lifetime, source_token_id),
             )
         return session
 
-    def issue_web_session_ticket(self, *, user_id: str, audience: str, code_challenge: str) -> str:
+    def issue_web_session_ticket(self, *, user_id: str, audience: str, code_challenge: str,
+                                 source_token_id: str | None = None) -> str:
         if audience != "https://userio.dmo.airlockrun.ru":
             raise ValueError("web_session_audience_not_allowed")
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge):
@@ -1788,12 +1822,12 @@ class SQLiteUserIOStore:
         with self._lock, self._connection:
             self._connection.execute("DELETE FROM web_session_tickets WHERE expires_at<=?", (time.time(),))
             self._connection.execute(
-                "INSERT INTO web_session_tickets VALUES (?,?,?,?,?)",
-                (self._token_hash(ticket), user_id, audience, code_challenge, time.time() + 45),
+                "INSERT INTO web_session_tickets(ticket_hash,user_id,audience,code_challenge,expires_at,source_token_id) VALUES (?,?,?,?,?,?)",
+                (self._token_hash(ticket), user_id, audience, code_challenge, time.time() + 45, source_token_id),
             )
         return ticket
 
-    def redeem_web_session_ticket(self, *, ticket: str, code_verifier: str, audience: str) -> str | None:
+    def redeem_web_session_ticket(self, *, ticket: str, code_verifier: str, audience: str) -> tuple[str, str | None] | None:
         import base64
         if (not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", ticket)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", code_verifier)):
@@ -1803,7 +1837,7 @@ class SQLiteUserIOStore:
         ).decode("ascii").rstrip("=")
         with self._lock, self._connection:
             row = self._connection.execute(
-                "SELECT user_id,code_challenge FROM web_session_tickets "
+                "SELECT user_id,code_challenge,source_token_id FROM web_session_tickets "
                 "WHERE ticket_hash=? AND audience=? AND expires_at>?",
                 (self._token_hash(ticket), audience, time.time()),
             ).fetchone()
@@ -1814,20 +1848,53 @@ class SQLiteUserIOStore:
                 (self._token_hash(ticket),),
             ).rowcount != 1:
                 return None
-            return str(row["user_id"])
+            source = row["source_token_id"]
+            if source is not None:
+                principal = self._bridge_principal(str(row["user_id"]), source)
+                if (principal is None or principal.hidden_chats or principal.read_only
+                        or principal.meeting_recorder or principal.messenger_accounts is not None
+                        or principal.messenger_grants is not None
+                        or not self.capability_enabled("read", user_id=principal.user_id)):
+                    return None
+            return str(row["user_id"]), source
+
+    def _bridge_principal(self, user_id: str, source_token_id: str) -> UserPrincipal | None:
+        # Keep the originating bearer and, for an unambiguous grant family,
+        # follow access rotation. Never follow a legacy group by client alone.
+        with self._lock:
+            origin = self._connection.execute("""SELECT t.id,t.kind,t.oauth_client_id,
+                c.id AS connection_id,c.legacy FROM api_tokens t
+                LEFT JOIN oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id
+                    AND c.client_id=t.oauth_client_id
+                WHERE t.id=? AND t.user_id=? AND t.revoked_at IS NULL AND t.token_type='access'""",
+                (source_token_id, user_id)).fetchone()
+            if origin is None:
+                return None
+            # Only a successfully authenticated browser session can use the
+            # family lifetime. Bearer authentication always enforces access
+            # expiry; an active refresh in this exact nonlegacy family keeps
+            # the previously issued browser session alive until its own TTL.
+            family = bool(origin["kind"] == "oauth" and origin["connection_id"] and not origin["legacy"])
+            principal = self._authenticate_token("t.id", source_token_id, bridge_family=family)
+            if (principal is None or principal.user_id != user_id
+                    or not self.capability_enabled("read", user_id=user_id)):
+                return None
+            return replace(principal, derived_session=True)
 
     def oauth_session_user(self, session: str) -> UserPrincipal | None:
         with self._lock:
             row = self._connection.execute(
                 """
-                SELECT u.id,u.username,u.role FROM oauth_sessions s JOIN users u ON u.id=s.user_id
+                SELECT u.id,u.username,u.role,s.source_token_id FROM oauth_sessions s JOIN users u ON u.id=s.user_id
                 WHERE s.session_hash=? AND s.expires_at>?
                 """,
                 (self._token_hash(session), time.time()),
             ).fetchone()
-        return None if row is None else UserPrincipal(
-            str(row["id"]), str(row["username"]), str(row["role"])
-        )
+            if row is None:
+                return None
+            if row["source_token_id"] is not None:
+                return self._bridge_principal(str(row["id"]), row["source_token_id"])
+            return UserPrincipal(str(row["id"]), str(row["username"]), str(row["role"]))
 
     def create_oauth_code(
         self, *, user_id: str, client_id: str, redirect_uri: str, code_challenge: str | None,
@@ -1870,8 +1937,10 @@ class SQLiteUserIOStore:
         refresh_token = "uio_refresh_" + secrets.token_urlsafe(32)
         now = time.time()
         with self._lock, self._connection:
-            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600)
-            self._insert_oauth_token(refresh_token, user_id, client_id, scope, "refresh", now + 30 * 86400)
+            from .oauth_connections import create_connection
+            connection_id = create_connection(self._connection, user_id, client_id)
+            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600, connection_id)
+            self._insert_oauth_token(refresh_token, user_id, client_id, scope, "refresh", now + 30 * 86400, connection_id)
         return {
             "access_token": access_token, "token_type": "Bearer", "expires_in": 3600,
             "refresh_token": refresh_token, "scope": scope,
@@ -1889,6 +1958,19 @@ class SQLiteUserIOStore:
             ).fetchone()
             if row is None or str(row["oauth_client_id"]) != client_id:
                 return None
+            connection_id = row["oauth_connection_id"]
+            family = self._connection.execute(
+                "SELECT legacy FROM oauth_connections WHERE id=? AND user_id=? AND client_id=?",
+                (connection_id, row["user_id"], client_id),
+            ).fetchone()
+            if family is None:
+                return None
+            from .oauth_connections import legacy_restrictions
+            # A pre-family refresh cannot prove which restricted access token
+            # belonged to it. Never propagate the list to unrelated grants or
+            # mint an unrestricted successor. The owner must select the grant.
+            if family["legacy"] and legacy_restrictions(self._connection, connection_id):
+                return None
             if not self._connection.execute(
                 "UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                 (now, str(row["id"])),
@@ -1897,25 +1979,25 @@ class SQLiteUserIOStore:
             access_token = "uio_oauth_" + secrets.token_urlsafe(32)
             next_refresh = "uio_refresh_" + secrets.token_urlsafe(32)
             user_id, scope = str(row["user_id"]), str(row["scope"])
-            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600)
-            self._insert_oauth_token(next_refresh, user_id, client_id, scope, "refresh", now + 30 * 86400)
+            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600, connection_id)
+            self._insert_oauth_token(next_refresh, user_id, client_id, scope, "refresh", now + 30 * 86400, connection_id)
         return {
             "access_token": access_token, "token_type": "Bearer", "expires_in": 3600,
             "refresh_token": next_refresh, "scope": scope,
         }
 
     def _insert_oauth_token(
-        self, token: str, user_id: str, client_id: str, scope: str, token_type: str, expires_at: float
+        self, token: str, user_id: str, client_id: str, scope: str, token_type: str, expires_at: float, connection_id: str
     ) -> None:
         self._connection.execute(
             """
             INSERT INTO api_tokens
-            (id,user_id,token_hash,created_at,revoked_at,kind,token_type,expires_at,oauth_client_id,scope)
-            VALUES (?,?,?,?,NULL,'oauth',?,?,?,?)
+            (id,user_id,token_hash,created_at,revoked_at,kind,token_type,expires_at,oauth_client_id,scope,oauth_connection_id)
+            VALUES (?,?,?,?,NULL,'oauth',?,?,?,?,?)
             """,
             (
                 "token_" + uuid.uuid4().hex, user_id, self._token_hash(token), time.time(),
-                token_type, expires_at, client_id, scope,
+                token_type, expires_at, client_id, scope, connection_id,
             ),
         )
 
@@ -4853,6 +4935,17 @@ class SQLiteUserIOStore:
                  now, subscription_id, self._user(user_id), generation),
             )
 
+    def defer_event_subscription_delivery(self, subscription_id: str, *, user_id: str,
+                                           generation: str, error: str, now: float) -> None:
+        # Keep the existing cursor and delivery-attempt state; only postpone the retry.
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE mcp_event_subscriptions SET next_attempt_at=?,last_error=?,updated_at=? "
+                "WHERE id=? AND user_id=? AND generation=?",
+                (float(now) + 30.0, str(error)[:200], float(now), subscription_id,
+                 self._user(user_id), generation),
+            )
+
     def delete_event_subscription(self, subscription_id: str, *, user_id: str | None = None,
                                   expected_secret: str | None = None) -> str | None:
         """Remove one subscription, optionally only if it still references the observed secret."""
@@ -5628,8 +5721,10 @@ class SQLiteUserIOStore:
 
     def new_messages(
         self, *, source: str | None = None, limit: int = 50, user_id: str | None = None,
+        hidden_chats: tuple[str, ...] = (),
     ) -> list[dict[str, object]]:
         source_sql, values = self._source_filter(source)
+        hidden_sql = _exclude_chats('c.id', hidden_chats)
         with self._lock:
             rows = self._connection.execute(
                 f"""
@@ -5638,10 +5733,10 @@ class SQLiteUserIOStore:
                 FROM messages m JOIN conversations c
                   ON c.user_id=m.user_id AND c.id=m.conversation_id
                 WHERE m.user_id=? AND m.direction='incoming' AND m.deleted_at IS NULL
-                  AND COALESCE(m.provider_read,m.seen_at IS NOT NULL)=0 {source_sql}
+                  AND COALESCE(m.provider_read,m.seen_at IS NOT NULL)=0 {source_sql}{hidden_sql}
                 ORDER BY m.received_at DESC LIMIT ?
                 """,
-                [self._user(user_id), *values, limit],
+                [self._user(user_id), *values, *hidden_chats, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -5665,6 +5760,7 @@ class SQLiteUserIOStore:
 
     def workspace_events(
         self, *, after: int = 0, limit: int = 50, user_id: str | None = None,
+        hidden_chats: tuple[str, ...] = (),
     ) -> dict[str, object]:
         """Read one user's append-only inbound sequence without changing seen state."""
         if type(after) is not int or after < 0 or after >= 2**63:
@@ -5672,15 +5768,17 @@ class SQLiteUserIOStore:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("workspace limit must be between 1 and 100")
         scoped_user = self._user(user_id)
+        hidden_sql = _exclude_chats('conversation_id', hidden_chats)
+        event_hidden_sql = _exclude_chats('e.conversation_id', hidden_chats)
         with self._read_connection() as connection:
             if not self._in_memory:
                 connection.execute("BEGIN")
             head = connection.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?",
-                (scoped_user,),
+                "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?" + hidden_sql,
+                (scoped_user, *hidden_chats),
             ).fetchone()[0]
             rows = connection.execute(
-                """
+                f"""
                 SELECT e.seq,e.source,e.message_id,e.conversation_id,
                        m.sender,m.body,m.received_at,m.direction,m.sender_is_bot,
                        c.route_id,c.account_ref,c.peer_id,c.conversation_kind
@@ -5693,14 +5791,14 @@ class SQLiteUserIOStore:
                     AND wr.conversation_id=e.conversation_id
                 LEFT JOIN workspace_policy_defaults AS wd ON wd.user_id=e.user_id
                     AND wd.conversation_kind=c.conversation_kind
-                WHERE e.user_id=? AND e.seq>? AND m.direction='incoming' AND e.eligible=1
+                WHERE e.user_id=? AND e.seq>? AND m.direction='incoming' AND e.eligible=1{event_hidden_sql}
                   AND NOT EXISTS (SELECT 1 FROM workspace_exclusions wx
                     WHERE wx.user_id=e.user_id AND wx.conversation_id=e.conversation_id)
                   AND (wr.action='allow' OR (wr.action IS NULL AND
                     COALESCE(wd.enabled,CASE WHEN c.conversation_kind='direct' THEN 1 ELSE 0 END)=1))
                 ORDER BY e.seq LIMIT ?
                 """,
-                (scoped_user, after, limit),
+                (scoped_user, after, *hidden_chats, limit),
             ).fetchall()
         events = [dict(row) for row in rows]
         return {
@@ -6819,6 +6917,8 @@ class SQLiteUserIOStore:
         limit: int = 100, user_id: str | None = None,
         account_ref: str | None = None,
         conversation_ids: list[str] | None = None,
+        hidden_chats: tuple[str, ...] = (),
+        chat_grants=None,
     ) -> list[dict[str, object]]:
         if conversation_ids is not None and not conversation_ids:
             return []
@@ -6836,6 +6936,48 @@ class SQLiteUserIOStore:
         if conversation_ids is not None:
             source_sql += ' AND c.id IN (' + ','.join('?' for _ in conversation_ids) + ')'
             values.extend(conversation_ids)
+        source_sql += _exclude_chats('c.id', hidden_chats)
+        values.extend(hidden_chats)
+        activity_join = ""
+        activity_scope = ""
+        activity_values = []
+        if hidden_chats or chat_grants is not None:
+            # Account activity is part of the list row, so it must not report
+            # timestamps from conversations outside this connection's view.
+            activity_join = "JOIN conversations mc ON mc.user_id=m.user_id AND mc.id=m.conversation_id"
+            activity_scope = (
+                " AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
+                " WHERE a.user_id=mc.user_id AND a.old_id=mc.id)"
+            ) + _exclude_chats('mc.id', hidden_chats)
+            activity_values.extend(hidden_chats)
+        if chat_grants is not None:
+            from .connection_visibility import chat_grants_sql
+            predicate, bindings = chat_grants_sql(chat_grants)
+            source_sql += " AND " + predicate
+            values.append(bindings)
+            predicate, bindings = chat_grants_sql(chat_grants, alias="mc")
+            activity_scope += " AND " + predicate
+            activity_values.append(bindings)
+        # Group before projecting activity: SQLite 3.37 can materialize only
+        # the distinct source list and still run the scalar lookup for every chat.
+        uid = self._user(user_id)
+        activity_cte = ""
+        activity_from = ""
+        activity_expr = "(SELECT MAX(m.received_at) FROM messages m WHERE m.user_id=c.user_id AND m.source=c.source)"
+        activity_params = []
+        if hidden_chats or chat_grants is not None:
+            activity_cte = f"""
+                WITH source_activity AS (
+                    SELECT c.source, (SELECT MAX(m.received_at) FROM messages m {activity_join}
+                        WHERE m.user_id=? AND m.source=c.source{activity_scope}) AS last_at
+                    FROM conversations c
+                    WHERE c.user_id=? {source_sql}
+                    GROUP BY c.source
+                )
+            """
+            activity_from = "LEFT JOIN source_activity sa ON sa.source=c.source"
+            activity_expr = "sa.last_at"
+            activity_params = [uid, *activity_values, uid, *values]
         # Sort strictly by the latest message timestamp so the UI's "fresh on top"
         # rule never drifts because of bookkeeping fields like updated_at.
         # `preview` is the latest body; if that happens to be an attachment
@@ -6845,6 +6987,7 @@ class SQLiteUserIOStore:
         with self._lock:
             rows = self._connection.execute(
                 f"""
+                {activity_cte}
                 SELECT c.id,c.source,c.sender,c.identity_id,c.updated_at,c.account_ref,c.peer_id,
                        (SELECT body FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS preview,
@@ -6875,9 +7018,8 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       (SELECT MAX(m.received_at) FROM messages m
-                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
-                FROM conversations c LEFT JOIN telegram_read_state trs
+                       {activity_expr} AS account_last_at
+                FROM conversations c {activity_from} LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
@@ -6887,7 +7029,7 @@ class SQLiteUserIOStore:
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [self._user(user_id), *values, limit],
+                [*activity_params, uid, *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -6958,3 +7100,7 @@ class SQLiteUserIOStore:
                 """,
                 (time.time(), self._user(user_id), source, message_id),
             ).rowcount == 1
+
+
+def _exclude_chats(column: str, hidden_chats: tuple[str, ...]) -> str:
+    return f" AND {column} NOT IN ({','.join('?' for _ in hidden_chats)})" if hidden_chats else ""

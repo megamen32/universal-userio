@@ -15,6 +15,9 @@ pub(super) fn capabilities(g: &V) -> Vec<&'static str> {
             caps.push("formatting");
         }
     }
+    if rpc("download_media") {
+        caps.push("download");
+    }
     if rpc("get_entity") {
         caps.extend(["profile", "contact.resolve"]);
     }
@@ -90,13 +93,14 @@ fn message(m: &V) -> Result<V> {
     Ok(json!({
         "message_ref":id(&m["id"])?.to_string(),"peer_ref":peer.to_string(),
         "text":m["message"],"outgoing":m["outgoing"],"sender":m["sender_id"],
-        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions
+        "date":m["date"],"service":m["service"],"reply_to":reply,"reactions":reactions,
+        "media":m["media"]
     }))
 }
 fn mutation(method: &str, key: &str) -> String {
     format!("uio_{:x}", Sha256::digest(format!("{method}:{key}")))
 }
-impl App {
+impl AccountApp {
     /// What may really be asked of this account. The person of a link let a product read and
     /// write, never change the profile; a stranger can be written to only once resolved.
     pub(super) fn offers(&self, g: &V) -> Vec<&'static str> {
@@ -292,6 +296,53 @@ impl App {
         if op == "set_profile" {
             return self.set_profile(x, key()?);
         }
+        if op == "download" {
+            let handle = match x.get("media_handle") {
+                Some(value) => {
+                    // Passive voice ingress already carries the host's opaque handle.
+                    ensure!(x.as_object().is_some_and(|fields| fields.len() == 1));
+                    value.as_str().context("media handle")?.to_owned()
+                }
+                None => {
+                    // The public messenger path carries the exact selected message,
+                    // not the provider handle. Resolve it on this account's session.
+                    let source = &x["message"]["source"];
+                    let p = peer(&source["peer_id"])?;
+                    let n = mid(&source["provider_message_id"])?;
+                    let canonical = format!("{}|{p}:{n}", self.account);
+                    let legacy = format!("{p}:{n}");
+                    ensure!(
+                        source["account_ref"] == self.account
+                            && source["channel"] == "telegram"
+                            && (source["message_id"] == canonical
+                                || source["message_id"] == legacy)
+                    );
+                    let index = x["attachment_index"].as_u64().context("attachment index")?;
+                    let media = x["message"]["media"].as_array().context("attachments")?;
+                    // Telegram's message carries one native media object; routing
+                    // metadata can shift the stored attachment index without adding media.
+                    match media.as_slice() {
+                        [] => ensure!(index == 0),
+                        [attachment] => ensure!(
+                            attachment["attachment_index"] == index
+                                && attachment["message_id"] == source["message_id"]
+                        ),
+                        _ => bail!("ambiguous media"),
+                    }
+                    let rows = self.submit("get_messages", json!({"entity":p,"ids":[n]}), None)?;
+                    let rows = rows.as_array().context("messages")?;
+                    ensure!(rows.len() == 1);
+                    let row = &rows[0];
+                    ensure!(row["id"] == n && row["peer_id"] == p.parse::<i64>()?);
+                    row["media"]["media_handle"]
+                        .as_str()
+                        .context("media handle")?
+                        .to_owned()
+                }
+            };
+            ensure!(!handle.is_empty() && handle.len() <= 512);
+            return self.submit("download_media", json!({"media":handle}), None);
+        }
         let p = peer(&x["peer_ref"])?;
         match op {
             "reconcile" => self.reconcile(&p, key()?),
@@ -383,7 +434,9 @@ mod history_tests {
         assert_eq!(parsed["reactions"], json!([{"sender":44,"emoji":"👍"}]));
         row["reply_to_peer_id"] = json!(-10);
         row["reactions"] = V::Null;
+        row["media"] = json!({"kind":"voice","media_handle":"voice-7"});
         let parsed = message(&row).unwrap();
+        assert_eq!(parsed["media"]["kind"], "voice");
         assert!(parsed["reply_to"].is_null());
         assert!(parsed["reactions"].is_null());
     }

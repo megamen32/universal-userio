@@ -14,7 +14,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "1c16665a7e1265589ccb6a98bfd40da6f3226198688548bab7a76e543f1d6fe6",
+    "Dockerfile": "4f5ce30e4f66c07694bb90b5d763531cd8a21288aebb10878106123d572f1e93",
     ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
@@ -52,8 +52,10 @@ def affected(path: str) -> tuple[str, ...]:
     # context and backend provenance; all three Python images consume it.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
         return BACKEND + PORTABLE
-    if path.startswith("rust/userio-native-server/"):
-        relative = path.removeprefix("rust/userio-native-server/")
+    for crate in ("rust/userio-native-server/", "rust/userio-mcp-facade/"):
+        if not path.startswith(crate):
+            continue
+        relative = path.removeprefix(crate)
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND
         if relative.startswith("tests/") or relative == "README.md":
@@ -67,6 +69,8 @@ def affected(path: str) -> tuple[str, ...]:
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL
+    if path == "scripts/userio_hermes_dispatcher.py" or path.startswith("scripts/userio_hermes_dispatcher_lib/"):
+        return BACKEND + PORTABLE
     if path == "scripts/check_installed_native_core.py":
         return BACKEND + PORTABLE
     if path.startswith("scripts/"):

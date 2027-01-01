@@ -8,7 +8,9 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
+from .error_formatting import channel_read_lookup_refusal, format_tool_error
 from .adapters import AdapterNotSupported, UnifiedChannels
+from .connection_visibility import canonical_chat_ids
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
@@ -49,6 +51,7 @@ def _schema(properties: dict[str, Any], required: list[str] | None = None) -> di
 
 
 TOOL_SPECS = (
+    ToolSpec("userio.connection.get", "Identify this authenticated connection without exposing credentials or hidden chats.", _schema({})),
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
@@ -89,7 +92,7 @@ TOOL_SPECS = (
         "identifier": {"type": "string", "minLength": 1, "maxLength": 256},
     }, ["account_ref", "identifier"])),
     ToolSpec("userio.channels.read", "Read one user-owned chat or message. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority. Image attachments are returned as MCP image blocks by default (up to 4 images / 4 MiB); set include_images=false to opt out. Audio bytes are not sent: the result states whether a transcript reached the model.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "chat_id": {"type": "string"}, "message_id": {"type": "string"},
         "before_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "history_limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -183,7 +186,7 @@ TOOL_SPECS = (
     }, ["username", "password"])),
     ToolSpec("userio.inbox.list_new", "Compatibility alias: list this user's unread messages. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
     })),
     ToolSpec("userio.conversation.get", "Compatibility alias: read a conversation. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
@@ -339,10 +342,16 @@ class UserIOMcpSurface:
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
         from .account_links import connected, LINK_TOOLS
+        from .connection_visibility import allowed_tool as connection_tool_allowed
         linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
-            if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
+            if (not principal.hidden_chats or connection_tool_allowed(principal, spec.name)
+                or spec.name == "userio.connection.get" and not principal.read_only)
+            and (not (principal.delegated_credential or principal.derived_session)
+                 or spec.name not in {"userio.users.create", "userio.profile_share.create"})
+            and (not principal.derived_session or spec.name != "userio.web_session.issue")
+            and (not principal.read_only or spec.name in READ_ONLY_TOOLS or principal.hidden_chats)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or linked and spec.name in LINK_TOOLS
@@ -357,6 +366,8 @@ class UserIOMcpSurface:
                         for g in principal.messenger_grants or ()))
             and (not principal.meeting_recorder or spec.name in MEETING_RECORDING_TOOLS)
             and (principal.messenger_accounts is None or spec.name.startswith('userio.messenger.')
+                 or (principal.hidden_chats and principal.messenger_grants is not None
+                     and spec.name == 'userio.draft.reconcile_delivery')
                  or principal.messenger_grants is not None and spec.name in {
                     'search','fetch',
                     'userio.accounts.list','userio.channels.list','userio.channels.search',
@@ -373,7 +384,7 @@ class UserIOMcpSurface:
 
     def resource_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resources": []}
         return {"resources": [
@@ -384,7 +395,7 @@ class UserIOMcpSurface:
 
     def resource_template_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resourceTemplates": []}
         return {"resourceTemplates": [
@@ -576,6 +587,8 @@ class UserIOMcpSurface:
         self, uri: str, *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.hidden_chats:
+            raise PermissionError("connection_read_scope_only")
         if principal.meeting_recorder:
             raise PermissionError('meeting_recording_scope_only')
         user_id = principal.user_id
@@ -613,10 +626,20 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if name == "userio.connection.get":
+            from .oauth_connections import connection_identity
+            return connection_identity(principal)
+        if principal.hidden_chats:
+            if name == "tools/list":
+                return self.tool_manifest(principal=principal)
+            if name == "tools/call":
+                return self.dispatch(str(arguments.get("name")), arguments.get("arguments", {}), principal=principal)
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
             return {"ok": False, "error": "read_only_token"}
         if name == "userio.web_session.issue":
-            if (principal.read_only or principal.service_account
+            if (not principal.token_id or principal.derived_session or principal.read_only or principal.service_account
                     or principal.messenger_accounts is not None
                     or principal.messenger_grants is not None
                     or principal.meeting_recorder
@@ -627,6 +650,7 @@ class UserIOMcpSurface:
                         "ticket": self._store.issue_web_session_ticket(
                             user_id=principal.user_id,
                             audience=str(arguments.get("audience") or ""),
+                            source_token_id=principal.token_id,
                             code_challenge=str(arguments.get("code_challenge") or ""),
                         )}
             except ValueError as error:
@@ -673,7 +697,9 @@ class UserIOMcpSurface:
                 if result is not None:
                     return self._include_read_media({'ok': True, **result}, arguments=arguments, principal=principal)
             except (PermissionError, ValueError, KeyError) as error:
-                return {'ok': False, 'error': str(error).strip("'")}
+                return channel_read_lookup_refusal(name, arguments, error) or {
+                    'ok': False, 'error': str(error).strip("'"),
+                }
         if name == 'userio.channels.download' and not principal.meeting_recorder and (principal.messenger_accounts is None or principal.messenger_grants is not None):
             from .mcp_dispatch import UserIOToolDispatcher
             return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
@@ -733,7 +759,7 @@ class UserIOMcpSurface:
             if required_capability and not self._store.capability_enabled(required_capability, user_id=user_id):
                 return {"ok": False, "error": f"{required_capability}_capability_disabled"}
             if name == "userio.channels.search":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 from .search_surface import search_tool_response
                 return search_tool_response(
                     self._store, arguments, user_id=user_id,
@@ -751,7 +777,7 @@ class UserIOMcpSurface:
                     max_messages=int(arguments.get("max_messages") or 20000),
                 )
                 if not result:
-                    return {"ok": False, "error": "conversation not found"}
+                    raise KeyError("conversation not found")
                 markdown = str(result.pop("markdown"))
                 result["preview"] = markdown[:2000]
                 if len(markdown.encode("utf-8")) <= 32768:
@@ -774,28 +800,15 @@ class UserIOMcpSurface:
                     return {"ok": False, "error": str(error), "code": error.code}
                 return {"ok": True, "peer": resolved.as_dict()}
             if name == "userio.channels.list":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 query = str(arguments.get("search") or "").strip()
                 if query:
                     from .search_surface import search_response
-                    result = search_response(
+                    from .search_surface import with_chat_results
+                    return with_chat_results(search_response(
                         self._store, query, arguments, user_id=user_id,
                         source=self._optional(arguments, "channel"), ignored=ignored_chats,
-                    )
-                    if result.get("scope") == "conversation":
-                        # Keep the list tool's established response shape so callers
-                        # can pass a found chat straight to userio.channels.read.
-                        result["chats"] = [
-                            {
-                                **row,
-                                "channel": row["source"],
-                                "title": row["display_name"] or row["identity_id"] or row["sender"],
-                                "last_message_snippet": row["preview"],
-                                "unread": row["unread_count"],
-                            }
-                            for row in result.get("results", [])
-                        ]
-                    return result
+                    ))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 chats = adapter.list(limit=int(arguments.get("limit", 100)))
                 if "conversation_ids" in arguments:
@@ -809,7 +822,7 @@ class UserIOMcpSurface:
                     if str(chat["id"]) not in ignored_chats
                 ]}
             if name == "userio.channels.read":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 before_id = arguments.get("before_id")
                 history_limit = arguments.get("history_limit")
@@ -831,12 +844,14 @@ class UserIOMcpSurface:
                     )
                 record = result.get("chat") or result.get("message") or {}
                 conversation_id = str(record.get("id") or record.get("conversation_id") or "")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     raise KeyError("chat not found")
                 return self._include_read_media(
                     {"ok": True, **result}, arguments=arguments, principal=principal,
                 )
             if name == "userio.users.create":
+                if principal.delegated_credential or principal.derived_session:
+                    return {"ok": False, "error": "personal_login_required"}
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
                 user, token = self._store.create_user(
@@ -964,7 +979,7 @@ class UserIOMcpSurface:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.inbox.list_new":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 channel = self._optional(arguments, "channel")
                 messages = self._store.new_messages(
                     source=channel, limit=int(arguments.get("limit", 50)), user_id=user_id
@@ -980,16 +995,17 @@ class UserIOMcpSurface:
                     )
                 return {"ok": True, "messages": messages}
             if name == "userio.conversation.get":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 conversation_id = self._required(arguments, "conversation_id")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     return {"ok": True, "conversation": None}
                 conversation = self._store.conversation(conversation_id, user_id=user_id)
-                if conversation is not None:
-                    self._attach_task_reply_associations(
-                        conversation.get("messages", []),
-                        conversation_id=conversation_id, user_id=user_id,
-                    )
+                if conversation is None:
+                    raise KeyError("conversation not found")
+                self._attach_task_reply_associations(
+                    conversation.get("messages", []),
+                    conversation_id=conversation_id, user_id=user_id,
+                )
                 return {"ok": True, "conversation": conversation}
             if name == "userio.message.mark_seen":
                 return {"ok": True, "changed": self._store.mark_seen(
@@ -1046,8 +1062,9 @@ class UserIOMcpSurface:
         except (KeyError, TypeError, ValueError) as error:
             if str(error) == "connector_receipt_unknown":
                 return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
-            from .error_formatting import format_tool_error
-            payload = {"ok": False, "error": format_tool_error(error, arguments)}
+            if refusal := channel_read_lookup_refusal(name, arguments, error):
+                return refusal
+            payload = {"ok": False, "error": format_tool_error(error)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
@@ -1170,7 +1187,8 @@ class UserIOMcpSurface:
     def _required(arguments: dict[str, Any], key: str) -> str:
         value = arguments.get(key)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} is required")
+            from .error_formatting import ToolValidationError
+            raise ToolValidationError(key, "a non-empty string", value)
         return value.strip()
 
     @staticmethod

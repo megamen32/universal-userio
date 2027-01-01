@@ -37,7 +37,7 @@ from .contracts import UserPrincipal
 from .login_codes import LoginCodeService, LoginCodeSettings
 from .mcp_surface import UserIOMcpSurface
 from .mcp_events import NAMED_METHODS, EventSubscriptions
-from .mcp_transport import MODERN_PROTOCOL_VERSION, json_rpc_response, sse_message
+from .mcp_transport import MODERN_PROTOCOL_VERSION, ResourceSubscriptionHub, json_rpc_response, sse_message
 from .oauth import OAuthError, OAuthProvider
 from .personal_tokens import PersonalTokens
 from .token_permissions import read_only_http_allowed, meeting_recorder_http_allowed
@@ -180,6 +180,8 @@ def handler(
     personal_tokens = PersonalTokens(service._store)
     # The delivery worker owns the subscriptions when it runs, so verification and delivery share one cache and vault.
     events = webhook_delivery.events if webhook_delivery is not None else EventSubscriptions(service._store)
+    subscriptions = ResourceSubscriptionHub()
+    service.add_inbound_listener(lambda user_id, _conversation_id, _message: subscriptions.publish(user_id, "userio://inbox/unread"))
     login_codes = login_service or LoginCodeService(
         service._store, settings=LoginCodeSettings.from_env())
     from .max_accounts import MaxAccounts
@@ -447,7 +449,7 @@ def handler(
                 return None, None
             principal = service._store.oauth_session_user(session.value)
             if (principal is None or principal.service_account
-                    or principal.read_only or principal.role != "owner"):
+                    or principal.read_only or principal.derived_session or principal.role != "owner"):
                 return None, None
             return principal, session.value
 
@@ -462,7 +464,9 @@ def handler(
         def _oauth_session(self) -> UserPrincipal | None:
             # Use the account currently selected in the cabinet, including
             # after switching users; a short-lived prior consent is fallback.
-            return self._cookie_principal("userio_web_session") or self._cookie_principal("userio_oauth_session")
+            principal = self._cookie_principal("userio_web_session") or self._cookie_principal("userio_oauth_session")
+            # A bridge session is not interactive consent for a new grant.
+            return None if principal and principal.derived_session else principal
 
         def _basic_client(self) -> tuple[str, str] | None:
             value = self.headers.get("Authorization", "")
@@ -507,6 +511,12 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             presented = self.headers.get('Authorization', '')
+            bearer = (service._store.authenticate_token(presented.removeprefix("Bearer ").strip())
+                      if path != "/mcp" and presented.startswith("Bearer ") else None)
+            if bearer is not None and bearer.hidden_chats:
+                self.close_connection = True
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if path.startswith('/v1/account-links/'):
                 from .account_links import handle
                 handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)
@@ -566,7 +576,16 @@ def handler(
             if path == "/mcp" and not self._mcp_origin_allowed():
                 self._reply(403, {"error": "origin_not_allowed"})
                 return
-            restricted = self._principal()
+            restricted = bearer if bearer is not None else self._principal()
+            if restricted is not None and restricted.hidden_chats and path != "/mcp":
+                self.close_connection = True
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
+            if restricted is not None and not restricted.read_only and (restricted.delegated_credential or restricted.derived_session) and (
+                    path == "/v1/personal-tokens" or path.startswith("/v1/personal-tokens/")
+                    or path in {"/v1/users", "/v1/webhooks/incoming"}):
+                self._reply(403, {"error": "personal_login_required"})
+                return
             if path == "/v1/questions/operation":
                 # The existing service token plus saved dot account binding
                 # identifies the dot holder. No send API or new credentials.
@@ -718,7 +737,7 @@ def handler(
                     if audience != "https://userio.dmo.airlockrun.ru":
                         self._reply(403, {"error": "web_session_audience_not_allowed"})
                         return
-                    user_id = service._store.redeem_web_session_ticket(
+                    redeemed = service._store.redeem_web_session_ticket(
                         ticket=str(payload.get("ticket") or ""),
                         code_verifier=str(payload.get("code_verifier") or ""),
                         audience=audience,
@@ -726,11 +745,12 @@ def handler(
                 except (ValueError, TypeError, json.JSONDecodeError, AttributeError):
                     self._reply(400, {"error": "invalid_request"})
                     return
-                if user_id is None:
+                if redeemed is None or redeemed[1] is None:
                     self._reply(401, {"error": "invalid_or_expired_ticket"})
                     return
+                user_id, source_token_id = redeemed
                 session = service._store.create_oauth_session(
-                    user_id, lifetime=_DASHBOARD_SESSION_LIFETIME
+                    user_id, lifetime=_DASHBOARD_SESSION_LIFETIME, source_token_id=source_token_id
                 )
                 self._reply(200, {"ok": True}, {
                     "Set-Cookie": self._session_cookie(
@@ -988,7 +1008,7 @@ def handler(
                             header_mismatch("Mcp-Name header is missing or does not match request name")
                             return
                     response = json_rpc_response(
-                        surface, request, principal=principal, events=events,
+                        surface, request, principal=principal, events=events, subscription_hub=subscriptions,
                         # Only a browser on our own page sends this: it draws the rows as they are stored.
                         compact=self.headers.get("Sec-Fetch-Site") != "same-origin",
                     )
@@ -1117,11 +1137,34 @@ def handler(
                         self._reply(502, {"error": "Проверочный webhook не доставлен. Проверьте адрес и повторите."}); return
                     self._reply(200, {"ok": True, "message": "Проверочное событие доставлено."}, {"Cache-Control": "no-store"})
                     return
+                if path.startswith("/v1/oauth-connections/") and path.endswith("/hidden-chats"):
+                    from .oauth_connections import can_manage, update_hidden_chats
+                    if not can_manage(principal) or (not principal.token_id and
+                            self._cookie_principal("userio_web_session") is None):
+                        self._reply(403, {"error": "personal_login_required"}); return
+                    connection_id = unquote(path.removeprefix("/v1/oauth-connections/").removesuffix("/hidden-chats"))
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"hidden_chats"}:
+                        raise ValueError("hidden_chats list required")
+                    self._reply(200, update_hidden_chats(service._store, user_id, connection_id, payload["hidden_chats"]),
+                                {"Cache-Control": "no-store"})
+                    return
+                if path.startswith("/v1/personal-tokens/") and path.endswith("/hidden-chats"):
+                    if principal.service_account or principal.read_only or principal.messenger_accounts is not None:
+                        raise PermissionError("personal login required")
+                    token_id = unquote(path.removeprefix("/v1/personal-tokens/").removesuffix("/hidden-chats"))
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"hidden_chats"}:
+                        raise ValueError("hidden_chats list required")
+                    self._reply(200, personal_tokens.update_hidden_chats(user_id, token_id, payload["hidden_chats"]),
+                                headers={"Cache-Control": "no-store"})
+                    return
                 if path.startswith('/v1/personal-tokens/') and path.endswith('/permissions'):
                     if principal.service_account:
                         raise PermissionError('personal login required')
                     token_id = unquote(path.removeprefix('/v1/personal-tokens/').removesuffix('/permissions'))
-                    self._reply(200, personal_tokens.update_permissions(user_id,token_id,self._json().get('grants')),
+                    payload = self._json()
+                    self._reply(200, personal_tokens.update_permissions(user_id, token_id, payload.get('grants'), payload.get('hidden_chats')),
                         headers={'Cache-Control':'no-store'})
                     return
                 if path == '/v1/preferences/ai':
@@ -1139,7 +1182,7 @@ def handler(
                     payload = self._json()
                     self._reply(201, personal_tokens.create(user_id, payload.get("name", ""),
                                                           scope=payload.get("scope", "full_access"),
-                                                          account_refs=payload.get('account_refs'), grants=payload.get('grants')),
+                                                          account_refs=payload.get('account_refs'), grants=payload.get('grants'), hidden_chats=payload.get('hidden_chats')),
                                 headers={"Cache-Control": "no-store"})
                     return
                 if path.startswith("/v1/workspace/secretary/deep-jobs/") and path.endswith("/progress"):
@@ -2076,6 +2119,9 @@ def handler(
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -2118,12 +2164,208 @@ def handler(
             except (RuntimeError, OSError):
                 self._reply(502, {"error": "Не удалось подтвердить изменение. Обновите диалог перед повтором."})
 
+        def _conversation_list_http(self, query, user_id, *, principal=None) -> None:
+            if not service._store.capability_enabled("read", user_id=user_id):
+                self._reply(403, {"error": "read_capability_disabled"}); return
+            source = query.get("source", [""])[0].strip().lower() or None
+            exact_source = query.get("exact_source", [""])[0].strip().lower() in {"1", "true", "yes"}
+            account_ref = query.get("account_ref", [""])[0].strip() or None
+            if account_ref and len(account_ref) > 128:
+                self._reply(400, {"error": "invalid account_ref"}); return
+            conversation_ids = None
+            folder_query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            if 'conversation_ids' in folder_query:
+                raw_ids = folder_query['conversation_ids']
+                conversation_ids = list(dict.fromkeys(raw_ids[0].split(',')))
+                if len(raw_ids) != 1 or not 1 <= len(conversation_ids) <= 100 or any(
+                    not item or len(item) > 128 or not all(c.isalnum() or c in '_:-' for c in item)
+                    for item in conversation_ids
+                ):
+                    self._reply(400, {"error": "invalid conversation_ids"}); return
+            limit = 100
+            if principal is not None and "limit" in folder_query:
+                raw_limit = folder_query["limit"]
+                try:
+                    if len(raw_limit) != 1 or not 1 <= int(raw_limit[0]) <= 100:
+                        raise ValueError
+                    limit = int(raw_limit[0])
+                except ValueError:
+                    self._reply(400, {"error": "limit_must_be_1_to_100"}); return
+            conversations = service._store.conversations(
+                source=source, exact_source=exact_source, account_ref=account_ref, user_id=user_id,
+                conversation_ids=conversation_ids, limit=limit,
+                hidden_chats=principal.hidden_chats if principal else (),
+                chat_grants=principal.messenger_grants if principal else None,
+            )
+            # If the latest message in a conversation is an attachment
+            # placeholder ([image], [document] …) replace it with the most
+            # recent text body so the chat list and the search box always
+            # point at real content the operator can act on.
+            placeholder_ids = [
+                str(entry["id"]) for entry in conversations
+                if str(entry.get("preview") or "").startswith("[")
+                and str(entry.get("preview") or "").endswith("]")
+            ]
+            text_overrides = service._store.last_text_bodies_for(
+                placeholder_ids, user_id=user_id,
+            )
+            for entry in conversations:
+                entry["analysis_policy"] = service._store.evaluate_workspace_chat(
+                    conversation_id=str(entry["id"]), user_id=user_id,
+                )
+                preview = str(entry.get("preview") or "")
+                if preview.startswith("[") and preview.endswith("]"):
+                    replacement = text_overrides.get(str(entry["id"]))
+                    if replacement:
+                        preview = replacement
+                # Conversation lists need a compact preview. The full message
+                # remains available from /v1/conversations/{id}.
+                entry["preview"] = preview[:4096]
+            self._reply(200, {"conversations": conversations}, {"Cache-Control": "no-store"} if principal else None)
+
+        def _search_http(self, query, user_id, *, principal=None) -> None:
+            headers = {"Cache-Control": "no-store"} if principal else None
+            if not service._store.capability_enabled("read", user_id=user_id):
+                self._reply(403, {"error": "read_capability_disabled"}); return
+            text = query.get("q", [""])[0].strip()
+            source = query.get("source", [""])[0].strip().lower() or None
+            account_ref = query.get("account_ref", [""])[0].strip() or None
+            if account_ref and len(account_ref) > 128:
+                self._reply(400, {"error": "invalid account_ref"}); return
+            try:
+                limit = max(1, min(int(query.get("limit", ["100"])[0]), 500))
+            except ValueError:
+                limit = 100
+            match_type = query.get("match_type", ["all"])[0]
+            if match_type not in {"all", "exact", "fuzzy"}:
+                self._reply(400, {"error": "invalid match_type"}); return
+            try:
+                offset = max(0, int(query.get("offset", ["0"])[0]))
+            except ValueError:
+                self._reply(400, {"error": "invalid offset"}); return
+            # Server-side allow-list: an agent scopes itself to the exact chats
+            # it owns instead of receiving the whole owner inbox.
+            raw_ids = [value for value in query.get("conversation_ids", [""])[0].split(",") if value]
+            if len(raw_ids) > 100 or any(
+                    not item or len(item) > 128 or not all(part.isalnum() or part in "_:-." for part in item)
+                    for item in raw_ids):
+                self._reply(400, {"error": "invalid conversation_ids"}); return
+            scope = query.get("scope", ["conversation"])[0]
+            if scope not in {"conversation", "message"}:
+                self._reply(400, {"error": "invalid scope"}); return
+            mode = query.get("mode", ["hybrid" if scope == "message" else "text"])[0]
+            if mode not in {"text", "semantic", "hybrid"}:
+                self._reply(400, {"error": "invalid mode"}); return
+            policy = ({"excluded_chats": principal.hidden_chats, "chat_grants": principal.messenger_grants}
+                      if principal else {})
+            if scope == "message":
+                from .rust_core_binding import CoreBindingError
+                try:
+                    found = search_messages(
+                        service._store, text, source=source, account_ref=account_ref,
+                        limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
+                        conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL, **policy,
+                    )
+                except CoreBindingError:
+                    self._reply(502, {"error": "unknown"}); return
+                for entry in found["results"]:
+                    entry["analysis_policy"] = service._store.evaluate_workspace_chat(
+                        conversation_id=str(entry["conversation_id"]), user_id=user_id,
+                    )
+                self._reply(200, {"results": found["results"], "scope": "message",
+                                  "coverage": found["coverage"], "semantic": found["semantic"],
+                                  "mode_used": found["mode_used"]}, headers)
+                return
+            results = search_conversations(
+                service._store, text, source=source, account_ref=account_ref,
+                limit=limit, user_id=user_id, match_type=match_type, offset=offset,
+                conversation_ids=raw_ids if principal else (), **policy,
+            )
+            allowed = set(raw_ids)
+            results = [row for row in results if not allowed or str(row["id"]) in allowed]
+            for entry in results:
+                entry["analysis_policy"] = service._store.evaluate_workspace_chat(
+                    conversation_id=str(entry["id"]), user_id=user_id,
+                )
+            self._reply(200, {"results": results, "scope": "conversation"}, headers)
+
+        def _conversation_http_reply(self, record, principal) -> None:
+            user_id = principal.user_id
+            if record and record.get('source')=='telegram' and record.get('messages'):
+                from .messenger import Messenger
+                messenger=Messenger(service._store,service,principal)
+                account_ref=str(record.get('account_ref') or '')
+                try:
+                    capability=messenger.capabilities(account_ref)['operations']['edit']['allowed'] if account_ref else False
+                    provider=messenger._provider(account_ref) if account_ref else None
+                    supports=getattr(provider,'supports_action',None)
+                    conversation_supported=(not callable(supports) or supports('edit',record))
+                except (KeyError,PermissionError,ValueError):
+                    capability=False;conversation_supported=False
+                for message in record['messages']:
+                    message['can_edit']=bool(not principal.hidden_chats and capability and conversation_supported
+                        and message.get('direction')=='outgoing' and not message.get('attachments')
+                        and str(message.get('body') or '').strip())
+            call_audio.enrich(record, user_id=user_id, store=service._store)
+            self._reply(200 if record else 404, record or {"error": "conversation not found"},
+                        {"Cache-Control": "no-store"} if principal.hidden_chats else None)
+
+        def _connection_http_read(self, principal, path, query) -> None:
+            from .connection_visibility import CLOSED, SCOPE_DENIED, stored_read_principal
+            if path == "/v1/accounts":
+                name, args = "userio.accounts.list", {}
+            elif path in {"/v1/conversations", "/v1/search"}:
+                try:
+                    scoped = stored_read_principal(service._store, principal)
+                except PermissionError as error:
+                    self._reply(403, {"error": str(error)})
+                    return
+                handler = self._conversation_list_http if path == "/v1/conversations" else self._search_http
+                handler(query, scoped.user_id, principal=scoped)
+                return
+            elif path == "/v1/inbox":
+                name, args = "userio.inbox.list_new", {"channel": query.get("channel", [None])[0]}
+            elif path == "/v1/workspace/events":
+                name, args = "userio.workspace.poll", {}
+                try:
+                    args = {key: int(values[0]) for key, values in query.items()
+                            if key in {"after", "limit"} and len(values) == 1}
+                    if len(args) != len(query):
+                        raise ValueError
+                except ValueError:
+                    self._reply(400, {"error": "invalid workspace event query"})
+                    return
+            elif path.startswith("/v1/conversations/"):
+                chat, _, tail = path.removeprefix("/v1/conversations/").partition("/")
+                cid = service._store.resolve_conversation_id(unquote(chat), user_id=principal.user_id)
+                if cid in principal.hidden_chats or tail:
+                    self._reply(403, {"error": CLOSED if cid in principal.hidden_chats else SCOPE_DENIED})
+                    return
+                from .scoped_permissions import _scoped_conversation
+                try:
+                    scoped = stored_read_principal(service._store, principal)
+                    record, _ = _scoped_conversation(service._store, scoped, None, chat_id=cid)
+                except (PermissionError, KeyError, ValueError) as error:
+                    self._reply(403, {"error": CLOSED if isinstance(error, KeyError) else str(error)})
+                    return
+                self._conversation_http_reply(record, scoped)
+                return
+            else:
+                self._reply(403, {"error": SCOPE_DENIED})
+                return
+            result = surface.dispatch(name, args, principal=principal)
+            success = "error" not in result
+            self._reply(200 if success else 403, result, {"Cache-Control": "no-store"})
+
         def do_GET(self) -> None:  # noqa: N802
             if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             query = parse_qs(urlparse(self.path).query)
             requested_path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._connection_http_read(restricted, requested_path, query)
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -2227,9 +2469,12 @@ def handler(
                 self.end_headers()
                 ready = {"jsonrpc": "2.0", "method": "userio/ready", "params": {"endpoint": "/mcp", "username": principal.username}}
                 self.wfile.write(sse_message(ready)); self.wfile.flush()
-                # Nothing more is pushed on this stream: events arrive through the MCP Events extension.
-                # Hold it as long as the old notification wait did, so legacy clients do not reconnect in a tight loop.
-                time.sleep(30.0)
+                # Legacy resource notifications use this stream; events/subscribe delivery is webhook-based.
+                event = subscriptions.wait(principal.user_id, timeout=30.0)
+                current = (service._store.authenticate_token_id(principal.token_id)
+                           if principal.token_id else principal)
+                if event is not None and current is not None and not current.hidden_chats:
+                    self.wfile.write(sse_message(event)); self.wfile.flush()
                 return
             if requested_path == "/login":
                 if self._auto_account_enabled() or self._cookie_principal("userio_web_session") is not None:
@@ -2434,8 +2679,16 @@ def handler(
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                 return
+            if path == "/v1/oauth-connections":
+                from .oauth_connections import can_manage, list_connections
+                if not can_manage(principal) or (not principal.token_id and
+                        self._cookie_principal("userio_web_session") is None):
+                    self._reply(403, {"error": "personal_login_required"}); return
+                self._reply(200, {"connections": list_connections(service._store, user_id)},
+                            {"Cache-Control": "no-store"})
+                return
             if path == "/v1/personal-tokens":
-                if principal.service_account:
+                if principal.service_account or principal.oauth_connection_id or principal.derived_session:
                     self._reply(403, {"error": "personal login required"})
                     return
                 self._reply(200, {"tokens": personal_tokens.list(user_id)},
@@ -2648,66 +2901,7 @@ def handler(
                 self._reply(200, {"accounts": accounts})
                 return
             if path == "/v1/search":
-                if not service._store.capability_enabled("read", user_id=user_id):
-                    self._reply(403, {"error": "read_capability_disabled"}); return
-                text = query.get("q", [""])[0].strip()
-                source = query.get("source", [""])[0].strip().lower() or None
-                account_ref = query.get("account_ref", [""])[0].strip() or None
-                if account_ref and len(account_ref) > 128:
-                    self._reply(400, {"error": "invalid account_ref"}); return
-                try:
-                    limit = max(1, min(int(query.get("limit", ["100"])[0]), 500))
-                except ValueError:
-                    limit = 100
-                match_type = query.get("match_type", ["all"])[0]
-                if match_type not in {"all", "exact", "fuzzy"}:
-                    self._reply(400, {"error": "invalid match_type"}); return
-                try:
-                    offset = max(0, int(query.get("offset", ["0"])[0]))
-                except ValueError:
-                    self._reply(400, {"error": "invalid offset"}); return
-                # Server-side allow-list: an agent scopes itself to the exact chats
-                # it owns instead of receiving the whole owner inbox.
-                raw_ids = [value for value in query.get("conversation_ids", [""])[0].split(",") if value]
-                if len(raw_ids) > 100 or any(
-                        not item or len(item) > 128 or not all(part.isalnum() or part in "_:-." for part in item)
-                        for item in raw_ids):
-                    self._reply(400, {"error": "invalid conversation_ids"}); return
-                scope = query.get("scope", ["conversation"])[0]
-                if scope not in {"conversation", "message"}:
-                    self._reply(400, {"error": "invalid scope"}); return
-                mode = query.get("mode", ["hybrid" if scope == "message" else "text"])[0]
-                if mode not in {"text", "semantic", "hybrid"}:
-                    self._reply(400, {"error": "invalid mode"}); return
-                if scope == "message":
-                    from .rust_core_binding import CoreBindingError
-                    try:
-                        found = search_messages(
-                            service._store, text, source=source, account_ref=account_ref,
-                            limit=min(limit, 200), user_id=user_id, match_type=match_type, offset=offset,
-                            conversation_ids=raw_ids, mode=mode, base_url=PUBLIC_WEB_URL,
-                        )
-                    except CoreBindingError:
-                        self._reply(502, {"error": "unknown"}); return
-                    for entry in found["results"]:
-                        entry["analysis_policy"] = service._store.evaluate_workspace_chat(
-                            conversation_id=str(entry["conversation_id"]), user_id=user_id,
-                        )
-                    self._reply(200, {"results": found["results"], "scope": "message",
-                                      "coverage": found["coverage"], "semantic": found["semantic"],
-                                      "mode_used": found["mode_used"]})
-                    return
-                results = search_conversations(
-                    service._store, text, source=source, account_ref=account_ref,
-                    limit=limit, user_id=user_id, match_type=match_type, offset=offset,
-                )
-                allowed = set(raw_ids)
-                results = [row for row in results if not allowed or str(row["id"]) in allowed]
-                for entry in results:
-                    entry["analysis_policy"] = service._store.evaluate_workspace_chat(
-                        conversation_id=str(entry["id"]), user_id=user_id,
-                    )
-                self._reply(200, {"results": results, "scope": "conversation"})
+                self._search_http(query, user_id)
                 return
             if path in {"/v1/search/index", "/v1/search/settings"}:
                 if not service._store.capability_enabled("read", user_id=user_id):
@@ -2766,52 +2960,7 @@ def handler(
                 self._reply(200, {"drafts": service._store.pending_drafts(limit=limit, user_id=user_id)})
                 return
             if path == "/v1/conversations":
-                if not service._store.capability_enabled("read", user_id=user_id):
-                    self._reply(403, {"error": "read_capability_disabled"}); return
-                source = query.get("source", [""])[0].strip().lower() or None
-                exact_source = query.get("exact_source", [""])[0].strip().lower() in {"1", "true", "yes"}
-                account_ref = query.get("account_ref", [""])[0].strip() or None
-                if account_ref and len(account_ref) > 128:
-                    self._reply(400, {"error": "invalid account_ref"}); return
-                conversation_ids = None
-                folder_query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
-                if 'conversation_ids' in folder_query:
-                    raw_ids = folder_query['conversation_ids']
-                    conversation_ids = list(dict.fromkeys(raw_ids[0].split(',')))
-                    if len(raw_ids) != 1 or not 1 <= len(conversation_ids) <= 100 or any(
-                        not item or len(item) > 128 or not all(c.isalnum() or c in '_:-' for c in item)
-                        for item in conversation_ids
-                    ):
-                        self._reply(400, {"error": "invalid conversation_ids"}); return
-                conversations = service._store.conversations(
-                    source=source, exact_source=exact_source, account_ref=account_ref, user_id=user_id,
-                    conversation_ids=conversation_ids,
-                )
-                # If the latest message in a conversation is an attachment
-                # placeholder ([image], [document] …) replace it with the most
-                # recent text body so the chat list and the search box always
-                # point at real content the operator can act on.
-                placeholder_ids = [
-                    str(entry["id"]) for entry in conversations
-                    if str(entry.get("preview") or "").startswith("[")
-                    and str(entry.get("preview") or "").endswith("]")
-                ]
-                text_overrides = service._store.last_text_bodies_for(
-                    placeholder_ids, user_id=user_id,
-                )
-                for entry in conversations:
-                    entry["analysis_policy"] = service._store.evaluate_workspace_chat(
-                        conversation_id=str(entry["id"]), user_id=user_id,
-                    )
-                    preview = str(entry.get("preview") or "")
-                    if preview.startswith("[") and preview.endswith("]"):
-                        replacement = text_overrides.get(str(entry["id"]))
-                        if replacement:
-                            preview = replacement
-                    # Conversation lists need a compact preview. The full message
-                    # remains available from /v1/conversations/{id}.
-                    entry["preview"] = preview[:4096]
-                self._reply(200, {"conversations": conversations})
+                self._conversation_list_http(query, user_id)
                 return
             if path == "/v1/collect/tasks":
                 try:
@@ -3118,29 +3267,16 @@ def handler(
                 self._reply(200, payload)
                 return
             record = service._store.conversation(conversation_id, user_id=user_id)
-            if record and record.get('source')=='telegram' and record.get('messages'):
-                from .messenger import Messenger
-                messenger=Messenger(service._store,service,principal)
-                account_ref=str(record.get('account_ref') or '')
-                try:
-                    capability=messenger.capabilities(account_ref)['operations']['edit']['allowed'] if account_ref else False
-                    provider=messenger._provider(account_ref) if account_ref else None
-                    supports=getattr(provider,'supports_action',None)
-                    conversation_supported=(not callable(supports) or supports('edit',record))
-                except (KeyError,PermissionError,ValueError):
-                    capability=False;conversation_supported=False
-                for message in record['messages']:
-                    message['can_edit']=bool(capability and conversation_supported
-                        and message.get('direction')=='outgoing' and not message.get('attachments')
-                        and str(message.get('body') or '').strip())
-            call_audio.enrich(record, user_id=user_id, store=service._store)
-            self._reply(200 if record else 404, record or {"error": "conversation not found"})
+            self._conversation_http_reply(record, principal)
 
         def do_DELETE(self) -> None:  # noqa: N802
             if authenticate(inbound_connectors, self.headers.get('Authorization', '')):
                 self._reply(403, {'error': 'inbound_scope_denied'}); return
             path = urlparse(self.path).path
             restricted = self._principal()
+            if restricted is not None and restricted.hidden_chats:
+                self._reply(403, {"error": "connection_read_scope_only"})
+                return
             if restricted is not None and restricted.meeting_recorder and not meeting_recorder_http_allowed(self.command, urlparse(self.path).path):
                 self._reply(403, {'error': 'meeting_recording_scope_only'})
                 return
@@ -3155,7 +3291,7 @@ def handler(
                 self._reply(401, {"error": "unauthorized"})
                 return
             if path.startswith("/v1/personal-tokens/"):
-                if principal.service_account:
+                if principal.service_account or principal.delegated_credential or principal.derived_session:
                     self._reply(403, {"error": "personal login required"})
                     return
                 token_id = unquote(path.removeprefix("/v1/personal-tokens/"))

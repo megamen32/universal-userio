@@ -42,8 +42,9 @@ def test_real_rollback_entrypoint_requires_exact_completed_receipt(release, tmp_
             outcome_directory=tmp_path / 'outcome', expected_container='a' * 64)
 
 
+@pytest.mark.parametrize('readiness,ready_after', [(None, 0), (None, 75), (420, 350)])
 @pytest.mark.parametrize('interruption', ['none', 'before_rename', 'rename', 'create', 'start', 'health', 'compose', 'receipt'])
-def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypatch, interruption):
+def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypatch, interruption, readiness, ready_after):
     root = tmp_path / 'backups'
     root.mkdir(mode=0o700)
     source = root / 'release'
@@ -53,7 +54,10 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     old_compose = b'{"services":{"backend":{"image":"oldtag"}}}'
     installed = json.dumps({'services': {'backend': {'image': 'newtag'}}}, indent=2).encode()
     (config / 'compose.host.json').write_bytes(installed)
-    (config / 'processes.json').write_text(json.dumps({'processes': [{'name': 'telegram', 'environment': {'USERIO_API_TOKEN': 'synthetic'}}]}))
+    processes = {'processes': [{'name': 'telegram', 'environment': {'USERIO_API_TOKEN': 'synthetic'}}]}
+    if readiness is not None:
+        processes['readiness_timeout_seconds'] = readiness
+    (config / 'processes.json').write_text(json.dumps(processes))
     candidate_id = 'a' * 64
     old = {'Id': 'oldid', 'Image': 'oldimage', 'Config': {'Image': 'oldimmutable'}, 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': []}
     new = {'Id': candidate_id, 'Image': 'newimage', 'Config': release._backend_replacement_config(old['Config'], image='newtag', revision='rev'), 'HostConfig': {'NetworkMode': 'host'}, 'Mounts': [], 'State': {'Status': 'exited', 'Running': False}}
@@ -103,9 +107,12 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
             state['current']['State'] = {'Status': 'running', 'Running': True}
             interrupt('start')
     monkeypatch.setattr(release, 'command', command)
+    clock = [0.]
+    monkeypatch.setattr(release.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(release.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     def health(*a, **k):
         interrupt('health')
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=int(clock[0] < ready_after))
     monkeypatch.setattr(release.subprocess, 'run', health)
     class Accounts:
         def __enter__(self): return self
@@ -125,6 +132,17 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
     monkeypatch.setattr(http.client.HTTPConnection, 'getresponse', response)
     monkeypatch.setattr(http.client.HTTPConnection, 'close', lambda self: None)
     outcome = root / 'rollback'
+    if interruption == 'none' and ready_after == 0:
+        config_path = config / 'processes.json'
+        config_path.write_text(json.dumps(dict(processes, readiness_timeout_seconds=True)))
+        with pytest.raises(ValueError, match='readiness_timeout_seconds'):
+            release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+        assert not outcome.exists() and not state['ops']
+        config_path.unlink()
+        with pytest.raises(FileNotFoundError):
+            release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
+        assert not outcome.exists() and not state['ops']
+        config_path.write_text(json.dumps(processes))
     for ref in ('oldtag', 'oldimmutable'):
         for value in ('wrongimage', None):
             saved_image = images.pop(ref)
@@ -199,6 +217,7 @@ def test_receipt_rollback_real_entrypoint_disposable(release, tmp_path, monkeypa
             p.write_bytes(saved)
     result = release.rollback_completed_backend(receipt_directory=source, outcome_directory=outcome, expected_container=candidate_id)
     assert result['status'] == 'restored' and state['idle'] >= 1
+    assert clock[0] >= ready_after
     assert state['ops'] == [['docker', 'rename'], ['docker', 'start']]
     assert (source / 'receipt.json').read_bytes() == original_receipt
     assert (config / 'compose.host.json').read_bytes() == old_compose

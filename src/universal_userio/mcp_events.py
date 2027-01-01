@@ -345,7 +345,16 @@ class EventSubscriptions:
             if cursor == int(row["cursor"]) and not row["attempt_count"]:
                 return 0
         else:
-            secret = self._secret(row)
+            try:
+                secret = self._secret(row)
+            except OSError:
+                # A transient vault I/O failure is not proof that the secret is gone.
+                # Preserve the cursor and retry this subscription after a short delay.
+                self.store.defer_event_subscription_delivery(
+                    row["id"], user_id=row["user_id"], generation=row["generation"],
+                    error="secret_store_unavailable", now=self.clock(),
+                )
+                return 0
             if secret is None:
                 self._forget(row)
                 return 0
@@ -387,7 +396,7 @@ class EventSubscriptions:
     def _secret(self, row: Mapping[str, Any]) -> str | None:
         try:
             return str(self.vault.load(str(row["secret_ref"]), user_id=str(row["user_id"]), provider=_PROVIDER)["signing_secret"])
-        except (OSError, ValueError, KeyError):
+        except (FileNotFoundError, ValueError, KeyError):
             return None
 
     def _forget(self, row: Mapping[str, Any]) -> None:

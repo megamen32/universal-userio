@@ -72,6 +72,7 @@ pub(crate) struct VerifiedTicketRow<'a> {
     user_id: &'a str,
     code_challenge: &'a str,
     expires_at: f64,
+    source_token_id: Option<&'a str>,
 }
 
 pub(crate) enum TicketLookupObservation<'a> {
@@ -145,7 +146,9 @@ pub(crate) fn plan_ticket_consumption<'a>(
     {
         return Err(Unavailable);
     }
-    if !row.expires_at.is_finite() || row.user_id.is_empty() || !urlsafe(row.code_challenge, 43, 43)
+    // A linked ticket must resolve and retain the original bearer policy.
+    // This source-only candidate cannot do so and must not consume it.
+    if row.source_token_id.is_some() || !row.expires_at.is_finite() || row.user_id.is_empty() || !urlsafe(row.code_challenge, 43, 43)
     {
         return Err(Unavailable);
     }

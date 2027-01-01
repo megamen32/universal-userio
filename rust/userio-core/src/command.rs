@@ -34,6 +34,54 @@ pub fn execute_pure(request: &Value) -> Value {
             Ok(value) => value,
             Err(code) => return error(id, code),
         },
+        Some("matrix.project_room") => match crate::matrix_yandex_adapter_commands::matrix_project_room(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("yandex.project_chat") => match crate::matrix_yandex_adapter_commands::yandex_project_chat(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("whatsapp.project_message") => match crate::telegram_whatsapp_projection_commands::whatsapp_project_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("whatsapp.project_summary") => match crate::telegram_whatsapp_projection_commands::whatsapp_project_summary(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telegram.project_dialog") => match crate::telegram_whatsapp_projection_commands::telegram_project_dialog(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telegram.project_message") => match crate::telegram_whatsapp_projection_commands::telegram_project_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("adapter.email.read_message") => match crate::mail_read_sdk_bridge::project_email_read_message(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("adapter.email.list_chats") => match crate::mail_read_sdk_bridge::project_email_chat_summaries(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("max.project_catalog_titles") => match crate::max_catalog_projection::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("vk.project_message_text") => match crate::vk_message_text::evaluate(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("telemost.order_metadata_times") => match crate::telemost_metadata_adapter::order_times_input(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
+        Some("dion.project_body") => match crate::dion_history_adapter::project_body(input) {
+            Ok(value) => value,
+            Err(code) => return error(id, code),
+        },
         Some("read.normalize_error") => {
             if !keys(input, &["code", "effect"]) {
                 return error(id, "invalid_request");
