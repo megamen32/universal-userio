@@ -14,6 +14,7 @@ class Message:
     message_id: str = "account|peer:1"
     source: str = "telegram"
     sender: str = "fictional-current"
+    body: str = "fictional ordinary text"
     direction: str = "incoming"
     edited_at: float = 110.0
 

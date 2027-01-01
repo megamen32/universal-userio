@@ -6,7 +6,7 @@ RUST=Path(__file__).resolve().parents[1]/"rust/userio-read-store/src"
 def test_complete_page_cursor_after_row_and_workspace_readback():
     source=(RUST/"configured_inbound_page.rs").read_text()
     body=source.split("fn stage_complete_text_page",1)[1]
-    assert body.index("savepoint()")<body.index("stage_complete_text_rows(")<body.index("after(&phase)")<body.index("apply_cursor(")<body.index("phase.commit()")
+    assert body.index("savepoint()")<body.index("stage_complete_text_rows_with_sms(")<body.index("after(&phase)")<body.index("apply_cursor(")<body.index("result.recheck(")<body.index("phase.commit()")
 
 def test_actual_cursor_cas_sql_is_exact_and_rollbackable():
     db=sqlite3.connect(":memory:")

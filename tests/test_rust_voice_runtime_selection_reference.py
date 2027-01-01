@@ -39,7 +39,10 @@ def reference():
     for env in environments:
         expected = asdict(voice_runtime_plan(env))
         assert not config_ready(config_from_env(env)) or env["USERIO_QUESTION_PHONE_ENABLED"].strip() == "1"
-        assert expected["question_phone"] is (env.get("USERIO_QUESTION_PHONE_ENABLED","").strip() == "1")
+        assert expected["question_phone"] is config_ready(config_from_env(env))
+        assert expected["question_phone_drain"] is (env.get("USERIO_QUESTION_PHONE_ENABLED","").strip() == "1")
+        # The existing native selection fixture describes drain intent, not call readiness.
+        expected["question_phone"] = expected.pop("question_phone_drain")
         # Only the four exact selection values are needed in the native fixture.
         supplied = {k:v for k,v in env.items() if k in {
             "USERIO_MATRIX_INBOUND_ACCOUNTS","USERIO_QUESTION_PHONE_ENABLED",
@@ -51,3 +54,14 @@ def reference():
 
 def test_exact_legacy_optional_worker_selection():
     assert reference() == json.loads(FIXTURE.read_text())
+
+
+def test_question_phone_drain_does_not_make_call_ready():
+    enabled = {"USERIO_QUESTION_PHONE_ENABLED": "1"}
+    plan = voice_runtime_plan(enabled)
+    assert plan.question_phone_drain and not plan.question_phone
+    ready = voice_runtime_plan({**enabled, **{
+        "USERIO_QUESTION_PHONE_" + key: "fictional"
+        for key in ("ACCOUNT", "TARGET_REF", "ACTOR", "STORE_GENERATION")
+    }})
+    assert ready.question_phone_drain and ready.question_phone

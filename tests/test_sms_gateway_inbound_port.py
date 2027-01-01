@@ -27,7 +27,9 @@ def evaluator(calls, wrong=None):
 
 def invoke(evaluate, *, device="fixture device", response=None):
     # No actual endpoint or credential is used: fixed method is replaced before invocation.
-    client=AndroidSmsGatewayClient("https://fixture.invalid","fixture",projection_evaluator=evaluate)
+    def no_network(*args, **kwargs):
+        raise AssertionError("fixture must not invoke a transport")
+    client=AndroidSmsGatewayClient("https://fixture.invalid","fixture",runner=no_network,projection_evaluator=evaluate)
     with patch.object(client,"_request",return_value={"messages":ROWS} if response is None else response) as fetch:
         values=client.inbound(device_id=device)
         fetch.assert_called_once_with("GET","/v1/inbound?device_id=fixture%20device" if device else "/v1/inbound")

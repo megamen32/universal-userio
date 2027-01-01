@@ -6,6 +6,8 @@ from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from universal_userio.inbound_connector import _event_timestamp
+from universal_userio.rust_core_binding import store_read_evaluator
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "rust/userio-core/tests/fixtures/telegram_event_observations.json"
@@ -13,7 +15,8 @@ FIXTURE = ROOT / "rust/userio-core/tests/fixtures/telegram_event_observations.js
 def reference():
     tree=ast.parse((ROOT/"src/universal_userio/inbound_connector.py").read_text())
     fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_event")
-    scope=dict(re=re,datetime=datetime,_ingest_locked=lambda *_,**__: {})
+    scope=dict(re=re,datetime=datetime,_event_timestamp=_event_timestamp,
+               store_read_evaluator=store_read_evaluator,_ingest_locked=lambda *_,**__: {})
     exec(compile(ast.Module(body=[fn],type_ignores=[]),"<legacy event decision>","exec"),scope)
     store_tree=ast.parse((ROOT/"src/universal_userio/store.py").read_text())
     cls=next(n for n in store_tree.body if isinstance(n,ast.ClassDef) and n.name=="SQLiteUserIOStore")
