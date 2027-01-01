@@ -110,7 +110,9 @@ def json_rpc_response(
             # server/discover plus per-request _meta, so never claim it here.
             protocol = "2024-11-05"
             can_read = principal is None or surface._store.capability_enabled("read", user_id=principal.user_id)
-            can_subscribe = principal is None or (can_read and surface._store.capability_enabled("subscribe", user_id=principal.user_id))
+            can_subscribe = principal is None or (
+                can_read and not principal.hidden_chats
+                and surface._store.capability_enabled("subscribe", user_id=principal.user_id))
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
@@ -184,6 +186,8 @@ def json_rpc_response(
                 return _error(request_id, -32603, "subscriptions unavailable")
             if not surface._store.capability_enabled("read", user_id=principal.user_id):
                 return _error(request_id, -32003, "read capability disabled")
+            if principal.hidden_chats:
+                return _error(request_id, -32003, "connection_read_scope_only")
             if not surface._store.capability_enabled("subscribe", user_id=principal.user_id):
                 return _error(request_id, -32003, "subscribe capability disabled")
             if method == "resources/subscribe":

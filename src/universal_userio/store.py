@@ -510,6 +510,7 @@ class SQLiteUserIOStore:
             ("scope", "TEXT"),
             ("account_refs", "TEXT"),
             ("mandate_id", "TEXT"),
+            ("hidden_chats", "TEXT"),
         ):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE api_tokens ADD COLUMN {name} {definition}")
@@ -1655,7 +1656,7 @@ class SQLiteUserIOStore:
         with self._lock:
             row = self._connection.execute(
                 f"""
-                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs FROM api_tokens t JOIN users u ON u.id=t.user_id
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs,t.hidden_chats FROM api_tokens t JOIN users u ON u.id=t.user_id
                 WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
                   AND t.kind<>'task_mandate'
                   AND (t.expires_at IS NULL OR t.expires_at>?)
@@ -1671,6 +1672,10 @@ class SQLiteUserIOStore:
                                 if row['scope'] in {'messenger_actions','telegram_admin'} else tuple(g['account_ref'] for g in json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None),
             meeting_recorder=row['kind']=='personal' and row['scope']=='meeting_recording',
             messenger_grants=tuple(json.loads(row['account_refs'] or '[]')) if row['scope']=='scoped_messenger' else None,
+            hidden_chats=tuple(dict.fromkeys(
+                self.resolve_conversation_id(cid, user_id=row['id'])
+                for cid in json.loads(row['hidden_chats'] or '[]')
+            )),
             token_id=str(row['token_id']),
         )
 
@@ -5557,8 +5562,10 @@ class SQLiteUserIOStore:
 
     def new_messages(
         self, *, source: str | None = None, limit: int = 50, user_id: str | None = None,
+        hidden_chats: tuple[str, ...] = (),
     ) -> list[dict[str, object]]:
         source_sql, values = self._source_filter(source)
+        hidden_sql = _exclude_chats('c.id', hidden_chats)
         with self._lock:
             rows = self._connection.execute(
                 f"""
@@ -5567,10 +5574,10 @@ class SQLiteUserIOStore:
                 FROM messages m JOIN conversations c
                   ON c.user_id=m.user_id AND c.id=m.conversation_id
                 WHERE m.user_id=? AND m.direction='incoming' AND m.deleted_at IS NULL
-                  AND COALESCE(m.provider_read,m.seen_at IS NOT NULL)=0 {source_sql}
+                  AND COALESCE(m.provider_read,m.seen_at IS NOT NULL)=0 {source_sql}{hidden_sql}
                 ORDER BY m.received_at DESC LIMIT ?
                 """,
-                [self._user(user_id), *values, limit],
+                [self._user(user_id), *values, *hidden_chats, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -5594,6 +5601,7 @@ class SQLiteUserIOStore:
 
     def workspace_events(
         self, *, after: int = 0, limit: int = 50, user_id: str | None = None,
+        hidden_chats: tuple[str, ...] = (),
     ) -> dict[str, object]:
         """Read one user's append-only inbound sequence without changing seen state."""
         if type(after) is not int or after < 0 or after >= 2**63:
@@ -5601,15 +5609,17 @@ class SQLiteUserIOStore:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("workspace limit must be between 1 and 100")
         scoped_user = self._user(user_id)
+        hidden_sql = _exclude_chats('conversation_id', hidden_chats)
+        event_hidden_sql = _exclude_chats('e.conversation_id', hidden_chats)
         with self._read_connection() as connection:
             if not self._in_memory:
                 connection.execute("BEGIN")
             head = connection.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?",
-                (scoped_user,),
+                "SELECT COALESCE(MAX(seq),0) FROM workspace_events WHERE user_id=?" + hidden_sql,
+                (scoped_user, *hidden_chats),
             ).fetchone()[0]
             rows = connection.execute(
-                """
+                f"""
                 SELECT e.seq,e.source,e.message_id,e.conversation_id,
                        m.sender,m.body,m.received_at,m.direction,m.sender_is_bot,
                        c.route_id,c.account_ref,c.peer_id,c.conversation_kind
@@ -5622,14 +5632,14 @@ class SQLiteUserIOStore:
                     AND wr.conversation_id=e.conversation_id
                 LEFT JOIN workspace_policy_defaults AS wd ON wd.user_id=e.user_id
                     AND wd.conversation_kind=c.conversation_kind
-                WHERE e.user_id=? AND e.seq>? AND m.direction='incoming' AND e.eligible=1
+                WHERE e.user_id=? AND e.seq>? AND m.direction='incoming' AND e.eligible=1{event_hidden_sql}
                   AND NOT EXISTS (SELECT 1 FROM workspace_exclusions wx
                     WHERE wx.user_id=e.user_id AND wx.conversation_id=e.conversation_id)
                   AND (wr.action='allow' OR (wr.action IS NULL AND
                     COALESCE(wd.enabled,CASE WHEN c.conversation_kind='direct' THEN 1 ELSE 0 END)=1))
                 ORDER BY e.seq LIMIT ?
                 """,
-                (scoped_user, after, limit),
+                (scoped_user, after, *hidden_chats, limit),
             ).fetchall()
         events = [dict(row) for row in rows]
         return {
@@ -6748,6 +6758,8 @@ class SQLiteUserIOStore:
         limit: int = 100, user_id: str | None = None,
         account_ref: str | None = None,
         conversation_ids: list[str] | None = None,
+        hidden_chats: tuple[str, ...] = (),
+        chat_grants=None,
     ) -> list[dict[str, object]]:
         if conversation_ids is not None and not conversation_ids:
             return []
@@ -6765,6 +6777,48 @@ class SQLiteUserIOStore:
         if conversation_ids is not None:
             source_sql += ' AND c.id IN (' + ','.join('?' for _ in conversation_ids) + ')'
             values.extend(conversation_ids)
+        source_sql += _exclude_chats('c.id', hidden_chats)
+        values.extend(hidden_chats)
+        activity_join = ""
+        activity_scope = ""
+        activity_values = []
+        if hidden_chats or chat_grants is not None:
+            # Account activity is part of the list row, so it must not report
+            # timestamps from conversations outside this connection's view.
+            activity_join = "JOIN conversations mc ON mc.user_id=m.user_id AND mc.id=m.conversation_id"
+            activity_scope = (
+                " AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
+                " WHERE a.user_id=mc.user_id AND a.old_id=mc.id)"
+            ) + _exclude_chats('mc.id', hidden_chats)
+            activity_values.extend(hidden_chats)
+        if chat_grants is not None:
+            from .connection_visibility import chat_grants_sql
+            predicate, bindings = chat_grants_sql(chat_grants)
+            source_sql += " AND " + predicate
+            values.append(bindings)
+            predicate, bindings = chat_grants_sql(chat_grants, alias="mc")
+            activity_scope += " AND " + predicate
+            activity_values.append(bindings)
+        # Group before projecting activity: SQLite 3.37 can materialize only
+        # the distinct source list and still run the scalar lookup for every chat.
+        uid = self._user(user_id)
+        activity_cte = ""
+        activity_from = ""
+        activity_expr = "(SELECT MAX(m.received_at) FROM messages m WHERE m.user_id=c.user_id AND m.source=c.source)"
+        activity_params = []
+        if hidden_chats or chat_grants is not None:
+            activity_cte = f"""
+                WITH source_activity AS (
+                    SELECT c.source, (SELECT MAX(m.received_at) FROM messages m {activity_join}
+                        WHERE m.user_id=? AND m.source=c.source{activity_scope}) AS last_at
+                    FROM conversations c
+                    WHERE c.user_id=? {source_sql}
+                    GROUP BY c.source
+                )
+            """
+            activity_from = "LEFT JOIN source_activity sa ON sa.source=c.source"
+            activity_expr = "sa.last_at"
+            activity_params = [uid, *activity_values, uid, *values]
         # Sort strictly by the latest message timestamp so the UI's "fresh on top"
         # rule never drifts because of bookkeeping fields like updated_at.
         # `preview` is the latest body; if that happens to be an attachment
@@ -6774,6 +6828,7 @@ class SQLiteUserIOStore:
         with self._lock:
             rows = self._connection.execute(
                 f"""
+                {activity_cte}
                 SELECT c.id,c.source,c.sender,c.identity_id,c.updated_at,c.account_ref,c.peer_id,
                        (SELECT body FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS preview,
@@ -6804,9 +6859,8 @@ class SQLiteUserIOStore:
                            NULLIF(trim(COALESCE(sp.first_name,'')||' '||COALESCE(sp.last_name,'')),''),
                            NULLIF('@'||sp.username,'@'), NULLIF(sp.phone,''),
                            NULLIF(c.sender,'')) END AS display_name,
-                       (SELECT MAX(m.received_at) FROM messages m
-                        WHERE m.user_id=c.user_id AND m.source=c.source) AS account_last_at
-                FROM conversations c LEFT JOIN telegram_read_state trs
+                       {activity_expr} AS account_last_at
+                FROM conversations c {activity_from} LEFT JOIN telegram_read_state trs
                   ON trs.user_id=c.user_id AND trs.account_ref=c.account_ref
                   AND trs.peer_id=c.peer_id AND c.source='telegram'
                 LEFT JOIN search_profiles sp ON sp.user_id=c.user_id AND sp.conversation_id=c.id
@@ -6816,7 +6870,7 @@ class SQLiteUserIOStore:
                   AND NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a WHERE a.user_id=c.user_id AND a.old_id=c.id)
                 ORDER BY last_at DESC, c.updated_at DESC LIMIT ?
                 """,
-                [self._user(user_id), *values, limit],
+                [*activity_params, uid, *values, limit],
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -6887,3 +6941,7 @@ class SQLiteUserIOStore:
                 """,
                 (time.time(), self._user(user_id), source, message_id),
             ).rowcount == 1
+
+
+def _exclude_chats(column: str, hidden_chats: tuple[str, ...]) -> str:
+    return f" AND {column} NOT IN ({','.join('?' for _ in hidden_chats)})" if hidden_chats else ""

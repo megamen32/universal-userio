@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from universal_userio.contracts import ConversationPolicy, InboxMessage
 from universal_userio.http_api import handler
 from universal_userio.personal_tokens import PersonalTokens
 from universal_userio.service import UserIOService
@@ -60,6 +61,46 @@ def test_personal_tokens_multiple_clients_revocation_and_user_isolation(tmp_path
         status, tools, _ = call("POST", "/mcp", first["token"],
                                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert status == 200 and tools["result"]["tools"]
+        setting = "/v1/personal-tokens/" + first["id"] + "/hidden-chats"
+        assert call("POST", setting, login, {"hidden_chats": ["fixture-closed"]})[0] == 200
+        assert call("GET", "/v1/conversations/fixture-closed", first["token"])[1] == {
+            "error": "closed for this connection",
+        }
+        assert call("GET", "/v1/conversations/fixture-closed", second["token"])[0] == 404
+        assert call("GET", "/v1/conversations", first["token"])[1] == {"conversations": []}
+        assert call("GET", "/v1/search?q=fixture-closed", first["token"])[1]["results"] == []
+        visible = store.create_conversation("max", "visible-fixture", user_id=alice.user_id)
+        visible_path = "/v1/conversations/" + visible["id"]
+        assert call("GET", visible_path, first["token"])[:2] == call("GET", visible_path, second["token"])[:2]
+        listing = "/v1/conversations?source=max&exact_source=true"
+        assert call("GET", listing, first["token"])[:2] == call("GET", listing, second["token"])[:2]
+        assert call("GET", visible_path, first["token"])[1]["id"] == visible["id"]
+        assert call("GET", listing, first["token"])[1]["conversations"][0]["source"] == "max"
+        for cid, received_at in ((visible["id"], 1), ("fixture-other-hidden", 2)):
+            store.ingest(InboxMessage("max", f"fixture-message-{received_at}", cid, "needle", received_at),
+                         conversation_id=cid, policy=ConversationPolicy("max"), user_id=alice.user_id)
+        assert call("POST", setting, login, {"hidden_chats": ["fixture-closed", "fixture-other-hidden"]})[0] == 200
+        listed = call("GET", listing, first["token"])[1]["conversations"]
+        assert [(row["id"], row["account_last_at"]) for row in listed] == [(visible["id"], 1)]
+        search = "/v1/search?q=needle&limit=1&source=max"
+        found = call("GET", search, first["token"])[1]["results"]
+        assert [row["id"] for row in found] == [visible["id"]]
+        store.ingest(InboxMessage("max", "older-visible-message", "older-visible", "older", 0),
+                     conversation_id="older-visible", policy=ConversationPolicy("max"), user_id=alice.user_id)
+        limited = call("GET", listing + "&limit=1", first["token"])
+        assert limited[0] == 200 and [row["id"] for row in limited[1]["conversations"]] == [visible["id"]]
+        for invalid in ("0", "101", "not-a-number", "1&limit=2"):
+            assert call("GET", listing + "&limit=" + invalid, first["token"])[0] == 400
+        assert len(call("GET", listing + "&limit=1", second["token"])[1]["conversations"]) == 3
+        hidden_id = "fixture-other-hidden"
+        hidden_path = "/v1/conversations/" + hidden_id
+        assert call("GET", hidden_path, first["token"])[:2] == (403, {"error": "closed for this connection"})
+        assert call("GET", hidden_path, second["token"])[1]["id"] == hidden_id
+        assert hidden_id in {row["id"] for row in call("GET", listing, second["token"])[1]["conversations"]}
+        assert call("GET", search, second["token"])[1]["results"][0]["id"] == hidden_id
+        assert call("POST", setting, first["token"], {"hidden_chats": []})[0] == 403
+        assert call("POST", setting, login, {"hidden_chats": []})[0] == 200
+        assert call("GET", "/v1/conversations/fixture-closed", first["token"])[0] == 404
         assert call("DELETE", "/v1/personal-tokens/" + first["id"], login)[1] == {"revoked": True}
         assert call("GET", "/v1/accounts", first["token"])[0] == 401
         assert call("GET", "/v1/accounts", second["token"])[0] == 200

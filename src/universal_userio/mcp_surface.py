@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .adapters import AdapterNotSupported, UnifiedChannels
+from .connection_visibility import canonical_chat_ids
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
@@ -339,10 +340,12 @@ class UserIOMcpSurface:
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
         from .account_links import connected, LINK_TOOLS
+        from .connection_visibility import TOOLS as CONNECTION_TOOLS
         linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
-            if (not principal.read_only or spec.name in READ_ONLY_TOOLS)
+            if (not principal.hidden_chats or spec.name in CONNECTION_TOOLS)
+            and (not principal.read_only or spec.name in READ_ONLY_TOOLS or principal.hidden_chats)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or linked and spec.name in LINK_TOOLS
@@ -373,7 +376,7 @@ class UserIOMcpSurface:
 
     def resource_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resources':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resources": []}
         return {"resources": [
@@ -384,7 +387,7 @@ class UserIOMcpSurface:
 
     def resource_template_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
-        if principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
+        if principal.hidden_chats or principal.messenger_accounts is not None or principal.meeting_recorder: return {'resourceTemplates':[]}
         if not self._store.capability_enabled("read", user_id=principal.user_id):
             return {"resourceTemplates": []}
         return {"resourceTemplates": [
@@ -576,6 +579,8 @@ class UserIOMcpSurface:
         self, uri: str, *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.hidden_chats:
+            raise PermissionError("connection_read_scope_only")
         if principal.meeting_recorder:
             raise PermissionError('meeting_recording_scope_only')
         user_id = principal.user_id
@@ -613,6 +618,13 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if principal.hidden_chats:
+            if name == "tools/list":
+                return self.tool_manifest(principal=principal)
+            if name == "tools/call":
+                return self.dispatch(str(arguments.get("name")), arguments.get("arguments", {}), principal=principal)
+            from .mcp_dispatch import UserIOToolDispatcher
+            return UserIOToolDispatcher(self._store, self._service).dispatch(name, arguments, principal=principal)
         if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
             return {"ok": False, "error": "read_only_token"}
         if name == "userio.web_session.issue":
@@ -733,7 +745,7 @@ class UserIOMcpSurface:
             if required_capability and not self._store.capability_enabled(required_capability, user_id=user_id):
                 return {"ok": False, "error": f"{required_capability}_capability_disabled"}
             if name == "userio.channels.search":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 from .search_surface import search_tool_response
                 return search_tool_response(
                     self._store, arguments, user_id=user_id,
@@ -774,28 +786,15 @@ class UserIOMcpSurface:
                     return {"ok": False, "error": str(error), "code": error.code}
                 return {"ok": True, "peer": resolved.as_dict()}
             if name == "userio.channels.list":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 query = str(arguments.get("search") or "").strip()
                 if query:
                     from .search_surface import search_response
-                    result = search_response(
+                    from .search_surface import with_chat_results
+                    return with_chat_results(search_response(
                         self._store, query, arguments, user_id=user_id,
                         source=self._optional(arguments, "channel"), ignored=ignored_chats,
-                    )
-                    if result.get("scope") == "conversation":
-                        # Keep the list tool's established response shape so callers
-                        # can pass a found chat straight to userio.channels.read.
-                        result["chats"] = [
-                            {
-                                **row,
-                                "channel": row["source"],
-                                "title": row["display_name"] or row["identity_id"] or row["sender"],
-                                "last_message_snippet": row["preview"],
-                                "unread": row["unread_count"],
-                            }
-                            for row in result.get("results", [])
-                        ]
-                    return result
+                    ))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 chats = adapter.list(limit=int(arguments.get("limit", 100)))
                 if "conversation_ids" in arguments:
@@ -809,7 +808,7 @@ class UserIOMcpSurface:
                     if str(chat["id"]) not in ignored_chats
                 ]}
             if name == "userio.channels.read":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 before_id = arguments.get("before_id")
                 history_limit = arguments.get("history_limit")
@@ -831,7 +830,7 @@ class UserIOMcpSurface:
                     )
                 record = result.get("chat") or result.get("message") or {}
                 conversation_id = str(record.get("id") or record.get("conversation_id") or "")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     raise KeyError("chat not found")
                 return self._include_read_media(
                     {"ok": True, **result}, arguments=arguments, principal=principal,
@@ -964,7 +963,7 @@ class UserIOMcpSurface:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.inbox.list_new":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 channel = self._optional(arguments, "channel")
                 messages = self._store.new_messages(
                     source=channel, limit=int(arguments.get("limit", 50)), user_id=user_id
@@ -980,9 +979,9 @@ class UserIOMcpSurface:
                     )
                 return {"ok": True, "messages": messages}
             if name == "userio.conversation.get":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 conversation_id = self._required(arguments, "conversation_id")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     return {"ok": True, "conversation": None}
                 conversation = self._store.conversation(conversation_id, user_id=user_id)
                 if conversation is not None:
