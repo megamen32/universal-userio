@@ -1,7 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use std::{env, fs};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct BrokerSettings {
     pub(super) url: String,
     pub(super) consumer: String,
@@ -14,9 +14,16 @@ pub(super) fn broker() -> Result<Option<BrokerSettings>> {
     };
     let url = env::var("BROKER_URL").context("BROKER_URL")?;
     let file = env::var("BROKER_TOKEN_FILE").context("BROKER_TOKEN_FILE")?;
-    let token = fs::read_to_string(file).context("BROKER_TOKEN_FILE read")?.trim().to_owned();
+    let token = fs::read_to_string(file)
+        .context("BROKER_TOKEN_FILE read")?
+        .trim()
+        .to_owned();
     ensure!(!token.is_empty(), "BROKER_TOKEN_FILE is empty");
-    Ok(Some(BrokerSettings { url, consumer, token }))
+    Ok(Some(BrokerSettings {
+        url,
+        consumer,
+        token,
+    }))
 }
 
 #[cfg(test)]
@@ -30,7 +37,7 @@ mod tests {
     fn unset_consumer_disables_discovery() {
         let _lock = ENV_LOCK.lock().unwrap();
         env::remove_var("BROKER_CONSUMER");
-        assert_eq!(broker().unwrap(), None);
+        assert!(broker().unwrap().is_none());
     }
 
     #[test]

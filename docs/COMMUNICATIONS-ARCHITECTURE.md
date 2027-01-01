@@ -128,6 +128,21 @@ Do not document a guessed common `call` endpoint as if it already existed. Sourc
 support, installed adapter, account permission, provider readiness and observed
 end-to-end success are separate facts.
 
+## Broker-assigned Telegram accounts
+
+The Telegram session host connector discovers current assignments for its own
+broker consumer. It proves each Telegram identity through the session host,
+then activates the account in UserIO. UserIO binds the registration to one
+configured scoped personal key, using an isolated account profile for stored
+messages, drafts and routing. A connector credential can post events only for
+that account; credentials for different accounts and directions are not
+interchangeable. Broker registration does not grant Telegram admin rights or
+access to another consumer's accounts.
+
+Registration is disabled unless explicitly configured. The
+[session host connector runbook](../connectors/telegram-session-host/README.md)
+describes the opt-in right, state and rollback.
+
 ## One request, observable delivery
 
 Notice Place preserves the human request identity and originating native session;

@@ -1,81 +1,135 @@
-use anyhow::{Context, Result, ensure};
-use reqwest::blocking::Client;
-use serde_json::{Value as V, json};
+//! Per-account worker with independent startup, event delivery and backoff.
+use super::*;
+use std::path::PathBuf;
 
-pub(super) struct StartedAccount {
-    pub account_ref: String,
-    pub grant: V,
+pub(super) struct Runtime {
+    pub broker: settings::BrokerSettings,
+    pub host: String,
+    pub host_token: String,
+    pub userio: String,
+    pub registration_token: String,
+    pub claims: PathBuf,
+    pub client: Client,
 }
 
-pub(super) fn start(client: &Client, host: &str, token: &str, account_id: &str) -> Result<StartedAccount> {
-    let grant: V = client.post(format!("{host}/grants"))
-        .bearer_auth(token)
-        .json(&json!({"account_id": account_id, "cloud_protocol_major": 1, "schema_version": 1, "grant_request_key": format!("session-host:{account_id}")}))
-        .send().context("grant request")?.error_for_status()?.json()?;
-    let handle = grant["account_handle"].as_str().context("account handle")?;
-    let operation: V = client.post(format!("{host}/operations"))
-        .bearer_auth(token)
-        .json(&json!({"account": handle, "method": "get_me", "arguments": {}}))
-        .send().context("get_me request")?.error_for_status()?.json()?;
-    let user_id = operation["result"]["id"].as_i64().context("get_me user id")?;
-    ensure!(user_id > 0);
-    Ok(StartedAccount { account_ref: format!("telegram:{user_id}"), grant })
+struct Registration {
+    id: String,
+    inbound: String,
+    auth: String,
 }
 
-pub(super) fn stop(client: &Client, host: &str, token: &str, grant: &V) -> Result<()> {
-    let handle = grant["account_handle"].as_str().context("account handle")?;
-    client.delete(format!("{host}/grants/{handle}")).bearer_auth(token).send()?.error_for_status()?;
-    Ok(())
-}
+impl Runtime {
+    fn register(&self, app: &AccountApp, active: bool) -> Result<Option<Registration>> {
+        let row: V = self
+            .client
+            .post(format!("{}/v1/broker-accounts", self.userio))
+            .bearer_auth(&self.registration_token)
+            .json(
+                &json!({"consumer":self.broker.consumer,"host_account":app.host_account,
+                         "account_ref":app.account,"active":active}),
+            )
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ensure!(row["account_ref"] == app.account && row["active"] == active);
+        if !active {
+            return Ok(None);
+        }
+        let text = |field: &str| {
+            row[field]
+                .as_str()
+                .filter(|s: &&str| !s.is_empty())
+                .context("registration")
+        };
+        let id = text("id")?;
+        ensure!(id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        Ok(Some(Registration {
+            id: id.into(),
+            inbound: text("inbound_token")?.into(),
+            auth: format!("Bearer {}", text("connector_token")?),
+        }))
+    }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{io::{Read, Write}, net::TcpListener, sync::{Arc, Mutex}, thread};
+    fn start(
+        &self,
+        host_account: &str,
+        wanted: &AtomicBool,
+    ) -> Result<(Registration, Arc<AccountApp>)> {
+        let broker_claim = claim::take(&self.claims, "host", host_account)?;
+        let (db, notices) = database(&self.claims)?;
+        let mut app = AccountApp {
+            client: self.client.clone(),
+            host: self.host.clone(),
+            host_token: self.host_token.clone(),
+            host_account: host_account.into(),
+            account: String::new(),
+            sink: format!("{}/v1/messages", self.userio),
+            inbound: String::new(),
+            auth: String::new(),
+            grant: Mutex::new(V::Null),
+            claims: Mutex::new(db),
+            notices: Mutex::new(notices),
+            linked: true,
+            stopped: AtomicBool::new(false),
+            reader_fences: vec![broker_claim],
+            requests: Arc::default(),
+        };
+        // A failed startup has no reader. The host expires unused grants;
+        // do not revoke a handle another process may already be using.
+        let me = app.submit("get_me", json!({}), None)?;
+        let id = me["id"]
+            .as_i64()
+            .filter(|n| *n > 0)
+            .context("account identity")?;
+        app.account = format!("telegram:{id}");
+        app.reader_fences
+            .push(claim::take(&self.claims, "identity", &app.account)?);
+        ensure!(wanted.load(SeqCst));
+        let reg = self.register(&app, true)?.context("registration")?;
+        app.inbound.clone_from(&reg.inbound);
+        app.auth.clone_from(&reg.auth);
+        Ok((reg, Arc::new(app)))
+    }
 
-    fn fake() -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let copy = seen.clone();
-        let handle = thread::spawn(move || {
-            for _ in 0..3 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0; 4096]; let size = stream.read(&mut buf).unwrap();
-                let request = String::from_utf8_lossy(&buf[..size]);
-                copy.lock().unwrap().push(request.lines().next().unwrap().to_owned());
-                let body = if request.starts_with("POST /grants") { r#"{"account_handle":"g"}"# }
-                    else if request.starts_with("POST /operations") { r#"{"result":{"id":42}}"# } else { "{}" };
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+    pub fn run(&self, host_account: &str, wanted: &AtomicBool, router: &discovery::Routes) {
+        while wanted.load(SeqCst) {
+            match self.start(host_account, wanted) {
+                Ok((reg, app)) => {
+                    router.lock().unwrap().insert(reg.id.clone(), app.clone());
+                    let mut heartbeat = std::time::Instant::now();
+                    while wanted.load(SeqCst) {
+                        if heartbeat.elapsed() >= Duration::from_secs(30) {
+                            match self.register(&app, true) {
+                                Ok(Some(current))
+                                    if current.id == reg.id
+                                        && current.auth == reg.auth
+                                        && current.inbound == reg.inbound =>
+                                {
+                                    heartbeat = std::time::Instant::now()
+                                }
+                                _ => {
+                                    // Do not continue reading for a key UserIO no longer accepts.
+                                    break;
+                                }
+                            }
+                        }
+                        if app.poll().is_err() {
+                            thread::sleep(Duration::from_secs(1));
+                        }
+                    }
+                    app.stopped.store(true, SeqCst);
+                    router.lock().unwrap().remove(&reg.id);
+                    // This writes the same desired state on every attempt.
+                    if !wanted.load(SeqCst) && (0..3).all(|_| self.register(&app, false).is_err()) {
+                        eprintln!("account removal not confirmed; registration will expire");
+                    }
+                    // Dropping the application releases the fences after any in-flight call.
+                }
+                Err(_) => eprintln!("broker account startup deferred"),
             }
-        });
-        (format!("http://{address}"), seen, handle)
-    }
-
-    #[test]
-    fn live_account_gets_ref_and_reads() {
-        let (host, seen, server) = fake();
-        let started = start(&Client::new(), &host, "token", "broker-id").unwrap();
-        assert_eq!(started.account_ref, "telegram:42");
-        assert_eq!(seen.lock().unwrap().len(), 2);
-        stop(&Client::new(), &host, "token", &started.grant).unwrap();
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn failing_get_me_never_produces_ref_and_is_retryable() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = format!("http://{}", listener.local_addr().unwrap());
-        thread::spawn(move || { let (mut s, _) = listener.accept().unwrap(); let mut b=[0;2048]; let _=s.read(&mut b); let body=r#"{"error":"offline"}"#; write!(s,"HTTP/1.1 500 Error\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap(); });
-        assert!(start(&Client::new(), &host, "token", "broker-id").is_err());
-    }
-
-    #[test]
-    fn stopped_account_releases_its_grant() {
-        let (host, seen, server) = fake();
-        let started = start(&Client::new(), &host, "token", "broker-id").unwrap();
-        stop(&Client::new(), &host, "token", &started.grant).unwrap();
-        server.join().unwrap();
-        assert!(seen.lock().unwrap().iter().any(|line| line.starts_with("DELETE /grants/g")));
+            if wanted.load(SeqCst) {
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
     }
 }
