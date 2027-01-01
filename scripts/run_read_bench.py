@@ -103,11 +103,26 @@ def call_http(base, name, payload):
 
 
 def base_arguments(store, old_chat, new_chat):
-    """Arguments per measured case: the "old" case reads the oldest chat."""
-    return {
-        "old": _arguments_for_chat(store, old_chat or new_chat),
+    """Use separate normal, oldest, largest and deep-page samples."""
+    largest = store._connection.execute(
+        "SELECT conversation_id FROM messages WHERE user_id=? "
+        "GROUP BY conversation_id ORDER BY COUNT(*) DESC,conversation_id LIMIT 1",
+        (store._user(None),),
+    ).fetchone()
+    largest_chat = str(largest[0]) if largest else new_chat or old_chat
+    arguments = {
         "new": _arguments_for_chat(store, new_chat or old_chat),
+        "old": _arguments_for_chat(store, old_chat or new_chat),
+        "largest": _arguments_for_chat(store, largest_chat),
+        "deep": _arguments_for_chat(store, largest_chat),
     }
+    arguments["deep"]["userio.channels.search"] = {
+        "query": "common", "scope": "message", "mode": "text",
+        "conversation_ids": [largest_chat], "match_type": "exact",
+        "limit": 100, "offset": 20000,
+    }
+    arguments["deep"]["userio.workspace.policy.chats.list"]["offset"] = 1000
+    return arguments
 
 
 def _arguments_for_chat(store, chat):
@@ -120,9 +135,9 @@ def _arguments_for_chat(store, chat):
         "WHERE m.user_id=? ORDER BY m.rowid LIMIT 1",
         (store._user(None),),
     ).fetchone()
-    telegram_chat = store._connection.execute(
-        "SELECT id FROM conversations WHERE user_id=? AND source='telegram' LIMIT 1",
-        (store._user(None),),
+    chat_row = store._connection.execute(
+        "SELECT source FROM conversations WHERE user_id=? AND id=?",
+        (store._user(None), chat),
     ).fetchone()
     attachment = store._connection.execute(
         "SELECT source,message_id FROM message_attachments ORDER BY message_id LIMIT 1"
@@ -140,7 +155,7 @@ def _arguments_for_chat(store, chat):
         "conversation_id": str(message[2]) if message else chat,
         "message_id": str(message[1]) if message else "missing",
     })
-    telegram_chat_id = str(telegram_chat[0]) if telegram_chat else chat
+    chat_source = str(chat_row[0]) if chat_row else "sms"
     return {
         "search": {"query": "common"},
         "fetch": {"id": fetch_id},
@@ -151,15 +166,16 @@ def _arguments_for_chat(store, chat):
         "userio.channels.search": {
             "query": "common", "scope": "message", "mode": "text",
             "conversation_ids": [chat], "match_type": "exact",
-            "limit": 100, "offset": 20000,
+            "limit": 100, "offset": 0,
         },
         "userio.channels.read": {
-            "channel": "telegram", "chat_id": telegram_chat_id, "history_limit": 100,
+            "channel": chat_source, "chat_id": chat, "history_limit": 100,
+            "include_images": False,
         },
         "userio.workspace.poll": {"after": 0, "limit": 100},
         "userio.workspace.claim_log": {"event_seq": event_seq},
         "userio.workspace.policy.chats.list": {
-            "source": "sms", "limit": 200, "offset": 1000,
+            "source": "sms", "limit": 200, "offset": 0,
         },
         "userio.workspace.policy.evaluate": {"conversation_id": chat},
         "userio.inbox.list_new": {"limit": 100, "channel": "sms"},
@@ -244,15 +260,21 @@ def main():
     results = []
     for name in specs:
         runs = []
-        for index in range(3):
-            case = "old" if index == 2 else "new"
-            run = call_http(base, name, arguments[case].get(name, {}))
-            run["case"] = case
-            runs.append(run)
-        ordered = sorted(runs, key=lambda run: run["elapsed"])
+        case_medians = {}
+        for case, payloads in arguments.items():
+            samples = []
+            for _ in range(3):
+                run = call_http(base, name, payloads.get(name, {}))
+                run["case"] = case
+                samples.append(run)
+            runs.extend(samples)
+            case_medians[case] = (
+                sorted(run["elapsed"] for run in samples)[1]
+                if all(run["ok"] for run in samples) else None
+            )
         results.append({
             "name": name,
-            "median": ordered[1]["elapsed"],
+            "case_medians": case_medians,
             "runs": runs,
             "all_ok": all(run["ok"] for run in runs),
             "answer_bytes": [run["bytes"] for run in runs],

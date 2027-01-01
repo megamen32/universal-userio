@@ -1,12 +1,20 @@
-"""Compare 30 repeated read calls against pre/post benchmark stores."""
+"""Capture 30 synthetic HTTP reads under each code revision, then compare.
+
+Run this script from the candidate checkout with PYTHONPATH pointing to the
+baseline or candidate src directory, on separate copies of one synthetic DB.
+Never use a customer database; captures retain complete synthetic answers.
+"""
 from __future__ import annotations
 
+import argparse
 import json
-import sys
+import subprocess
+from pathlib import Path
 import urllib.request
 from http.server import ThreadingHTTPServer
 from threading import Thread
 
+import universal_userio
 from universal_userio.http_api import handler
 from universal_userio.runtime import build_service
 from run_read_bench import base_arguments
@@ -15,7 +23,7 @@ from run_read_bench import base_arguments
 TOOLS = (
     "search", "fetch", "userio.accounts.list", "userio.channels.list",
     "userio.channels.read", "userio.channels.search", "userio.conversation.get",
-    "userio.inbox.list_new", "userio.workspace.poll", "userio.channels.export",
+    "userio.inbox.list_new", "userio.workspace.poll", "userio.workspace.policy.get",
 )
 
 
@@ -31,7 +39,12 @@ def call(base: str, name: str, arguments: dict) -> object:
         text = response.read().decode()
     if "data:" in text and not text.lstrip().startswith("{"):
         text = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")][-1]
-    return json.loads(text)
+    payload = json.loads(text)
+    result = payload.get("result") or {}
+    body = result.get("structuredContent") or {}
+    if payload.get("error") or result.get("isError") or body.get("ok") is False:
+        raise ValueError(f"{name}: unsuccessful response")
+    return payload
 
 
 def comparable(value):
@@ -55,25 +68,61 @@ def endpoint(db: str):
     old = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at ASC LIMIT 1").fetchone()
     new = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1").fetchone()
     return service, server, f"http://127.0.0.1:{server.server_port}/mcp", base_arguments(
-        service._store, str(old[0]), str(new[0]))["new"]
+        service._store, str(old[0]), str(new[0]))
 
 
-def main(before: str, after: str) -> None:
-    left = endpoint(before)
-    right = endpoint(after)
-    pairs = 0
+def current_revision():
+    root = Path(universal_userio.__file__).resolve().parent
+    return subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+
+def capture(db):
+    service, server, base, arguments = endpoint(db)
+    calls = []
     try:
         for name in TOOLS:
-            for _ in range(3):
-                a = call(left[2], name, left[3].get(name, {}))
-                b = call(right[2], name, right[3].get(name, {}))
-                assert comparable(a) == comparable(b), f"result mismatch for {name}"
-                pairs += 1
+            for case in ("new", "largest", "deep"):
+                payload = arguments[case].get(name, {})
+                calls.append({"tool": name, "case": case, "arguments": payload,
+                              "reply": call(base, name, payload)})
     finally:
-        for service, server, _, _ in (left, right):
-            server.shutdown(); server.server_close(); service._store.close()
-    print(f"paired_calls={pairs} results_equal=true")
+        server.shutdown()
+        server.server_close()
+        service._store.close()
+    return {"revision": current_revision(), "calls": calls}
+
+
+def compare_captures(before, after, *, expected_count=30):
+    if not before.get("revision") or not after.get("revision") or before["revision"] == after["revision"]:
+        raise ValueError("captures must be taken under distinct source revisions")
+    left, right = before["calls"], after["calls"]
+    if len(left) != expected_count or len(right) != expected_count:
+        raise ValueError(f"expected {expected_count} calls in each capture")
+    for a, b in zip(left, right):
+        assert comparable(a) == comparable(b), f"result mismatch for {a['tool']} ({a['case']})"
+    return len(left)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    capture_args = sub.add_parser("capture")
+    capture_args.add_argument("db")
+    capture_args.add_argument("output", type=Path)
+    compare_args = sub.add_parser("compare")
+    compare_args.add_argument("before", type=Path)
+    compare_args.add_argument("after", type=Path)
+    args = parser.parse_args()
+    if args.command == "capture":
+        result = capture(args.db)
+        with args.output.open("x") as stream:
+            json.dump(result, stream)
+    else:
+        count = compare_captures(json.loads(args.before.read_text()), json.loads(args.after.read_text()))
+        print(f"paired_calls={count} results_equal=true")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main()
