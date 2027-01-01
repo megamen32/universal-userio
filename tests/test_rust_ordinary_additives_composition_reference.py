@@ -1,4 +1,5 @@
 from pathlib import Path
+import ast
 import runpy
 import re
 import sqlite3
@@ -8,18 +9,19 @@ MODULE=ROOT/"rust/userio-read-store/src/ordinary_base_order_observation.rs"
 RUST=ROOT/"rust/userio-read-store/src"
 STORE=ROOT/"src/universal_userio/store.py"
 
+# Anchors identify the actual top-level legacy migration steps, not source line numbers.
 STAGES=[
-    ("TaskEndpointMetadata","stage_task_endpoint_metadata",968),
-    ("SearchLimits","stage_search_limits_additive",979),
-    ("TaskImmutableTriggers","stage_task_immutable_triggers",980),
-    ("ConversationAccountRef","migrate_conversation_account_ref_schema",1030),
-    ("ConversationAccountRefRecovery","stage_isolated_legacy_account_ref_backfill",1036),
-    ("ConversationKindPeer","migrate_conversation_schema",1067),
-    ("WorkspaceReconciled","stage_workspace_reconciled_flag",1071),
-    ("AttachmentMetadata","stage_attachment_metadata_schema",1079),
-    ("MessageHistoryMetadata","migrate_message_history_metadata",1085),
-    ("DraftMetadata","migrate_draft_schema",1093),
-    ("SecretaryMetadata","stage_secretary_additive_metadata",1120),
+    ("TaskEndpointMetadata","stage_task_endpoint_metadata","ADD COLUMN endpoint_id TEXT NOT NULL"),
+    ("SearchLimits","stage_search_limits_additive","ALTER TABLE user_search_settings ADD COLUMN limits_json"),
+    ("TaskImmutableTriggers","stage_task_immutable_triggers","CREATE TRIGGER IF NOT EXISTS task_mandates_immutable_update"),
+    ("ConversationAccountRef","migrate_conversation_account_ref_schema","ALTER TABLE conversations ADD COLUMN account_ref"),
+    ("ConversationAccountRefRecovery","stage_isolated_legacy_account_ref_backfill","SELECT user_id,id,source FROM conversations WHERE account_ref=''"),
+    ("ConversationKindPeer","migrate_conversation_schema","ALTER TABLE conversations ADD COLUMN {column}"),
+    ("WorkspaceReconciled","stage_workspace_reconciled_flag","ALTER TABLE workspace_events ADD COLUMN reconciled"),
+    ("AttachmentMetadata","stage_attachment_metadata_schema","ALTER TABLE message_attachments ADD COLUMN {column}"),
+    ("MessageHistoryMetadata","migrate_message_history_metadata","ALTER TABLE messages ADD COLUMN edited_at"),
+    ("DraftMetadata","migrate_draft_schema","ALTER TABLE drafts ADD COLUMN browser_notified_at"),
+    ("SecretaryMetadata","stage_secretary_additive_metadata","ALTER TABLE conversation_secretary_jobs ADD COLUMN {column}"),
 ]
 
 
@@ -36,11 +38,16 @@ def test_actual_same_transaction_additives_order_and_explicit_gaps():
         assert "MissingOrdinaryAdditivePhase::"+missing in text
     for resolved in ("TaskEndpointMetadata","TaskImmutableTriggers","ConversationAccountRefBackfill"):
         assert "MissingOrdinaryAdditivePhase::"+resolved not in text
-    legacy=STORE.read_text().splitlines()
-    assert "limits_json" in legacy[978] or "limits_json" in legacy[979]
-    assert "account_ref" in legacy[1029]
-    assert "reconciled" in legacy[1070]
-    assert "conversation_secretary_jobs" in legacy[1126] or "column" in legacy[1125]
+    legacy=STORE.read_text()
+    schema=next(node for node in ast.walk(ast.parse(legacy))
+                if isinstance(node,ast.FunctionDef) and node.name=="_data_schema")
+    steps=[ast.get_source_segment(legacy,statement) for statement in schema.body]
+    positions=[]
+    for name,_,anchor in STAGES:
+        matches=[index for index,step in enumerate(steps) if anchor in step]
+        assert len(matches)==1, (name,anchor,matches)
+        positions.append(matches[0])
+    assert positions==sorted(set(positions)), "legacy migration stages changed order"
 
 
 def test_empty_initial_base_plus_exact_ported_additions_metadata_only():
