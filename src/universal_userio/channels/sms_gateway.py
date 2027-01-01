@@ -55,12 +55,14 @@ def _native_inbound_rows(messages, evaluator):
 
 class AndroidSmsGatewayClient:
     def __init__(self, url: str, token: str, *, runner: Any = urllib.request.urlopen,
-                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None, native_sender=None) -> None:
+                 projection_evaluator=_CONFIGURED_INBOUND_PROJECTION, original_status_reader=None, native_sender=None,
+                 run_native_read=None) -> None:
         self._url, self._token, self._runner = url.rstrip('/'), token, runner
         self._projection_evaluator = projection_evaluator
         self._configured_inbound_transport = runner is urllib.request.urlopen
         self._original_status_reader = original_status_reader
         self._native_sender = native_sender
+        self._run_native_read = run_native_read or (lambda read: read())
     def inbound(self, *, device_id: str = '') -> list[SmsInboundMessage]:
         from universal_userio.rust_core_binding import (
             configured_read_evaluator, native_sms_inbound_reader_for,
@@ -73,7 +75,7 @@ class AndroidSmsGatewayClient:
                   if self._configured_inbound_transport else None)
         if reader is not None:
             try:
-                messages = reader(self._url, self._token, device_id)
+                messages = self._run_native_read(lambda: reader(self._url, self._token, device_id))
             except Exception:
                 raise RuntimeError('native SMS inbound unavailable') from None
         else:
@@ -116,7 +118,7 @@ class AndroidSmsGatewayClient:
                     or type(limit) is not int or limit != 100):
                 raise ValueError('Invalid native SMS history position')
             try:
-                result=reader(self._url,self._token,after_id,snapshot_id,pending_ids)
+                result=self._run_native_read(lambda: reader(self._url,self._token,after_id,snapshot_id,pending_ids))
             except Exception:
                 raise RuntimeError('native SMS history unavailable') from None
             if (not isinstance(result,dict) or not isinstance(result.get('messages'),list)

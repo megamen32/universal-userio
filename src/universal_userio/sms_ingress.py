@@ -58,11 +58,40 @@ def poll_once(sink: UserIOIngressClient, gateway: AndroidSmsGatewayClient, *, us
     return delivered
 
 
+def _wait_native_read(read):
+    """Wait for a read-only native HTTP companion without blocking signals.
+
+    Python handles SIGTERM in its main thread; a foreign call can remain
+    blocked after releasing the GIL. Only the provider GET runs in this
+    daemon. Delivery and cursor commits stay in the interruptible main
+    thread, so stopping cannot use a late result or start another read.
+    """
+    finished = threading.Event()
+    outcome = []
+
+    def invoke():
+        try:
+            outcome.append((True, read()))
+        except BaseException as error:
+            outcome.append((False, error))
+        finally:
+            finished.set()
+
+    threading.Thread(target=invoke, daemon=True).start()
+    finished.wait()
+    ok, value = outcome[0]
+    if ok:
+        return value
+    raise value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
-    gateway = AndroidSmsGatewayClient(os.environ["USERIO_SMS_GATEWAY_URL"], os.environ["USERIO_SMS_GATEWAY_TOKEN"])
+    gateway = AndroidSmsGatewayClient(
+        os.environ["USERIO_SMS_GATEWAY_URL"], os.environ["USERIO_SMS_GATEWAY_TOKEN"],
+        run_native_read=None if args.once else _wait_native_read)
     sink = UserIOIngressClient(os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"), os.environ["USERIO_API_TOKEN"])
     interval = float(os.environ.get("USERIO_SMS_POLL_INTERVAL_SECONDS", "5"))
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))

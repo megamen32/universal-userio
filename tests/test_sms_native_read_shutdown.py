@@ -27,7 +27,8 @@ assert libc.pthread_mutex_lock(ctypes.byref(mutex)) == 0
 native = types.ModuleType("_userio_core")
 native.evaluate = lambda _: None
 def blocked(*args):
-    Path(os.environ["ENTERED"]).write_text("one")
+    with Path(os.environ["ENTERED"]).open("a") as out:
+        out.write("one")
     libc.pthread_mutex_lock(ctypes.byref(mutex))
     raise AssertionError("blocking read unexpectedly ended")
 native.sms_history = blocked
@@ -80,3 +81,21 @@ def test_sigterm_while_native_read_is_blocked(tmp_path, mode):
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+def test_read_completion_and_refusal_are_delivered_once():
+    from universal_userio.sms_ingress import _wait_native_read
+
+    called = []
+    def ok():
+        called.append("read")
+        return {"messages": []}
+    assert _wait_native_read(ok) == {"messages": []}
+    assert called == ["read"]
+
+    def refusal():
+        called.append("refusal")
+        raise RuntimeError("synthetic read refusal")
+    with pytest.raises(RuntimeError, match="synthetic read refusal"):
+        _wait_native_read(refusal)
+    assert called == ["read", "refusal"]
