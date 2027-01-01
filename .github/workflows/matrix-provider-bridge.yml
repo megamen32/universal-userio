@@ -6,15 +6,12 @@ on:
     paths:
       - 'deploy/matrix-provider-bridge/**'
       - '.github/workflows/matrix-provider-bridge.yml'
-  pull_request:
-    paths:
-      - 'deploy/matrix-provider-bridge/**'
-      - '.github/workflows/matrix-provider-bridge.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "matrix-provider-bridge-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   unit:

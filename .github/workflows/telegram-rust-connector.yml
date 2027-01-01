@@ -16,24 +16,11 @@ on:
       - 'deploy/telegram-qr-connector/typing-route.test.mjs'
       - 'deploy/telegram-qr-connector/read-receipt*.mjs'
       - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
-  pull_request:
-    paths:
-      - 'connectors/telegram-grammers/**'
-      - '.github/workflows/telegram-rust-connector.yml'
-      - 'scripts/container_release.py'
-      - 'tests/test_container_release_revision.py'
-      - 'tests/test_registered_telegram_*.py'
-      - 'tests/test_telegram_legacy_source_retirement.py'
-      - 'tests/test_telegram_rust_package.py'
-      - 'deploy/userio-telegram-ingress.service'
-      - 'deploy/telegram-qr-connector/server.mjs'
-      - 'deploy/telegram-qr-connector/typing-route.test.mjs'
-      - 'deploy/telegram-qr-connector/read-receipt*.mjs'
-      - 'deploy/telegram-qr-connector/contact-resolve*.mjs'
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "telegram-rust-connector-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
@@ -109,7 +96,7 @@ jobs:
   # The release binary for a layer over the running image, built where the
   # tests ran, so that nobody compiles it on a cluster node.
   release-binary:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: offline
     runs-on: ubuntu-latest
     timeout-minutes: 30

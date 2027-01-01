@@ -1,17 +1,11 @@
 name: Browser deep links
 
 on:
-  pull_request:
-    paths:
-      - 'src/universal_userio/http_api.py'
-      - 'src/universal_userio/search.py'
-      - 'src/universal_userio/static/landing.html'
-      - 'web/universal-userio-web/**'
-      - '.github/workflows/deep-link-browser.yml'
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "deep-link-browser-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   deep-link:

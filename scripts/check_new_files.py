@@ -61,7 +61,10 @@ def main():
     else:
         head = commit_sha(event['after'])
         base = event['before']
-        if base == '0' * 40:
+        if event.get('ref') == 'refs/heads/integration':
+            # Integration is rebuilt from main; the previous tip can be unrelated.
+            base = git('merge-base', 'refs/remotes/origin/main', head).decode().strip()
+        elif base == '0' * 40:
             base = git('hash-object', '-w', '-t', 'tree', '--stdin', input=b'').decode().strip()
         else:
             base = commit_sha(base)
