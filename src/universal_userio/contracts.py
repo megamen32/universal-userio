@@ -117,6 +117,8 @@ class UserPrincipal:
     # Conversation ids hidden only from this authenticated connection.
     hidden_chats: tuple[str, ...] = ()
     token_id: str | None = None
+    oauth_connection_id: str | None = None
+    oauth_client_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

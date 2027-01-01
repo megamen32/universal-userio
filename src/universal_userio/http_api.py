@@ -1124,6 +1124,18 @@ def handler(
                         self._reply(502, {"error": "Проверочный webhook не доставлен. Проверьте адрес и повторите."}); return
                     self._reply(200, {"ok": True, "message": "Проверочное событие доставлено."}, {"Cache-Control": "no-store"})
                     return
+                if path.startswith("/v1/oauth-connections/") and path.endswith("/hidden-chats"):
+                    from .oauth_connections import can_manage, update_hidden_chats
+                    if not can_manage(principal) or (not principal.token_id and
+                            self._cookie_principal("userio_web_session") is None):
+                        self._reply(403, {"error": "personal_login_required"}); return
+                    connection_id = unquote(path.removeprefix("/v1/oauth-connections/").removesuffix("/hidden-chats"))
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"hidden_chats"}:
+                        raise ValueError("hidden_chats list required")
+                    self._reply(200, update_hidden_chats(service._store, user_id, connection_id, payload["hidden_chats"]),
+                                {"Cache-Control": "no-store"})
+                    return
                 if path.startswith("/v1/personal-tokens/") and path.endswith("/hidden-chats"):
                     if principal.service_account or principal.read_only or principal.messenger_accounts is not None:
                         raise PermissionError("personal login required")
@@ -2652,6 +2664,14 @@ def handler(
                             remaining -= len(chunk)
                     except (BrokenPipeError, ConnectionResetError):
                         pass
+                return
+            if path == "/v1/oauth-connections":
+                from .oauth_connections import can_manage, list_connections
+                if not can_manage(principal) or (not principal.token_id and
+                        self._cookie_principal("userio_web_session") is None):
+                    self._reply(403, {"error": "personal_login_required"}); return
+                self._reply(200, {"connections": list_connections(service._store, user_id)},
+                            {"Cache-Control": "no-store"})
                 return
             if path == "/v1/personal-tokens":
                 if principal.service_account:

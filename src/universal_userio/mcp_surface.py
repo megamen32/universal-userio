@@ -50,6 +50,7 @@ def _schema(properties: dict[str, Any], required: list[str] | None = None) -> di
 
 
 TOOL_SPECS = (
+    ToolSpec("userio.connection.get", "Identify this authenticated connection without exposing credentials or hidden chats.", _schema({})),
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
@@ -340,11 +341,12 @@ class UserIOMcpSurface:
     def tool_manifest(self, *, principal: UserPrincipal | None = None) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
         from .account_links import connected, LINK_TOOLS
-        from .connection_visibility import TOOLS as CONNECTION_TOOLS
+        from .connection_visibility import allowed_tool as connection_tool_allowed
         linked = bool(principal.messenger_grants is not None and connected(self._store, principal))
         specs = tuple(
             spec for spec in TOOL_SPECS
-            if (not principal.hidden_chats or spec.name in CONNECTION_TOOLS)
+            if (not principal.hidden_chats or connection_tool_allowed(principal, spec.name)
+                or spec.name == "userio.connection.get" and not principal.read_only)
             and (not principal.read_only or spec.name in READ_ONLY_TOOLS or principal.hidden_chats)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
@@ -618,6 +620,9 @@ class UserIOMcpSurface:
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal | None = None
     ) -> dict[str, Any]:
         principal = self._principal if principal is None else principal
+        if name == "userio.connection.get":
+            from .oauth_connections import connection_identity
+            return connection_identity(principal)
         if principal.hidden_chats:
             if name == "tools/list":
                 return self.tool_manifest(principal=principal)

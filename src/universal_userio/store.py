@@ -518,6 +518,8 @@ class SQLiteUserIOStore:
             "CREATE UNIQUE INDEX IF NOT EXISTS api_tokens_task_mandate_idx "
             "ON api_tokens(mandate_id) WHERE kind='task_mandate' AND mandate_id IS NOT NULL"
         )
+        from .oauth_connections import ensure_schema
+        ensure_schema(self._connection)
 
     def _contact_names_migration(self) -> None:
         columns = {str(row["name"]) for row in self._connection.execute("PRAGMA table_info(contact_names)")}
@@ -1641,9 +1643,13 @@ class SQLiteUserIOStore:
         with self._lock:
             row = self._connection.execute(
                 f"""
-                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs,t.hidden_chats FROM api_tokens t JOIN users u ON u.id=t.user_id
+                SELECT u.id,u.username,u.role,t.id AS token_id,t.kind,t.scope,t.account_refs,t.oauth_client_id,
+                    c.id AS oauth_connection_id,CASE WHEN t.kind='oauth' AND c.legacy=0 THEN c.hidden_chats ELSE t.hidden_chats END AS hidden_chats
+                FROM api_tokens t JOIN users u ON u.id=t.user_id
+                LEFT JOIN oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id
+                    AND c.client_id=t.oauth_client_id
                 WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
-                  AND t.kind<>'task_mandate'
+                  AND t.kind<>'task_mandate' AND (t.kind<>'oauth' OR c.id IS NOT NULL)
                   AND (t.expires_at IS NULL OR t.expires_at>?)
                 """,
                 (value, time.time()),
@@ -1662,6 +1668,7 @@ class SQLiteUserIOStore:
                 for cid in json.loads(row['hidden_chats'] or '[]')
             )),
             token_id=str(row['token_id']),
+            oauth_connection_id=row["oauth_connection_id"], oauth_client_id=row["oauth_client_id"],
         )
 
     def register_oauth_client(
@@ -1857,8 +1864,10 @@ class SQLiteUserIOStore:
         refresh_token = "uio_refresh_" + secrets.token_urlsafe(32)
         now = time.time()
         with self._lock, self._connection:
-            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600)
-            self._insert_oauth_token(refresh_token, user_id, client_id, scope, "refresh", now + 30 * 86400)
+            from .oauth_connections import create_connection
+            connection_id = create_connection(self._connection, user_id, client_id)
+            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600, connection_id)
+            self._insert_oauth_token(refresh_token, user_id, client_id, scope, "refresh", now + 30 * 86400, connection_id)
         return {
             "access_token": access_token, "token_type": "Bearer", "expires_in": 3600,
             "refresh_token": refresh_token, "scope": scope,
@@ -1876,6 +1885,19 @@ class SQLiteUserIOStore:
             ).fetchone()
             if row is None or str(row["oauth_client_id"]) != client_id:
                 return None
+            connection_id = row["oauth_connection_id"]
+            family = self._connection.execute(
+                "SELECT legacy FROM oauth_connections WHERE id=? AND user_id=? AND client_id=?",
+                (connection_id, row["user_id"], client_id),
+            ).fetchone()
+            if family is None:
+                return None
+            from .oauth_connections import legacy_restrictions
+            # A pre-family refresh cannot prove which restricted access token
+            # belonged to it. Never propagate the list to unrelated grants or
+            # mint an unrestricted successor. The owner must select the grant.
+            if family["legacy"] and legacy_restrictions(self._connection, connection_id):
+                return None
             if not self._connection.execute(
                 "UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                 (now, str(row["id"])),
@@ -1884,25 +1906,25 @@ class SQLiteUserIOStore:
             access_token = "uio_oauth_" + secrets.token_urlsafe(32)
             next_refresh = "uio_refresh_" + secrets.token_urlsafe(32)
             user_id, scope = str(row["user_id"]), str(row["scope"])
-            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600)
-            self._insert_oauth_token(next_refresh, user_id, client_id, scope, "refresh", now + 30 * 86400)
+            self._insert_oauth_token(access_token, user_id, client_id, scope, "access", now + 3600, connection_id)
+            self._insert_oauth_token(next_refresh, user_id, client_id, scope, "refresh", now + 30 * 86400, connection_id)
         return {
             "access_token": access_token, "token_type": "Bearer", "expires_in": 3600,
             "refresh_token": next_refresh, "scope": scope,
         }
 
     def _insert_oauth_token(
-        self, token: str, user_id: str, client_id: str, scope: str, token_type: str, expires_at: float
+        self, token: str, user_id: str, client_id: str, scope: str, token_type: str, expires_at: float, connection_id: str
     ) -> None:
         self._connection.execute(
             """
             INSERT INTO api_tokens
-            (id,user_id,token_hash,created_at,revoked_at,kind,token_type,expires_at,oauth_client_id,scope)
-            VALUES (?,?,?,?,NULL,'oauth',?,?,?,?)
+            (id,user_id,token_hash,created_at,revoked_at,kind,token_type,expires_at,oauth_client_id,scope,oauth_connection_id)
+            VALUES (?,?,?,?,NULL,'oauth',?,?,?,?,?)
             """,
             (
                 "token_" + uuid.uuid4().hex, user_id, self._token_hash(token), time.time(),
-                token_type, expires_at, client_id, scope,
+                token_type, expires_at, client_id, scope, connection_id,
             ),
         )
 
