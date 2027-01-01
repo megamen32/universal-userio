@@ -187,7 +187,7 @@ def test_inert_issuance_metadata_sql_has_legacy_shape_and_real_rollback():
             ("INSERT_ACCESS", "fixture_access",
              (fixture["token_id"], fixture["identity"]["id"], bytes(fixture["token_digest"]), fixture["now"]),
              (fixture["token_id"], fixture["identity"]["id"], bytes(fixture["token_digest"]),
-              fixture["now"], None, "personal", "access", None, None, None, None, None, None)),
+              fixture["now"], None, "personal", "access", None, None, None, None, None, None, None)),
             ("INSERT_SESSION", "fixture_session",
              (bytes(fixture["session_digest"]), fixture["identity"]["id"], fixture["now"]+43200),
              (bytes(fixture["session_digest"]), fixture["identity"]["id"], fixture["now"]+43200)),

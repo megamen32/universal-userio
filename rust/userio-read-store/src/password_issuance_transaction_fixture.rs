@@ -31,7 +31,7 @@ fn disposable() -> FixturePasswordLookup {
             created_at REAL NOT NULL, revoked_at REAL,
             kind TEXT NOT NULL DEFAULT 'personal', token_type TEXT NOT NULL DEFAULT 'access',
             expires_at REAL, oauth_client_id TEXT, scope TEXT, account_refs TEXT, mandate_id TEXT,
-            hidden_chats TEXT);
+            hidden_chats TEXT, oauth_connection_id TEXT);
         CREATE TABLE fixture_session (
             digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
         CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
@@ -96,18 +96,18 @@ fn read_record(connection: &Connection, plan: &Plan) -> Result<Record, ()> {
     match &plan.record {
         Record::PersonalAccess { token_id, .. } => {
             let row = connection.query_row(
-                "SELECT id,user_id,digest,created_at,revoked_at,expires_at,scope,kind,token_type,oauth_client_id,account_refs,mandate_id
+                "SELECT id,user_id,digest,created_at,revoked_at,expires_at,scope,kind,token_type,oauth_client_id,account_refs,mandate_id,hidden_chats,oauth_connection_id
                  FROM main.fixture_access WHERE id=?1", [token_id], |r| {
                     Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?,
                         r.get::<_,f64>(3)?,r.get::<_,Option<f64>>(4)?,r.get::<_,Option<f64>>(5)?,
                         r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,
                         r.get::<_,Option<String>>(9)?,r.get::<_,Option<String>>(10)?,
-                        r.get::<_,Option<String>>(11)?))
+                        r.get::<_,Option<String>>(11)?,r.get::<_,Option<String>>(12)?,r.get::<_,Option<String>>(13)?))
                 }).map_err(|_| ())?;
             // These additional current-schema fields default NULL in the
             // actual legacy login insert; no client/mandate/account grant.
             if row.7!="personal" || row.8!="access" || row.9.is_some()
-                || row.10.is_some() || row.11.is_some() { return Err(()); }
+                || row.10.is_some() || row.11.is_some() || row.12.is_some() || row.13.is_some() { return Err(()); }
             Ok(Record::PersonalAccess {
                 token_id:row.0, owner_id:row.1, digest:row.2.try_into().map_err(|_| ())?,
                 created_at_bits:row.3.to_bits(), revoked_at:row.4.map(f64::to_bits),

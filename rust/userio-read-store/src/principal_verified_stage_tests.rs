@@ -201,6 +201,7 @@ enum Scenario {
     Normal,
     MissingConfiguredOwner,
     MissingStoredTable,
+    HiddenStored,
     MissingWebTable,
     ExpiredWeb,
     OrphanWeb,
@@ -218,7 +219,8 @@ fn database(scenario: Scenario) -> OwnedFixtureDatabase {
         "CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
          CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
          CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
-             revoked_at REAL, kind TEXT NOT NULL, token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT);
+             revoked_at REAL, kind TEXT NOT NULL, token_type TEXT NOT NULL,expires_at REAL,scope TEXT,account_refs TEXT,oauth_client_id TEXT,oauth_connection_id TEXT,hidden_chats TEXT);
+             CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
          INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner'),
                                  ('fictional-stored-user','fixture-stored','user'),
                                  ('fictional-session-user','fixture-session','owner');
@@ -248,6 +250,10 @@ fn database(scenario: Scenario) -> OwnedFixtureDatabase {
             db.execute("DELETE FROM settings WHERE key='service_owner_user_id'", []).unwrap();
         }
         Scenario::MissingStoredTable => { db.execute_batch("DROP TABLE api_tokens").unwrap(); }
+        Scenario::HiddenStored => {
+            db.execute("UPDATE api_tokens SET hidden_chats=?1 WHERE id='fixture-stored'",
+                       [r#"["fictional-hidden"]"#]).unwrap();
+        }
         Scenario::MissingWebTable => { db.execute_batch("DROP TABLE oauth_sessions").unwrap(); }
         Scenario::ExpiredWeb => { db.execute("UPDATE oauth_sessions SET expires_at=10.0", []).unwrap(); }
         Scenario::OrphanWeb => { db.execute("DELETE FROM users WHERE id='fictional-session-user'", []).unwrap(); }
@@ -413,6 +419,14 @@ fn upper_stage_errors_never_fall_into_valid_web_and_upper_matches_skip_unavailab
     };
     assert!(matches!(resolve(&mut f,true),Err(FixtureError::Stored(_))));
     assert_eq!(f.called,[PrincipalOrigin::ConfiguredService,PrincipalOrigin::StoredBearer]);
+    let db = database(Scenario::HiddenStored);
+    assert!(matches!(observe_fixture_session(&db.connection, &[&cookie], 10.0), CookieStage::Projected { .. }));
+    let authorization = format!("Bearer {STORED}");
+    let mut hidden = Fixture {
+        db:&db, credentials: fixture_credentials(&authorization, &[&cookie]), called:vec![], fallback:None,
+    };
+    assert!(matches!(resolve(&mut hidden,true),Err(FixtureError::Stored(StoredTokenError::UnsupportedMetadata))));
+    assert_eq!(hidden.called,[PrincipalOrigin::ConfiguredService,PrincipalOrigin::StoredBearer]);
     let db = database(Scenario::Normal);
     let mut f = Fixture {
         db:&db, credentials: fixture_credentials("Bearer fictional-é", &[&cookie]), called:vec![], fallback:None,

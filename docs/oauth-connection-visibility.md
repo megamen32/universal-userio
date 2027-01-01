@@ -72,8 +72,13 @@ General REST mutations remain denied rather than relying on an incomplete
 route-specific policy; use the audited MCP operations.
 
 A native authentication replacement must enforce the same credential and
-connection policy before replacing the current Python auth boundary. This change
-does not qualify an alternative native authentication route. Do not roll back
+connection policy before replacing the current Python auth boundary. The private
+native stored-bearer candidate now binds the current owner/client/family and
+fails closed for any effective nonempty or malformed hidden list; its receipt
+is invalidated if the family or effective visibility changes. It remains
+unactivated: native refresh-family issuance and native hidden-chat route
+filtering are not qualified by these tests. This change does not qualify an
+alternative native authentication route. Do not roll back
 to a binary that lacks connection-policy enforcement while an affected
 connection is in use. Preserve the existing restrictions and obtain the owner's
 approval for any revocation/reconnection needed for recovery.
