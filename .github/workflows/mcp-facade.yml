@@ -1,16 +1,13 @@
 name: MCP facade over connectors
 on:
-  pull_request:
-    paths:
-      - 'rust/userio-mcp-facade/**'
-      - '.github/workflows/mcp-facade.yml'
+  workflow_call:
   push:
     branches: [main]
     paths: ['rust/userio-mcp-facade/**']
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "mcp-facade-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   test:
