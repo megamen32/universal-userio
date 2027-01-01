@@ -69,8 +69,9 @@ def test_matrix_mirror_is_scoped_and_preserves_outgoing(context,monkeypatch):
     accounts=[(store.default_user_id,connect.connect_matrix(service,store.default_user_id,params)),
               (other,connect.connect_matrix(service,other,params))]
     class Reader:
-        def __init__(self,host,token,rooms,user,*,include_own):
+        def __init__(self,host,token,rooms,user,*,include_own,account_ref):
             assert include_own and rooms==("*",)
+            assert account_ref == account["id"]
         def poll(self,cursor,*,limit):
             return [MatrixMessage("!room:hs","$in","@bob:hs","hello",100,"incoming"),
                     MatrixMessage("!room:hs","$out","@alice:example.org","reply",101,"outgoing")],"next"

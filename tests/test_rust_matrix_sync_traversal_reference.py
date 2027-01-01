@@ -1,31 +1,20 @@
 """Execute legacy MatrixReader.poll outer room iteration, fake projections only."""
-import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from universal_userio.channels.matrix import MatrixReader
+from universal_userio import matrix_yandex_projection
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "rust/userio-core/tests/fixtures/matrix_sync_traversal.json"
 
 
 def reference():
-    tree = ast.parse((ROOT / "src/universal_userio/channels/matrix.py").read_text())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MatrixReader")
-    fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "poll")
-    start = next(i for i, n in enumerate(fn.body) if isinstance(n, ast.Assign)
-                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "nxt")
-    fn.body = fn.body[start:]
-    # Use the actual native-projection branch but substitute its imported
-    # projector with a metadata-only test double. No runner or actual events.
-    class RemoveProjectionImport(ast.NodeTransformer):
-        def visit_ImportFrom(self, node):
-            assert node.names[0].name == "matrix_project_room"
-            return None
-    RemoveProjectionImport().visit(fn)
-    scope = {"MatrixMessage": object}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])),
-                 "<legacy Matrix sync tail>", "exec"), scope)
-    poll = scope["poll"]
+    # Exercise the actual reader with captured data, avoiding HTTP and
+    # native bindings. Only gap and room projection are synthetic.
+    poll = MatrixReader.poll
 
     base = [{"listed": True, "shape": "limited", "consumed": 2},
             {"listed": False, "shape": "limited", "consumed": 1},
@@ -65,16 +54,16 @@ def reference():
                             if consumed > limit:
                                 raise RuntimeError("Matrix batch exceeds limit")
                             return [], consumed
-                        scope["matrix_project_room"] = project
-                        scope["time"] = SimpleNamespace(monotonic=lambda: 0)
                         selected = {"*"} if wildcard else {k for k,r in zip(ids,rooms) if r["listed"]}
-                        reader = SimpleNamespace(room_ids=selected, projection_evaluator=object(),
+                        reader = SimpleNamespace(homeserver="https://fixture.invalid", token="fictional",
+                                                 room_ids=selected, projection_evaluator=object(),
                                                  own_user_id="fictional", include_own=True, _gap=gap)
                         error = ""
                         try:
-                            poll(reader, cursor, limit=limit, data={
-                                "next_batch": "" if next_batch_valid else 7,
-                                "rooms": {"join": joined if join_valid else []}})
+                            with patch.object(matrix_yandex_projection, "matrix_project_room", project):
+                                poll(reader, cursor, limit=limit, data={
+                                    "next_batch": "" if next_batch_valid else 7,
+                                    "rooms": {"join": joined if join_valid else []}})
                         except AttributeError:
                             error = "timeline"
                         except RuntimeError as err:
