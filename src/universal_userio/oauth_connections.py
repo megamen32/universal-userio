@@ -62,10 +62,14 @@ def ensure_schema(db):
     for user_id, client_id in pairs:
         existing = db.execute("""SELECT id FROM oauth_connections
             WHERE user_id=? AND client_id=? AND legacy=1""", (user_id, client_id)).fetchone()
-        connection_id = existing[0] if existing else create_connection(db, user_id, client_id, legacy=True)
-        db.execute("""UPDATE api_tokens SET oauth_connection_id=?
-            WHERE kind='oauth' AND oauth_connection_id IS NULL AND user_id=? AND oauth_client_id=?""",
-                   (connection_id, user_id, client_id))
+        if existing is None:
+            create_connection(db, user_id, client_id, legacy=True)
+    # Backfill once using the unique legacy owner/client index. Updating the
+    # null-token range separately for every pair scans that range repeatedly.
+    db.execute("""UPDATE api_tokens SET oauth_connection_id=(
+        SELECT id FROM oauth_connections c
+        WHERE c.user_id=api_tokens.user_id AND c.client_id=api_tokens.oauth_client_id AND c.legacy=1)
+        WHERE kind='oauth' AND oauth_connection_id IS NULL AND oauth_client_id IS NOT NULL""")
 
 
 def legacy_restrictions(db, connection_id):

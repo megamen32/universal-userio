@@ -1,4 +1,5 @@
 {
+  "readiness_timeout_seconds": 300,
   "ready_url": "http://127.0.0.1:18093/v1/accounts",
   "processes": [
     {
