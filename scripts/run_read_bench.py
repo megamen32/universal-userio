@@ -16,7 +16,7 @@ from universal_userio.http_api import handler
 from universal_userio.mcp_company_search import _encode
 from universal_userio.runtime import build_service
 from universal_userio.search_surface import search_tool_response
-from read_bench_fixture import ACTION_ID, CALL_ID, TELEMETRY_EXCLUSIONS, local_call_receipts, require_synthetic
+from read_bench_fixture import ACTION_ID, CALL_ID, SHARE_ID, TELEMETRY_EXCLUSIONS, local_call_receipts, require_synthetic
 
 
 def parse_args():
@@ -25,7 +25,7 @@ def parse_args():
     return parser.parse_args()
 
 
-def call_http(base, name, payload):
+def call_http(base, name, payload, *, token="bench-token"):
     body = json.dumps({
         "jsonrpc": "2.0",
         "id": 1,
@@ -37,7 +37,7 @@ def call_http(base, name, payload):
         data=body,
         method="POST",
         headers={
-            "Authorization": "Bearer bench-token",
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2026-07-28",
@@ -101,10 +101,10 @@ def call_http(base, name, payload):
     }
 
 
-def discover_tools(base):
+def discover_tools(base, *, token="bench-token"):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
     request = urllib.request.Request(base, data=body, headers={
-        "Authorization": "Bearer bench-token", "Content-Type": "application/json",
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
         "Mcp-Method": "tools/list", "Origin": base.rsplit("/mcp", 1)[0],
     })
@@ -210,6 +210,8 @@ def _arguments_for_chat(store, chat):
         "userio.conversation.get": {"conversation_id": chat},
         "userio.accounts.list": {},
         "userio.accounts.add": {"provider": "telegram"},
+        "userio.profile_share.list": {},
+        "userio.profile_share.audit": {"share_id": SHARE_ID},
         "userio.messenger.events": {
             "account_ref": account_ref, "after": 0, "limit": 100,
         },
@@ -272,6 +274,7 @@ def main():
     }
     service = build_service(environment)
     calls = local_call_receipts(service)
+    token = service._store.issue_access_token(service._store.owner().user_id)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="bench-token"))
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -285,7 +288,7 @@ def main():
     old_chat = str(old_row[0]) if old_row else ""
     new_chat = str(new_row[0]) if new_row else ""
     arguments = base_arguments(service._store, old_chat, new_chat)
-    manifest = discover_tools(base)
+    manifest = discover_tools(base, token=token)
     specs, excluded = partition_manifest(manifest)
     results = []
     for name in specs:
@@ -294,7 +297,7 @@ def main():
         for case, payloads in arguments.items():
             samples = []
             for _ in range(3):
-                run = call_http(base, name, payloads.get(name, {}))
+                run = call_http(base, name, payloads.get(name, {}), token=token)
                 run["case"] = case
                 samples.append(run)
             runs.extend(samples)

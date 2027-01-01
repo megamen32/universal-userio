@@ -102,7 +102,7 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch,
     names = {"userio.conversation.get", "userio.diagnostic.get", "userio.channels.export"}
     calls = {name: [] for name in names}
 
-    def call_http(_base, name, arguments):
+    def call_http(_base, name, arguments, **_kw):
         calls[name].append(arguments["conversation_id"])
         return {"ok": True, "elapsed": 0.0, "bytes": 0}
 
@@ -118,7 +118,7 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch,
     from read_bench_fixture import MARKER
     with store._connection as db:
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (MARKER, "1"))
-    monkeypatch.setattr(run_read_bench, "discover_tools", lambda _: [
+    monkeypatch.setattr(run_read_bench, "discover_tools", lambda _, **_kw: [
         {"name": name, "annotations": {"readOnlyHint": True}} for name in names
     ])
     monkeypatch.setattr(run_read_bench, "call_http", call_http)

@@ -28,11 +28,11 @@ TOOLS = (
 )
 
 
-def call(base: str, name: str, arguments: dict) -> object:
+def call(base: str, name: str, arguments: dict, *, token: str = "bench-token") -> object:
     request = urllib.request.Request(
         base, data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                "params": {"name": name, "arguments": arguments}}).encode(),
-        headers={"Authorization": "Bearer bench-token", "Content-Type": "application/json",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                  "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
                  "Mcp-Method": "tools/call", "Mcp-Name": name, "Origin": base.rsplit("/mcp", 1)[0]},
     )
@@ -69,7 +69,8 @@ def endpoint(db: str):
     Thread(target=server.serve_forever, daemon=True).start()
     old = service._store._connection.execute("SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at ASC LIMIT 1").fetchone()
     new = service._store._connection.execute("SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at DESC LIMIT 1").fetchone()
-    return service, server, f"http://127.0.0.1:{server.server_port}/mcp", base_arguments(
+    token = service._store.issue_access_token(service._store.owner().user_id)
+    return service, server, token, f"http://127.0.0.1:{server.server_port}/mcp", base_arguments(
         service._store, str(old[0]), str(new[0]))
 
 
@@ -81,14 +82,14 @@ def current_revision():
 
 
 def capture(db):
-    service, server, base, arguments = endpoint(db)
+    service, server, token, base, arguments = endpoint(db)
     calls = []
     try:
         for name in TOOLS:
             for case in ("new", "largest", "deep"):
                 payload = arguments[case].get(name, {})
                 calls.append({"tool": name, "case": case, "arguments": payload,
-                              "reply": call(base, name, payload)})
+                              "reply": call(base, name, payload, token=token)})
     finally:
         server.shutdown()
         server.server_close()

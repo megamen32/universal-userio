@@ -10,10 +10,12 @@ from tempfile import TemporaryDirectory
 from universal_userio.contracts import UserPrincipal
 from universal_userio.diagnostic_chats import DiagnosticChats
 from universal_userio.messenger import Messenger
+from universal_userio.profile_sharing import ProfileSharing
 
 MARKER = "userio_read_bench_fixture_v1"
 CALL_ID = "00000000-0000-4000-8000-000000000001"
 ACTION_ID = "synthetic-read-bench-action"
+SHARE_ID = "share_synthetic_read_bench"
 TELEMETRY_EXCLUSIONS = {"userio.meetings.telemost.get": "provider-backed meeting read"}
 
 
@@ -48,6 +50,16 @@ def complete_db_fixture(store, service):
         db.execute("INSERT OR IGNORE INTO messenger_actions VALUES(?,?,?,?,?,?,?,?)",
                    (user, ACTION_ID, ACTION_ID, json.dumps(envelope), "synthetic", "proposed", 1, ""))
     DiagnosticChats(store).create(user_id=user, request_id="synthetic-bench-diagnostic", title="Synthetic diagnostic")
+    # Persist a fictional existing grant/audit, without creating any provider folder or share.
+    ProfileSharing(store, service)
+    grantee = store._connection.execute("SELECT id FROM users WHERE username='synthetic-bench-grantee'").fetchone()
+    grantee_id = str(grantee[0]) if grantee else store.register_user("synthetic-bench-grantee", "fictional-password-123").user_id
+    with store._connection as db:
+        db.execute("INSERT OR IGNORE INTO profile_shares VALUES(?,?,?,?,?,?,?,NULL)",
+                   (SHARE_ID, user, grantee_id, "telegram:synthetic", 2, '["12345"]', 1))
+        db.execute("""INSERT INTO profile_share_audit(share_id,actor_id,operation,outcome,at)
+            SELECT ?,?,'create','ok',1 WHERE NOT EXISTS (SELECT 1 FROM profile_share_audit WHERE share_id=?)""",
+                   (SHARE_ID, user, SHARE_ID))
     with store._connection as db:
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (MARKER,"1"))
 
