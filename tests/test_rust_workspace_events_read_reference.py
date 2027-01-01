@@ -60,10 +60,13 @@ def test_native_verified_workspace_event_path_uses_existing_opened_store():
 
 def test_configured_raw_workspace_events_binds_exact_existing_target():
     source = (NATIVE / "src/read_configured_metadata.rs").read_text()
+    target = (NATIVE / "src/read_configured_metadata_target.rs").read_text()
     completion = (NATIVE / "src/read_configured_metadata_completion.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert "target::supported(raw_target)" in source
     dispatch = (NATIVE / "src/read_configured_metadata_owner_dispatch.rs").read_text()
-    assert '"/v1/workspace/events" => Some(Self::WorkspaceEvents)' in source
-    gate = source.split("fn configured_metadata_target_supported", 1)[1].split("#[derive", 1)[0]
+    assert '"/v1/workspace/events" => Some(Self::WorkspaceEvents)' in target
+    gate = target.split("fn supported", 1)[1].split("fn is_source_upload_status_path", 1)[0]
     assert "ConfiguredMetadataTarget::WorkspaceEvents" in gate
     assert "VerifiedOwnerTarget::WorkspaceEvents" in dispatch
     assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
