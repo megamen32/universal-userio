@@ -14,7 +14,7 @@ FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "b4f49a9fe2e924f7f283e0d0bb12fa36004f10b1691c935407e314e29a02fad6",
+    "Dockerfile": "004447cb09d6f1a05dc173985c82985d340f406a017ff604199f0995973025ac",
     ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
 }
 
@@ -52,8 +52,10 @@ def affected(path: str) -> tuple[str, ...]:
     # context and backend provenance; all three Python images consume it.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
         return BACKEND + PORTABLE
-    if path.startswith("rust/userio-native-server/"):
-        relative = path.removeprefix("rust/userio-native-server/")
+    for crate in ("rust/userio-native-server/", "rust/userio-mcp-facade/"):
+        if not path.startswith(crate):
+            continue
+        relative = path.removeprefix(crate)
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND
         if relative.startswith("tests/") or relative == "README.md":

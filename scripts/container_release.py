@@ -948,7 +948,13 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
+            if (member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/',
+                                        'tools/dion-call-helper/', 'tools/userio-archive-intake/',
+                                        'connectors/telegram-grammers/', 'rust/userio-mcp-facade/src/'))
+                    or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE', 'Dockerfile', '.dockerignore',
+                                       'rust/userio-mcp-facade/Cargo.toml', 'rust/userio-mcp-facade/Cargo.lock')
+                    or (native_core and native_core_source(member.name))
+                    or (native_server and native_server_source(member.name))):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
             info = tarfile.TarInfo(name); info.size = len(data)
