@@ -188,6 +188,10 @@ class QuestionCallRoute:
                 reason = ('store_generation_changed' if row['store_generation'] != self.config.store_generation
                           else 'not_after_passed' if now >= row['not_after'] else '')
                 if reason:
+                    # Use the same selected, bound receipt as the ordinary dial
+                    # path. No provider is invoked while closing an old row.
+                    from .question_terminal_receipt import select_question_receipt
+                    receipt_for = select_question_receipt()
                     self.store.finish(attempt_id, 'not_dialled', receipt_for(_intent(row), row['call_id'], 'not_dialled'),
                                       reason, frm=('admitted',))
 

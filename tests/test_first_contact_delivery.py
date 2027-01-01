@@ -114,24 +114,38 @@ def register_matrix(store, user):
 
 
 @pytest.fixture
-def matrix_sender(monkeypatch):
-    from universal_userio.account_connections import ConnectorSecrets
-    from universal_userio.channels import matrix as matrix_channel
-
+def matrix_sender():
+    """Bind the in-memory connector through the actual account registry."""
     calls = []
-    def fixture_secret(self, reference, *, user_id, provider):
-        assert reference == 'connector:matrix' and provider == 'matrix'
-        return {'account_id': 'matrix:1', 'user_id': user_id,
-                'homeserver': 'https://offline.invalid', 'access_token': 'offline-only'}
-    class Sender:
-        def __init__(self, homeserver, token):
-            assert (homeserver, token) == ('https://offline.invalid', 'offline-only')
-        def send(self, *, room_id, body, request_id):
-            calls.append({'room_id': room_id, 'body': body, 'request_id': request_id})
-            return 'receipt'
-    monkeypatch.setattr(ConnectorSecrets, 'load', fixture_secret)
-    monkeypatch.setattr(matrix_channel, 'MatrixSender', Sender)
-    return calls
+
+    class Connector:
+        def capabilities(self):
+            return {"reply"}
+
+        def execute(self, request):
+            assert request["version"] == 1
+            assert request["account_ref"] == "matrix:1" and request["operation"] == "reply"
+            target = request["input"]
+            assert target["peer_ref"] == "!offline:fixture.invalid"
+            calls.append(request)
+            return {"version": 1, "request_id": request["request_id"], "ok": True,
+                    "result": {"status": "sent", "peer_ref": target["peer_ref"], "message_ref": "receipt"}}
+
+    def bind(service, user):
+        service.connector_registry.registrations[(user, "matrix:1")] = [Connector()]
+        return calls
+
+    return bind
+
+
+def assert_matrix_delivery(calls, store, draft, conversation, user):
+    generation = store.draft_delivery_state(draft, user_id=user)["generation"]
+    assert generation == 1
+    assert calls == [{"version": 1, "operation": "reply", "account_ref": "matrix:1",
+                      "request_id": f"{draft}:{generation}",
+                      "input": {"kind": "draft", "conversation_id": conversation,
+                                "peer_ref": "!offline:fixture.invalid", "text": "exact reply",
+                                "reply_to": None, "attachments": []}}]
 
 
 # -- defect 1: a first contact is impossible while the connector is down ------------
@@ -324,6 +338,7 @@ def test_the_approved_mail_answers_with_the_honest_delivery_state(tmp_path):
 def test_a_second_approval_replays_the_outcome_instead_of_sending_again(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
+    matrix_calls = matrix_sender(service, user)
     conversation, _ = service.receive(
         InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
@@ -340,12 +355,14 @@ def test_a_second_approval_replays_the_outcome_instead_of_sending_again(tmp_path
     assert first["receipt"] == second["receipt"]
     assert first["replay"] is False
     assert second["replay"] is True
-    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
+    assert_matrix_delivery(matrix_calls, store, draft, conversation, user)
+    assert outbox.calls == []
 
 
 def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
+    matrix_calls = matrix_sender(service, user)
     conversation, _ = service.receive(
         InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
@@ -362,7 +379,8 @@ def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path, mat
     assert first['receipt'] == second['receipt'] == 'receipt'
     assert first['message_id'] == second['message_id']
     assert second["retry_allowed"] is False
-    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
+    assert_matrix_delivery(matrix_calls, store, draft, conversation, user)
+    assert outbox.calls == []
 
 
 # -- defect 4: a sent draft must not read as "still to send" ------------------------
@@ -371,6 +389,7 @@ def test_a_replayed_approval_keeps_the_same_receipt_and_message_id(tmp_path, mat
 def test_a_sent_draft_says_so_and_leaves_the_pending_list(tmp_path, matrix_sender):
     store, service, outbox, user = build(tmp_path)
     register_matrix(store, user)
+    matrix_calls = matrix_sender(service, user)
     conversation, _ = service.receive(
         InboxMessage("matrix", "1", "anna", "hello", 1.0, peer_id="!offline:fixture.invalid"), route_id="reply", account_ref="matrix:1")
     surface = UserIOMcpSurface(store, service)
@@ -380,7 +399,8 @@ def test_a_sent_draft_says_so_and_leaves_the_pending_list(tmp_path, matrix_sende
     args = {"draft_id": draft, "confirm": True, "expected_text": "exact reply",
             "expected_chat_id": conversation, "expected_attachments": []}
     assert surface.dispatch("userio.messages.send", args)['ok']
-    assert matrix_sender == [{'room_id': '!offline:fixture.invalid', 'body': 'exact reply', 'request_id': draft}]
+    assert_matrix_delivery(matrix_calls, store, draft, conversation, user)
+    assert outbox.calls == []
 
     kept = store.draft(draft)
     assert kept.status == "approved"
