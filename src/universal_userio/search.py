@@ -374,7 +374,7 @@ def _apply_chat_scope(where, args, **scope):
             args.extend(bindings)
 
 
-def _scoped_semantic_ids(store, uid, source, account_ref, **scope):
+def _canonical_chat_scope(uid, source, account_ref, **scope):
     where = ["c.user_id=?", "NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
              " WHERE a.user_id=c.user_id AND a.old_id=c.id)"]
     args = [uid]
@@ -387,6 +387,11 @@ def _scoped_semantic_ids(store, uid, source, account_ref, **scope):
         where.append('c.account_ref=?')
         args.append(account_ref)
     _apply_chat_scope(where, args, **scope)
+    return where, args
+
+
+def _scoped_semantic_ids(store, uid, source, account_ref, **scope):
+    where, args = _canonical_chat_scope(uid, source, account_ref, **scope)
     with store._read_connection() as db:
         return [row[0] for row in db.execute(
             "SELECT c.id FROM conversations c WHERE " + " AND ".join(where), args
@@ -499,21 +504,18 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
 
 def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref: str | None,
                    conversation_ids: Sequence[str], excluded_chats=(), chat_grants=None) -> tuple[list[str], list[object]]:
+    chat_where, chat_args = _canonical_chat_scope(
+        user_id, source, account_ref, conversation_ids=conversation_ids,
+        excluded_chats=excluded_chats, chat_grants=chat_grants,
+    )
+    # Resolve each canonical conversation once, rather than doing the same
+    # access and alias lookups for every matching FTS document on a broad
+    # query. Keep the live message's conversation and owner binding explicit.
     where = ['d.user_id=?', 'm.user_id=?', "d.kind='message'", 'm.deleted_at IS NULL',
-             'm.conversation_id=c.id',
-             "NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
-             " WHERE a.user_id=c.user_id AND a.old_id=c.id)"]
-    args: list[object] = [user_id, user_id]
-    if source:
-        where.append(source_clause(source))
-        if source_clause(source) == 'c.source=?':
-            args.append(source)
-    if account_ref:
-        where.append('c.account_ref=?')
-        args.append(account_ref)
-    _apply_chat_scope(where, args, conversation_ids=conversation_ids,
-                      excluded_chats=excluded_chats, chat_grants=chat_grants)
-    return where, args
+             'm.conversation_id=d.conversation_id',
+             'd.conversation_id IN (SELECT c.id FROM conversations c WHERE '
+             + ' AND '.join(chat_where) + ')']
+    return where, [user_id, user_id, *chat_args]
 
 
 def _fts_terms(tokens: Sequence[str], *, evaluator=None) -> tuple[str, str]:
@@ -572,7 +574,6 @@ def _exact_message_rows(store: Any, where: list[str], args: list[object],
     return db.execute(
         'WITH page AS (SELECT d.id FROM search_documents d'
         ' CROSS JOIN messages m ON m.rowid=d.message_rowid AND m.user_id=d.user_id'
-        ' CROSS JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id'
         ' WHERE d.id IN (' + found + ') AND ' + scope
         + ' ORDER BY m.received_at DESC,d.id DESC LIMIT ? OFFSET ?) '
         + MESSAGE_COLUMNS + ' FROM page CROSS JOIN search_documents d ON d.id=page.id'
@@ -604,7 +605,7 @@ def _fuzzy_message_rows(store: Any, where: list[str], args: list[object], tokens
     # An edited or a deleted message has no document with the old text.
     scope = [clause for clause in where if not clause.startswith('m.')]
     texts = ('SELECT d.id AS id,d.message_rowid AS message_rowid,d.text AS text'
-             ' FROM search_documents d CROSS JOIN conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id'
+             ' FROM search_documents d'
              ' WHERE ' + ' AND '.join(scope).replace('d.user_id=?', '+d.user_id=?'))
     found: list[tuple[int, int, int]] = []
     scope_args = [args[0], *args[2:]]
