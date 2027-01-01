@@ -3,7 +3,10 @@ import base64
 from collections import deque
 import hmac
 import json
+import logging
+import os
 import re
+import stat
 import threading
 import time
 from dataclasses import replace
@@ -90,10 +93,25 @@ class VoiceRetryQueue:
         self._max_attempts = max_attempts
         self._items = {}
         self._lock = threading.Condition()
+        self._execution_lock = threading.Lock()
+        self._database_claim_path = None
+        self._claim_warning_at = None
         self._stop = threading.Event()
         self._worker = None
         if store is not None:
             with store._lock:
+                # The queue is single-consumer both within a store and across
+                # independently opened connections to the same persistent DB.
+                # A separate stable lock file avoids holding SQLite's writer
+                # lock during transcription; the OS releases it on process exit.
+                database = next(row[2] for row in store._connection.execute(
+                    "PRAGMA database_list") if row[1] == "main")
+                if database:
+                    path = Path(database).resolve()
+                    self._database_claim_path = path.with_name(path.name + ".voice-retry.lock")
+                if not hasattr(store, "_voice_retry_execution_lock"):
+                    store._voice_retry_execution_lock = threading.Lock()
+                self._execution_lock = store._voice_retry_execution_lock
                 with store._connection:
                     store._connection.execute("""CREATE TABLE IF NOT EXISTS voice_transcription_retries(
                         retry_key TEXT PRIMARY KEY, entry_json TEXT NOT NULL,
@@ -108,11 +126,12 @@ class VoiceRetryQueue:
             self.start_background()
 
     def start_background(self):
-        if self._worker is None or not self._worker.is_alive():
-            self._stop.clear()
-            self._worker = threading.Thread(
-                target=self._run, name="userio-voice-retry", daemon=True)
-            self._worker.start()
+        with self._lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._stop.clear()
+                self._worker = threading.Thread(
+                    target=self._run, name="userio-voice-retry", daemon=True)
+                self._worker.start()
         return self
 
     def close(self):
@@ -149,6 +168,74 @@ class VoiceRetryQueue:
             return True
 
     def retry_once(self):
+        if not self._execution_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._database_claim_path is not None:
+                return self._retry_shared_database_once()
+            return self._retry_claimed_once()
+        finally:
+            self._execution_lock.release()
+
+    def _retry_shared_database_once(self):
+        # Avoid touching the sidecar on idle ticks. This is only a hint: the
+        # actual row is selected again under the cross-process claim.
+        with self._store._lock:
+            due = self._store._connection.execute(
+                "SELECT 1 FROM voice_transcription_retries WHERE next_attempt <= ? LIMIT 1",
+                (time.time(),),
+            ).fetchone()
+        if due is None:
+            return False
+        fd = self._acquire_database_claim()
+        if fd is None:
+            return False
+        try:
+            # Keep ownership through the existing effect and durable
+            # delete/backoff. Never unlink the shared lock inode.
+            return self._retry_claimed_once()
+        finally:
+            self._close_database_claim(fd)
+
+    def _claim_unavailable(self):
+        now = time.monotonic()
+        if self._claim_warning_at is None or now - self._claim_warning_at >= 60:
+            # Do not log filenames or OS exception text (which may contain them).
+            logging.getLogger(__name__).warning("voice retry claim unavailable; unlocked processing disabled")
+            self._claim_warning_at = now
+
+    def _close_database_claim(self, fd):
+        try:
+            os.close(fd)
+        except OSError:
+            self._claim_unavailable()
+
+    def _acquire_database_claim(self):
+        fd = None
+        acquired = False
+        try:
+            import fcntl
+            # Platforms without a safe file claim must fail closed, not run
+            # an unlocked provider. The background loop already waits on False.
+            if not hasattr(os, "O_NOFOLLOW") or not hasattr(fcntl, "flock"):
+                raise OSError("safe claim unavailable")
+            fd = os.open(self._database_claim_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("voice retry database claim is not a regular file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return None
+            acquired = True
+            return fd
+        except (ImportError, OSError):
+            self._claim_unavailable()
+            return None
+        finally:
+            if fd is not None and not acquired:
+                self._close_database_claim(fd)
+
+    def _retry_claimed_once(self):
         if self._store is None:
             with self._lock:
                 due = [item for item in self._items.items() if item[1]["next_at"] <= time.monotonic()]
@@ -211,13 +298,14 @@ def _retry_voice_record(service, record):
 
 
 def _voice_retry_queue(service):
-    queue = getattr(service, 'voice_retry_queue', None)
-    if queue is None:
-        # Seven retries at an exponential 30-second delay span more than an hour.
-        queue = VoiceRetryQueue(
-            service._store, lambda record: _retry_voice_record(service, record),
-            retry_delay=30.0, max_attempts=8)
-        service.voice_retry_queue = queue
+    with service._store._lock:
+        queue = getattr(service, 'voice_retry_queue', None)
+        if queue is None:
+            # Seven retries at an exponential 30-second delay span more than an hour.
+            queue = VoiceRetryQueue(
+                service._store, lambda record: _retry_voice_record(service, record),
+                retry_delay=30.0, max_attempts=8)
+            service.voice_retry_queue = queue
     return queue
 
 
