@@ -49,16 +49,35 @@ def call(base: str, name: str, arguments: dict, *, token: str = "bench-token") -
 
 
 def comparable(value):
-    """Drop transport/cache timestamps while retaining row order and values."""
-    if isinstance(value, dict):
-        normalized = {key: comparable(item) for key, item in value.items()
-                if key not in {"age_seconds", "reused"}}
-        if isinstance(normalized.get("text"), str) and normalized["text"].lstrip().startswith("{"):
-            normalized["text"] = json.dumps(comparable(json.loads(normalized["text"])), sort_keys=True)
-        return normalized
-    if isinstance(value, list):
-        return [comparable(item) for item in value]
-    return value
+    """Normalize only protocol/cache metadata, never a user's message text."""
+    if not isinstance(value, dict) or not isinstance(value.get("reply"), dict):
+        return value
+    reply = value["reply"]
+    result = reply.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("structuredContent"), dict):
+        return value
+    original = result["structuredContent"]
+    normalized = dict(original)
+    if isinstance(original.get("coverage"), dict):
+        # Search coverage is cached; only the age of that cache may vary.
+        normalized["coverage"] = {key: item for key, item in original["coverage"].items()
+                                  if key != "age_seconds"}
+    content = result.get("content")
+    if isinstance(content, list) and content:
+        first = content[0]
+        if isinstance(first, dict) and first.get("type") == "text" and isinstance(first.get("text"), str):
+            try:
+                decoded = json.loads(first["text"])
+            except (ValueError, TypeError):
+                decoded = None
+            # The first MCP block is the transport's JSON copy of structuredContent.
+            # A nonmatching or non-JSON block is data, not a duplicate to normalize.
+            if json.dumps(decoded, sort_keys=True) == json.dumps(original, sort_keys=True):
+                content = [{**first, "text": json.dumps(normalized, sort_keys=True)}, *content[1:]]
+    normalized_result = {**result, "structuredContent": normalized}
+    if "content" in result:
+        normalized_result["content"] = content
+    return {**value, "reply": {**reply, "result": normalized_result}}
 
 
 def endpoint(db: str):
@@ -104,7 +123,8 @@ def compare_captures(before, after, *, expected_count=30):
     if len(left) != expected_count or len(right) != expected_count:
         raise ValueError(f"expected {expected_count} calls in each capture")
     for a, b in zip(left, right):
-        assert comparable(a) == comparable(b), f"result mismatch for {a['tool']} ({a['case']})"
+        if comparable(a) != comparable(b):
+            raise AssertionError(f"result mismatch for {a['tool']} ({a['case']})")
     return len(left)
 
 

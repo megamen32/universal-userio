@@ -6,7 +6,10 @@ Fixture: 2,000 ordinary conversations plus one diagnostic, 225,000 messages in s
 
 Actual authenticated HTTP `tools/list` returned 95 descriptors, 27 `readOnlyHint=true`. One explicitly excluded provider-backed meeting read: `userio.meetings.telemost.get`; the other 68 were not declared read-only. `accounts.add` was measured as local URL generation only (URL not opened). All 26 remaining tools passed all 12 calls each, 312/312 successful before and after. Separate capture processes for the two exact revisions returned 30/30 identical complete normalized replies in the same row order. No successful case had median >0.3 seconds on this computer.
 
-## HTTP medians (seconds; 3 calls per case)
+## Original recorded HTTP medians (seconds; 3 calls per case)
+
+**Evidence qualification (review follow-up):** The original reproduction copied a database initialized with the candidate schema, without explicitly dropping the candidate index on baseline copies. Therefore the historical table is not certified evidence of an index-isolated baseline. The previous reply comparer also recursively decoded message text as JSON and could discard user data named `age_seconds` or `reused`. The 30/30 figure is the output of that previous comparer, not proof of equality under the corrected comparator. Raw receipt hashes and measured values below are preserved unchanged for audit; neither the full HTTP benchmark nor the prior captures have been rerun/re-certified under the corrected procedure in this follow-up.
+
 
 | tool | baseline normal | old | largest | deep | candidate normal | old | largest | deep |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -39,7 +42,7 @@ Actual authenticated HTTP `tools/list` returned 95 descriptors, 27 `readOnlyHint
 
 ## SQL plans and migration cost
 
-The first candidate `d86e678c` regressed ordinary list latency (~0.0244→0.0536s) and added two unused indexes. Both changes were removed, retaining only the measured coverage index. Latest-message lookup already uses `messages_conversation_idx`; document-row lookup already uses covering `sqlite_autoindex_search_documents_1`; the original fresh-account MAX seek uses covering `messages_source_freshness_idx (user_id=? AND source=?)`. Coverage before scanned the index range via `messages_unread_conversation_idx (user_id=?)` and read each body. Coverage after uses covering `messages_text_coverage_idx (user_id=?)`. Three direct query samples gave median 0.060219→0.005794s, same count 225000 (10.4× faster). Actual retained index creation **0.153042s** on another exact fixture copy; old redundant index creation took 0.219097 and 0.057304s on the preceding equal-size synthetic fixture. The three top successful HTTP tools were already under the requested 0.3s threshold on this isolated machine. No claim is made of a threefold HTTP speedup or a live deployment.
+The first candidate `d86e678c` regressed ordinary list latency (~0.0244→0.0536s) and added two unused indexes. Both changes were removed, retaining only the measured coverage index. The following is the historical plan/cost report; it was not remeasured in this correction. The prior freshness diagnostic was source-only, not the actual account-scoped join. The corrected script now reports the working `latest_message_at` query with its account filter, so the old freshness plan is not evidence for that join. Latest-message lookup already uses `messages_conversation_idx`; document-row lookup already uses covering `sqlite_autoindex_search_documents_1`; the original fresh-account MAX seek uses covering `messages_source_freshness_idx (user_id=? AND source=?)`. Coverage before scanned the index range via `messages_unread_conversation_idx (user_id=?)` and read each body. Coverage after uses covering `messages_text_coverage_idx (user_id=?)`. Three direct query samples gave median 0.060219→0.005794s, same count 225000 (10.4× faster). Actual retained index creation **0.153042s** on another exact fixture copy; old redundant index creation took 0.219097 and 0.057304s on the preceding equal-size synthetic fixture. The three top successful HTTP tools were already under the requested 0.3s threshold on this isolated machine. No claim is made of a threefold HTTP speedup or a live deployment.
 
 ## Reproduction
 
@@ -50,6 +53,9 @@ export PYTHONDONTWRITEBYTECODE=1 USERIO_CORE_READ_VALIDATION=python
 PYTHONPATH=candidate/src python candidate/scripts/bench_tool_store.py fixture.sqlite
 cp fixture.sqlite before.sqlite; cp fixture.sqlite after.sqlite
 cp fixture.sqlite before-capture.sqlite; cp fixture.sqlite after-capture.sqlite
+# The fixture builder initializes the candidate schema. Never let its new index
+# leak into either baseline copy. This command refuses unmarked databases.
+PYTHONPATH=candidate/src python candidate/scripts/read_bench_fixture.py prepare-baseline before.sqlite before-capture.sqlite
 export USERIO_CORE_READ_VALIDATION=rust NO_PROXY=127.0.0.1,localhost
 PYTHONPATH=baseline/src:native python candidate/scripts/run_read_bench_isolated.py bench before.sqlite > before.json
 PYTHONPATH=candidate/src:native python candidate/scripts/run_read_bench_isolated.py bench after.sqlite > after.json

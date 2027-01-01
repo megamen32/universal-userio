@@ -25,6 +25,18 @@ def require_synthetic(path):
     if row != ("1",):
         raise ValueError("requires a marked synthetic benchmark fixture, never a live database")
 
+def prepare_baseline(path):
+    """Remove only the candidate index from an explicitly marked synthetic copy."""
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True)) as db:
+        with db:
+            try:
+                row = db.execute("SELECT value FROM settings WHERE key=?", (MARKER,)).fetchone()
+            except sqlite3.OperationalError as error:
+                raise ValueError("requires a marked synthetic benchmark fixture, never a live database") from error
+            if row != ("1",):
+                raise ValueError("requires a marked synthetic benchmark fixture, never a live database")
+            db.execute("DROP INDEX IF EXISTS messages_text_coverage_idx")
+
 
 def complete_db_fixture(store, service):
     """Use durable fixture records rather than reporting cheap not-found as reads."""
@@ -80,3 +92,15 @@ def local_call_receipts(service):
         (folder / "call.json").write_text(json.dumps(record))
         setattr(service, f"_{name}_calls", cls(service, root=root))
     return temporary
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Prepare copies of marked synthetic baseline databases.")
+    parser.add_argument("command", choices=["prepare-baseline"])
+    parser.add_argument("copies", nargs="+", type=Path)
+    args = parser.parse_args()
+    for copy in args.copies:
+        require_synthetic(copy)
+    for copy in args.copies:
+        prepare_baseline(copy)
