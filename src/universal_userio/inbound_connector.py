@@ -112,19 +112,21 @@ class VoiceRetryQueue:
                         store._connection.execute(
                             "ALTER TABLE voice_transcription_retries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         if start_worker:
-            self.start()
+            self.start_background()
 
-    def start(self):
+    def start_background(self):
         with self._lock:
-            if self._worker is None:
-                self._worker = threading.Thread(target=self._run, name="userio-voice-retry", daemon=True)
+            if self._worker is None or not self._worker.is_alive():
+                self._stop.clear()
+                self._worker = threading.Thread(
+                    target=self._run, name="userio-voice-retry", daemon=True)
                 self._worker.start()
+        return self
 
     def close(self):
         self._stop.set()
         if self._worker is not None:
-            self._worker.join(timeout=3)
-
+            self._worker.join(timeout=2)
 
     @property
     def pending(self):
@@ -228,10 +230,13 @@ def _voice_retry_queue(service, *, start_worker=True):
     with service._store._lock:
         queue = getattr(service, 'voice_retry_queue', None)
         if queue is None:
-            queue = VoiceRetryQueue(service._store, lambda record: _retry_voice_record(service, record))
+            # Seven retries at an exponential 30-second delay span more than an hour.
+            queue = VoiceRetryQueue(
+                service._store, lambda record: _retry_voice_record(service, record),
+                retry_delay=30.0, max_attempts=8)
             service.voice_retry_queue = queue
     if start_worker:
-        queue.start()
+        queue.start_background()
     return queue
 
 
