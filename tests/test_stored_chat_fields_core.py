@@ -186,11 +186,15 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
     tokens = PersonalTokens(store)
     limited = tokens.create(owner.user_id, "fixture-limited", scope="read_only")
     control = tokens.create(owner.user_id, "fixture-control", scope="read_only")
+    # The policy existed before phone grouping introduced the canonical alias.
+    tokens.update_hidden_chats(owner.user_id, limited["id"], ["old-a", "closed-b"])
+    assert store.authenticate_token(limited["token"]).hidden_chats == ("old-a", "closed-b")
     with store._connection:
         store._connection.execute(
             "INSERT INTO phone_conversation_aliases (user_id,old_id,canonical_id) VALUES (?,?,?)",
             (owner.user_id, "old-a", "closed-a"),
         )
+    assert store.authenticate_token(limited["token"]).hidden_chats == ("closed-a", "closed-b")
     service = UserIOService(store, None, None)
     for surface in (UserIOMcpSurface(store, service), UserIOToolDispatcher(store, service)):
         tokens.update_hidden_chats(owner.user_id, limited["id"], ["closed-a", "closed-b"])
@@ -230,6 +234,21 @@ def test_hidden_chat_policy_is_reloaded_and_covers_both_dispatchers(tmp_path):
         assert [m["conversation_id"] for m in call("userio.inbox.list_new", args)["messages"]] == ["visible"]
         search = {"conversation_id": "closed-a", "ignored_chats": ["old-a"]}
         assert call("userio.channels.search", search)["results"] == []
+
+        # The caller-only exclusion is not an access-control policy, but old
+        # and canonical IDs should still produce the same legacy page.
+        for name, key in (("userio.channels.list", "chats"), ("userio.inbox.list_new", "messages")):
+            legacy = {"channel": "telegram", "limit": 1}
+            old = call(name, {**legacy, "ignored_chats": ["old-a"]}, control)
+            canonical = call(name, {**legacy, "ignored_chats": ["closed-a"]}, control)
+            assert old[key] == canonical[key]
+        for name, args in (
+                ("userio.channels.search", {"conversation_id": "closed-a"}),
+                ("userio.channels.read", {"channel": "telegram", "chat_id": "closed-a"}),
+                ("userio.conversation.get", {"conversation_id": "closed-a"})):
+            old = call(name, {**args, "ignored_chats": ["old-a"]}, control)
+            canonical = call(name, {**args, "ignored_chats": ["closed-a"]}, control)
+            assert old == canonical
 
 
 @pytest.mark.parametrize("channel", ["telegram", "max"])
