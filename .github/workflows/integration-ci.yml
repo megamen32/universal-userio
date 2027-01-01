@@ -1,15 +1,14 @@
 name: Standing integration CI
 on:
-  workflow_call:
   push:
-    branches: [main]
+    branches: [integration]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 # Reserved for the Agent Herder dispatcher. Do not push or open PRs from integration.
 # An own PR can have a skipped workflow receipt, but none of its jobs takes a runner.
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: ${{ github.ref == 'refs/heads/integration' && format('project-integration-{0}', github.repository) || format('project-ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -156,6 +155,7 @@ jobs:
               - 'src/universal_userio/matrix_inbound_calls.py'
               - 'src/universal_userio/voice/matrix_call_answer_worker.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/voice/agentcall_dot.py'
               - 'src/universal_userio/voice/agentcall_phone_keys.py'
             max-connector:
@@ -181,6 +181,7 @@ jobs:
               - 'src/universal_userio/question_phone_gateway.py'
               - 'src/universal_userio/voice/agentcall_question_call.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/runtime.py'
               - 'src/universal_userio/noticeplace_calls.py'
               - 'src/universal_userio/http_api.py'

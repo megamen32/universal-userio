@@ -2,19 +2,6 @@ name: Owner question phone route (offline)
 
 on:
   workflow_call:
-  pull_request:
-    paths:
-      - '.github/workflows/question-phone-route.yml'
-      - 'src/universal_userio/question_call_core.py'
-      - 'src/universal_userio/question_phone_route.py'
-      - 'src/universal_userio/question_phone_gateway.py'
-      - 'src/universal_userio/voice/agentcall_question_call.py'
-      - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
-      - 'src/universal_userio/voice/agentcall_bridge/**'
-      - 'src/universal_userio/runtime.py'
-      - 'src/universal_userio/noticeplace_calls.py'
-      - 'src/universal_userio/http_api.py'
-      - 'tests/test_question_phone_*.py'
   push:
     branches: [main]
     paths:
@@ -28,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "question-phone-route-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
