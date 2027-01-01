@@ -71,6 +71,6 @@ def test_existing_core_startup_is_not_guarded_by_voice_plan():
                for required in ("database_warmup", "service", "token", "server"))
     assert gates == {
         "matrix_inbound": {"matrix_inbound_calls"},
-        "question_phone": {"question_phone_gateway"},
+        "question_phone_drain": {"question_phone_gateway"},
         "telemost_recorder": {"telemost.meetings"},
     }

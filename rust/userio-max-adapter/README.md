@@ -1,0 +1,32 @@
+# MAX ordinary read adapter (next version, not activated)
+
+This crate ports the ordinary read projections of `channels/max.py` to Rust.
+It does not own, open or authenticate a provider session, make network calls,
+send/acknowledge or store messages, or advertise a connector capability.
+
+The already-established transport implements `ReadTransport::history(peer,
+backward)`, returning decoded provider rows or its original error. The caller
+supplies the already-selected peer and the established client's normalized own
+sender ID. The output is language-independent JSON with the legacy SDK fields:
+stable 48-bit SHA-256 reference ID, exact text/sender, UTC ISO-8601 datetime
+(or null), outgoing flag and unchanged optional-media defaults. History
+preserves provider order and the legacy default/slice behavior; exact reference
+lookup reads history once and returns the first matching row or absence.
+
+`project_catalog` accepts existing resolved titles and raw chat rows; account
+discovery and contact requests are not implemented here.
+
+Ordinary identity and display fields support JSON string, integer, boolean and
+null values. Time and unread conversion accepts ordinary integer-compatible
+scalars; arbitrary Python object repr, float-valued identity/display fields,
+and exotic integer lexemes are not ported. They are explicitly refused rather
+than guessed. This boundary is not a replacement for the existing admitted
+UserIO connector contract; an integration must bind the same account/peer,
+normalize the existing result/error envelopes and prove parity before
+activating it. No current release changes are made.
+
+Focused synthetic Rust tests:
+
+```sh
+cargo test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
+```

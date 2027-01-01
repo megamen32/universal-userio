@@ -29,12 +29,18 @@ def poll_once(sink: UserIOIngressClient, reader: MatrixReader, *, limit: int = 1
 
 def main() -> int:
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
+    # Standalone ingress has no service store. Use the same startup selector
+    # once, including its explicit Python rollback and fail-closed Rust mode.
+    from .rust_core_binding import configured_read_evaluator
+    selected = configured_read_evaluator()
+    projection = {} if selected is None else {"projection_evaluator": selected}
     token = os.environ["USERIO_API_TOKEN"]
     sink = UserIOIngressClient(os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"), token)
     user_id = os.environ["USERIO_MATRIX_USER_ID"]
     reader = MatrixReader(
         os.environ["USERIO_MATRIX_HOMESERVER"], os.environ["USERIO_MATRIX_ACCESS_TOKEN"],
         tuple(x.strip() for x in os.environ["USERIO_MATRIX_ROOM_IDS"].split(",") if x.strip()), user_id,
+        **projection,
     )
     sink.register_account(
         account_id="matrix", provider="matrix", display_name=user_id, can_read=True, can_reply=False,

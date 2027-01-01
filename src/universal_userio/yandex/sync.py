@@ -62,7 +62,17 @@ def read(account, *, chat_id='', before=0, limit=20, operation='history',
     return json.loads(result.stdout)
 
 
-def project(chat, account, *, reconciliation=True):
+def project(chat, account, *, reconciliation=True, projection_evaluator=None):
+    if projection_evaluator is not None:
+        from ..matrix_yandex_projection import yandex_project_chat
+        # The old generator projected one item at a time; the same ordering
+        # and failure boundary is kept while the selected pure core changes.
+        for item in chat.get('Messages', []):
+            rows=yandex_project_chat(projection_evaluator,chat={**chat,'Messages':[item]},
+                account_ref=account['account_id'],own_guid=account['guid'],reconciliation=reconciliation)
+            for row in rows:
+                yield InboxMessage(**{**row,'attachments':tuple(row['attachments'])})
+        return
     peer = chat['ChatId']
     private = bool(chat.get('PartnerInfo')) or bool(re.fullmatch(
         r'[a-z0-9-]{36}_[a-z0-9-]{36}',peer))
@@ -100,14 +110,15 @@ def project(chat, account, *, reconciliation=True):
             sender_is_bot=bool(author.get('IsRobot')), reconciliation=reconciliation)
 
 
-def poll(service, account):
+def poll(service, account, *, projection_evaluator=None):
     user = account['user_id']
+    projection = {} if projection_evaluator is None else {'projection_evaluator':projection_evaluator}
     key = 'yandex:sync-ready:'+account['account_id']
     first = not service._store.user_preference(key,user_id=user)
     result = read(account)
     count = 0
     for chat in result['chats']:
-        for message in project(chat,account,reconciliation=first):
+        for message in project(chat,account,reconciliation=first,**projection):
             _, accepted = service.receive(message,route_id='manual',user_id=user,
                 account_ref=account['account_id'])
             count += int(accepted)
@@ -136,7 +147,7 @@ def poll(service, account):
             for m in old.get('Messages',[]):
                 ts = m.get('ServerMessage',{}).get('ServerMessageInfo',{}).get('Timestamp',0)
                 if type(ts) is int and 0<ts<before:timestamps.append(ts)
-            for message in project(old,account,reconciliation=True):
+            for message in project(old,account,reconciliation=True,**projection):
                 _, accepted = service.receive(message,route_id='manual',user_id=user,
                     account_ref=account['account_id'])
                 count += int(accepted)
