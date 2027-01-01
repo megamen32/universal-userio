@@ -289,6 +289,8 @@ def test_hidden_connection_voice_targets_must_be_exact_visible_existing_chats(tm
                              conversation_id=cid, policy=ConversationPolicy(provider),
                              account_ref=ref, user_id=owner.user_id, passive=True,
                              conversation_key=ref + ":" + peer)
+                stored = store.conversation(cid, user_id=owner.user_id)
+                assert stored and stored["account_ref"] == ref and stored["peer_id"] == peer
         started, stopped = [], []
         records = {
             "tg-hidden-call": {"call_id": "tg-hidden-call", "account_ref": "telegram:100", "target": "102"},
@@ -329,6 +331,8 @@ def test_hidden_connection_voice_targets_must_be_exact_visible_existing_chats(tm
                 denied_id = "tg-hidden-call" if channel == "telegram" else "mx-hidden-call"
                 for op in ("get", "stop"):
                     assert api.mcp(token, tool+op, {"call_id": denied_id}) == {
+                        "ok": False, "error": "closed for this connection"}
+                    assert api.mcp(token, tool+op, {"call_id": "missing-call"}) == {
                         "ok": False, "error": "closed for this connection"}
                 receipt = api.mcp(token, tool+"start", args)
                 assert receipt["ok"], receipt
@@ -438,6 +442,10 @@ def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path)
             assert api.call("POST", "/v1/personal-tokens/" + direct[1]["id"] + "/hidden-chats",
                             token, {"hidden_chats": []})[0] == 403
             before, pending = redeem(ticket(token)), ticket(token)
+            old_ticket = store.issue_web_session_ticket(user_id=owner.user_id, audience=issue["audience"],
+                                                        code_challenge=challenge)
+            assert api.call("POST", "/auth/bridge/redeem", body={
+                "ticket": old_ticket, "audience": issue["audience"], "code_verifier": verifier})[0] == 401
             unrelated = [redeem(ticket(control["access_token"])), redeem(ticket(foreign["access_token"]))]
             assert api.call("POST", "/v1/personal-tokens", cookie=before, body={"name": "escape"})[0] == 403
             assert api.call("POST", "/authorize", cookie=before, form=True, body={
@@ -450,6 +458,10 @@ def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path)
             assert api.call("POST", setting, login, {"hidden_chats": ["hidden"]})[0] == 200
             assert api.call("POST", setting, cookie=before, body={"hidden_chats": []})[0] == 403
             assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 403
+            status, listing = api.call("GET", "/v1/conversations", cookie=before)
+            assert status == 200 and {chat["id"] for chat in listing["conversations"]} == {"visible"}
+            status, search = api.call("GET", "/v1/search?q=needle&scope=message&mode=text", cookie=before)
+            assert status == 200 and {r["conversation_id"] for r in search["results"]} == {"visible"}
             # A ticket issued before the restriction cannot bootstrap a new full session.
             assert api.call("POST", "/auth/bridge/redeem", body={
                 "ticket": pending, "audience": issue["audience"], "code_verifier": verifier})[0] != 200
@@ -460,10 +472,13 @@ def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path)
                 store._connection.execute("UPDATE api_tokens SET expires_at=0 WHERE oauth_connection_id=? AND token_type='access'",
                                           (conn,))
             assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 403
+            assert api.call("GET", "/v1/conversations", token)[0] == 401
             for cookie in unrelated:
                 assert api.call("GET", "/v1/conversations/hidden", cookie=cookie)[0] == 200
             assert api.call("POST", setting, login, {"hidden_chats": []})[0] == 200
             assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 200
+            assert api.call("POST", "/auth/bridge/redeem", body={
+                "ticket": pending, "audience": issue["audience"], "code_verifier": verifier})[0] == 401
             # The entire family revoked: the previously issued cookie is invalid.
             with store._connection:
                 store._connection.execute("UPDATE api_tokens SET revoked_at=0 WHERE oauth_connection_id=?", (conn,))
