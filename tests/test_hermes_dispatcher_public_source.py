@@ -129,5 +129,89 @@ class PublicDispatcherSourceTest(unittest.TestCase):
             store._connection.close()
 
 
+    def test_running_secretary_job_reconciles_actual_http_policy_refusal_only(self):
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from universal_userio.contracts import InboxMessage
+        from universal_userio.http_api import handler
+        from universal_userio.service import UserIOService
+        from universal_userio.store import SQLiteUserIOStore
+
+        with tempfile.TemporaryDirectory() as d:
+            user_store = SQLiteUserIOStore(Path(d) / "userio.sqlite3")
+            pending = dispatcher.PendingRequestStore(str(Path(d) / "pending.sqlite3"))
+            generator = Mock()
+            generator.generate.return_value = []
+            outbox = Mock()
+            outbox.send_reply.side_effect = AssertionError("provider effects forbidden")
+            service = UserIOService(user_store, generator, outbox)
+            conversation, _ = service.receive(
+                InboxMessage("telegram", "42:1", "fixture-sender", "private source",
+                             1.0, conversation_kind="direct"), route_id="telegram",
+            )
+            event_seq = user_store.workspace_events()["events"][0]["seq"]
+            user_store.set_workspace_chat_rule(
+                conversation_id=conversation, action="ignore", reason="fixture revocation",
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="fixture-service-token"))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                triage = dispatcher.UserIOTriage(dispatcher.JsonHttp(
+                    f"http://127.0.0.1:{server.server_port}", token="fixture-service-token",
+                ))
+                with self.assertRaises(dispatcher.JsonHttpError) as caught:
+                    triage.deep(event_seq, "fixture-request", "fixture")
+                self.assertEqual(caught.exception.status, 409)
+                self.assertIn("workspace policy no longer allows this chat", str(caught.exception))
+
+                job = dict(job_id="fixture-job", conversation_id=conversation, event_seq=event_seq,
+                           triage_request_id="fixture-request", actor="fixture", status="running",
+                           worker_id="fixture-worker", session_id="fixture-session",
+                           session_url="https://example.invalid/session")
+                pending.add_secretary_job(job)
+                claims = Mock()
+                claims.worker_id = "fixture-worker"
+                claims.claim.return_value = None
+                jobs = Mock()
+                jobs.get.return_value = job
+                herder = Mock()
+                herder.poll.side_effect = [None, SimpleNamespace(
+                    session_id="fixture-session", text="private analysis")]
+                worker = dispatcher.Dispatcher(claims, triage, Mock(), pending, herder, deep_jobs=jobs)
+
+                # Other 409 from the same real HTTP handler is not a revocation.
+                for detail in ("fixture unrelated conflict",
+                               "workspace policy no longer allows this chat: unrelated"):
+                    with self.subTest(detail=detail), patch.object(
+                        service, "deep_workspace_triage", side_effect=PermissionError(detail),
+                    ):
+                        worker.run_once()
+                        herder.poll.assert_not_called()
+                        jobs.progress.assert_not_called()
+                        self.assertEqual(pending.deep_lane_owner(), ("web", "fixture-job"))
+
+                worker.run_once()
+                self.assertEqual(pending.deep_lane_owner(), ("web", "fixture-job"))
+                self.assertEqual(herder.poll.call_count, 1)
+                worker.run_once()
+                self.assertEqual(herder.poll.call_count, 2)
+                self.assertIsNone(pending.deep_lane_owner())
+                self.assertIsNone(pending.secretary_job("fixture-job"))
+                herder.start.assert_not_called()
+                self.assertEqual(jobs.progress.call_args.args[1], "failed")
+                self.assertFalse(jobs.progress.call_args.kwargs["result"])
+                self.assertNotIn("private", str(jobs.progress.call_args))
+                outbox.send_reply.assert_not_called()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+                pending._connection.close()
+                user_store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
