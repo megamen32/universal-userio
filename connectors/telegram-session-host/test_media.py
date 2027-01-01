@@ -16,16 +16,26 @@ class MediaHost(test_profile.Host):
     """The same host, one that also reads a chat and sends files."""
     def __init__(self):
         super().__init__()
-        self.methods = [*self.methods, 'get_entity', 'send_file']
+        self.methods = [*self.methods, 'get_entity', 'send_file', 'download_media']
         self.capabilities = ['rpc', 'formatting_entities']
         self.sent = []
+        self.downloads = []
+        self.download_peer = 42
 
     def operation(self, method, args):
         if method == 'get_entity':
             return dict(id=42)
         if method == 'get_messages':
             self.calls.append(method)
+            if args.get('ids'):
+                assert args == {'entity': '42', 'ids': [7]}
+                return [dict(message(7), peer_id=self.download_peer,
+                             media={'kind': 'document', 'media_handle': 'fixture-file-7'})]
             return [] if args.get('offset_id') else [message(7)]
+        if method == 'download_media':
+            self.downloads.append(args['media'])
+            return {'filename': 'document.txt', 'mimeType': 'text/plain',
+                    'dataBase64': base64.b64encode(b'fixture').decode()}
         if method in ('send_file', 'send_message'):
             self.calls.append(method)
             data = self.uploads.pop(args['upload_handle']) if method == 'send_file' else None
@@ -100,3 +110,39 @@ def test_session_host_has_media_download_operation():
     account = (Path(__file__).parent / 'src' / 'account.rs').read_text()
     assert '"download"' in account
     assert '"download_media"' in account
+
+
+def test_messenger_download_resolves_handle_for_exact_stored_message(world):
+    from universal_userio.contracts import InboxMessage, UserPrincipal
+    from universal_userio.messenger import Messenger
+    from universal_userio.connector_contract import ConnectorError
+
+    host, call = world
+    surface = call.__closure__[0].cell_contents
+    store, service = surface._store, surface._service
+    user = store.owner().user_id
+    mid = ACCOUNT + '|42:7'
+    cid, _ = service.receive(InboxMessage('telegram', mid, '42', 'file', 1700000000,
+        peer_id='42', attachments=({'kind': 'document', 'filename': 'document.txt'},)),
+        route_id='telegram', account_ref=ACCOUNT)
+    messenger = Messenger(store, service, UserPrincipal(user, 'fixture', 'owner'))
+    content = messenger.media(ACCOUNT, cid, mid)['content']
+    assert base64.b64decode(content['dataBase64']) == b'fixture'
+    assert host.downloads == ['fixture-file-7']
+    host.download_peer = 43
+    with pytest.raises(ConnectorError):
+        messenger.media(ACCOUNT, cid, mid)
+    assert host.downloads == ['fixture-file-7']
+    # The wrong index must fail for the correct peer, not the prior mismatch.
+    host.download_peer = 42
+    prior_reads = host.calls.count('get_messages')
+    with pytest.raises(ConnectorError):
+        messenger.media(ACCOUNT, cid, mid, attachment_index=1)
+    assert host.calls.count('get_messages') == prior_reads
+    assert host.downloads == ['fixture-file-7']
+
+    # Existing voice transcription can still submit a direct scoped handle.
+    content = service.connector_registry.execute(user, ACCOUNT, 'download',
+        {'media_handle': 'fixture-voice-7'})
+    assert base64.b64decode(content['dataBase64']) == b'fixture'
+    assert host.downloads == ['fixture-file-7', 'fixture-voice-7']

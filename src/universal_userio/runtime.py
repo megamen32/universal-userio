@@ -356,6 +356,8 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     # and the shared GramJS session owner. A second provider must not silently
     # replace an account's direct session with an HTTP relay.
     service.telegram_call_relays = telegram_call_relays_from_env(environment, store.default_user_id)
+    # The HTTP runtime owns the retry worker. Service construction also
+    # serves stdio and other read paths, which must not start a consumer.
     return service
 
 
