@@ -29,7 +29,7 @@ fn old_empty_schema_additions_are_exact_idempotent_and_rollbackable() {
     assert_eq!(
         stage_auth_additive_schema(&mut tx).unwrap(),
         AuthAdditiveSchemaOutcome {
-            columns_added: 8,
+            columns_added: 9,
             index_created: true
         }
     );
@@ -50,14 +50,14 @@ fn old_empty_schema_additions_are_exact_idempotent_and_rollbackable() {
 }
 
 #[test]
-fn fresh_base_adds_only_two_later_columns_and_index() {
+fn fresh_base_adds_only_three_later_columns_and_index() {
     let mut db = Connection::open_in_memory().unwrap();
     let mut tx = db.transaction().unwrap();
     stage_auth_base_schema(&mut tx).unwrap();
     assert_eq!(
         stage_auth_additive_schema(&mut tx).unwrap(),
         AuthAdditiveSchemaOutcome {
-            columns_added: 2,
+            columns_added: 3,
             index_created: true
         }
     );
@@ -73,6 +73,7 @@ fn conflicting_index_or_malformed_column_refuses_before_other_addition() {
     for conflict in [
         "CREATE TABLE api_tokens_task_mandate_idx(v TEXT)",
         "ALTER TABLE api_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'invalid'",
+        "ALTER TABLE api_tokens ADD COLUMN hidden_chats INTEGER",
     ] {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(OLD_TABLES).unwrap();

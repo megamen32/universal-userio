@@ -58,8 +58,9 @@ def test_old_empty_metadata_matches_legacy_additions_and_rolls_back():
         assert native.execute("PRAGMA table_xinfo(users)").fetchall()[-1][1:6]==(
             "auth_kind","TEXT",1,"'password'",0)
         metadata=native.execute("PRAGMA table_xinfo(api_tokens)").fetchall()
-        assert [row[1] for row in metadata][-7:]==[
-            "kind","token_type","expires_at","oauth_client_id","scope","account_refs","mandate_id"]
+        assert [row[1] for row in metadata][-8:]==[
+            "kind","token_type","expires_at","oauth_client_id","scope","account_refs","mandate_id","hidden_chats"]
+        assert metadata[-1][1:6]==("hidden_chats","TEXT",0,None,0)
         native.rollback()
         assert snapshot(native)==before
 

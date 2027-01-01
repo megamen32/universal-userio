@@ -97,7 +97,7 @@ fn grouped_auth_schema_is_real_base_then_additions_and_outer_rollback() {
         AuthSchemaOutcome {
             base_objects_created: 16,
             additive: additive::AuthAdditiveSchemaOutcome {
-                columns_added: 2,
+                columns_added: 3,
                 index_created: true
             }
         }
@@ -176,7 +176,7 @@ fn grouped_preadditive_schema_preserves_original_tables_without_rebuild() {
         AuthSchemaOutcome {
             base_objects_created: 14,
             additive: additive::AuthAdditiveSchemaOutcome {
-                columns_added: 8,
+                columns_added: 9,
                 index_created: true
             }
         }
