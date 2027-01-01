@@ -10,12 +10,12 @@ def main(path: str) -> None:
     db = sqlite3.connect(Path(path))
     queries = {
         "latest conversation message": """
-            SELECT message_id FROM messages INDEXED BY messages_conversation_deleted_idx
+            SELECT message_id FROM messages
             WHERE user_id=? AND conversation_id=? AND deleted_at IS NULL
-            ORDER BY received_at DESC LIMIT 1
+            ORDER BY received_at DESC,rowid DESC LIMIT 1
         """,
         "text coverage": """
-            SELECT COUNT(*) FROM messages INDEXED BY messages_text_coverage_idx
+            SELECT COUNT(*) FROM messages
             WHERE user_id=? AND deleted_at IS NULL
               AND length(trim(coalesce(body,''))) > 0
         """,

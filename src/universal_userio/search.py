@@ -676,7 +676,7 @@ def _typo_score(text: str, tokens: Sequence[str], near: Any) -> int:
 def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
     with store._read_connection() as db:
         messages = db.execute(
-            "SELECT COUNT(*) FROM messages INDEXED BY messages_text_coverage_idx WHERE user_id=? AND deleted_at IS NULL"
+            "SELECT COUNT(*) FROM messages WHERE user_id=? AND deleted_at IS NULL"
             " AND length(trim(coalesce(body,'')))>0", (user_id,)).fetchone()[0]
         conversations = db.execute(
             "SELECT COUNT(*) FROM conversations WHERE user_id=?", (user_id,)).fetchone()[0]

@@ -6754,9 +6754,9 @@ class SQLiteUserIOStore:
             rows = self._connection.execute(
                 f"""
                 SELECT c.id,c.source,c.sender,c.identity_id,c.updated_at,c.account_ref,c.peer_id,
-                        (SELECT body FROM messages INDEXED BY messages_conversation_deleted_idx WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
+                        (SELECT body FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS preview,
-                        (SELECT received_at FROM messages INDEXED BY messages_conversation_deleted_idx WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
+                        (SELECT received_at FROM messages WHERE user_id=c.user_id AND conversation_id=c.id AND deleted_at IS NULL
                         ORDER BY received_at DESC,rowid DESC LIMIT 1) AS last_at,
                        COALESCE(
                         CASE WHEN c.source='telegram' THEN trs.unread_count END,
