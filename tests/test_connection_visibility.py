@@ -214,3 +214,77 @@ def test_visible_source_activity_cost_does_not_scale_with_list_rows(tmp_path):
         assert many_cost < one_cost * 8, (one_cost, many_cost)
     finally:
         store.close()
+
+
+def test_gmail_family_exact_read_keeps_account_and_hidden_alias_scope(dispatch):
+    store, _, call = dispatch
+    account = "gmail:fixture"
+    other_account = "gmail:other"
+    for ref in (account, other_account):
+        store.register_account(account_id=ref, provider="gmail", display_name="Fixture",
+                               can_read=True, can_reply=False, credential_ref="fixture")
+    for n, source, cid, ref in (
+            (1, "gmail:fixture", "visible-mail", account),
+            (2, "mail", "visible-legacy-mail", account),
+            (3, "gmail:fixture", "hidden-mail", account),
+            (4, "gmail:other", "other-mail", other_account)):
+        store.ingest(InboxMessage(source, f"mail-{n}", cid, "fixture", n),
+                     conversation_id=cid, policy=ConversationPolicy("fixture"), account_ref=ref)
+    with store._connection:
+        store._connection.execute(
+            "INSERT INTO phone_conversation_aliases(user_id,old_id,canonical_id) VALUES (?,?,?)",
+            (store.owner().user_id, "old-hidden-mail", "hidden-mail"))
+    principal = replace(store.owner(), hidden_chats=("hidden-mail",),
+                        messenger_accounts=(account,),
+                        messenger_grants=({"account_ref": account, "access": "read_only", "chats": None},))
+    for channel in ("gmail", "mail", "email"):
+        for n, cid in ((1, "visible-mail"), (2, "visible-legacy-mail")):
+            view = call("userio.channels.read", {"channel": channel, "chat_id": cid}, principal=principal)
+            assert view["ok"] and view["chat"]["id"] == cid
+            message = call("userio.channels.read", {"channel": channel, "message_id": f"mail-{n}"}, principal=principal)
+            assert message["ok"] and message["message"]["conversation_id"] == cid
+        for cid in ("hidden-mail", "old-hidden-mail", "other-mail"):
+            assert not call("userio.channels.read", {"channel": channel, "chat_id": cid},
+                            principal=principal)["ok"]
+        assert not call("userio.channels.read", {"channel": channel, "message_id": "mail-3"},
+                        principal=principal)["ok"]
+        assert not call("userio.channels.read", {"channel": channel, "message_id": "mail-4"},
+                        principal=principal)["ok"]
+
+
+def test_scoped_without_hidden_policy_keeps_legacy_page_exclusion(dispatch):
+    store, _, call = dispatch
+    account = "max:fixture"
+    store.register_account(account_id=account, provider="max", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    for n in range(1, 103):
+        add_message(store, f"page-{n}", n, account=account)
+    principal = replace(store.owner(), messenger_accounts=(account,),
+                        messenger_grants=({"account_ref": account, "access": "read_only", "chats": None},))
+    args = {"channel": "max", "limit": 100, "ignored_chats": ["page-102"]}
+    legacy = call("userio.channels.list", args, principal=principal)
+    assert len(legacy["chats"]) == 99
+    assert "page-102" not in {row["id"] for row in legacy["chats"]}
+    filtered = call("userio.channels.list", args,
+                    principal=replace(principal, hidden_chats=("page-1",)))
+    assert len(filtered["chats"]) == 100
+    assert not {"page-102", "page-1"} & {row["id"] for row in filtered["chats"]}
+
+
+def test_filtered_adapter_runtime_error_remains_tool_result(dispatch, monkeypatch):
+    from universal_userio.adapters import UnifiedChannels
+    store, _, call = dispatch
+    account = "chatgpt:fixture"
+    store.register_account(account_id=account, provider="chatgpt", display_name="Fixture",
+                           can_read=True, can_reply=False, credential_ref="fixture")
+    store.ingest(InboxMessage("chatgpt", "fixture-message", "fixture", "fixture", 1),
+                 conversation_id="fixture-chat", policy=ConversationPolicy("fixture"), account_ref=account)
+    def failed_read(**_):
+        raise RuntimeError("synthetic read failure")
+    monkeypatch.setattr(UnifiedChannels, "adapter", lambda _, channel: SimpleNamespace(read=failed_read))
+    args = {"channel": "chatgpt", "chat_id": "fixture-chat"}
+    old = call("userio.channels.read", args, principal=store.owner())
+    filtered = call("userio.channels.read", args,
+                    principal=replace(store.owner(), hidden_chats=("other-hidden",)))
+    assert old["ok"] is filtered["ok"] is False
+    assert old["error"] == filtered["error"] == "synthetic read failure"

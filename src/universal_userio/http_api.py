@@ -2278,7 +2278,7 @@ def handler(
                 except (KeyError,PermissionError,ValueError):
                     capability=False;conversation_supported=False
                 for message in record['messages']:
-                    message['can_edit']=bool(capability and conversation_supported
+                    message['can_edit']=bool(not principal.hidden_chats and capability and conversation_supported
                         and message.get('direction')=='outgoing' and not message.get('attachments')
                         and str(message.get('body') or '').strip())
             call_audio.enrich(record, user_id=user_id, store=service._store)

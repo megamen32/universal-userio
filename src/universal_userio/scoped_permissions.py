@@ -73,9 +73,10 @@ def _scoped_conversation(store, principal, source, *, chat_id=None, message_id=N
         conversation = store.conversation(str(message['conversation_id']), user_id=principal.user_id) if message else None
     if conversation is None:
         raise KeyError('chat_not_found')
+    from .adapters import _public_channel
     actual_source = str(conversation['source'])
     source_matches = (not source or actual_source == source
-        or source == 'mail' and (actual_source in {'mail','email','gmail'} or actual_source.startswith(('gmail:','email:')))
+        or source in {'mail', 'email', 'gmail'} and _public_channel(actual_source) == 'mail'
         or source == 'matrix' and actual_source.startswith('matrix:'))
     if not source_matches:
         raise KeyError('chat_not_found')
@@ -273,7 +274,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
                 continue
             rows = store.conversations(source=channel, account_ref=grant['account_ref'],
                                        limit=100, user_id=principal.user_id,
-                                       hidden_chats=tuple(ignored),
+                                       hidden_chats=tuple(ignored) if principal.hidden_chats else (),
                                        conversation_ids=arguments.get('conversation_ids') if principal.hidden_chats else None)
             allowed = None if grant['chats'] is None else {c['conversation_id'] for c in grant['chats']}
             for row in rows:

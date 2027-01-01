@@ -187,5 +187,5 @@ def dispatch(store, service, principal, name, args):
     except KeyError as error:
         # Keep the requested denial text without distinguishing hidden from absent chats.
         return {"ok": False, "error": CLOSED if error.args == ("chat_not_found",) else str(error).strip("'")}
-    except (PermissionError, ValueError, TypeError) as error:
+    except (PermissionError, ValueError, TypeError, RuntimeError) as error:
         return {"ok": False, "error": str(error).strip("'")}
