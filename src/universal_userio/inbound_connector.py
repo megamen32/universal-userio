@@ -3,7 +3,9 @@ import base64
 from collections import deque
 import hmac
 import json
+import os
 import re
+import stat
 import threading
 import time
 from dataclasses import replace
@@ -91,13 +93,20 @@ class VoiceRetryQueue:
         self._items = {}
         self._lock = threading.Condition()
         self._execution_lock = threading.Lock()
+        self._database_claim_path = None
         self._stop = threading.Event()
         self._worker = None
         if store is not None:
             with store._lock:
-                # The durable queue belongs to the store, not to an HTTP request.
-                # A claim spans the provider call and its final delete/backoff;
-                # a process restart releases the claim without losing the row.
+                # The queue is single-consumer both within a store and across
+                # independently opened connections to the same persistent DB.
+                # A separate stable lock file avoids holding SQLite's writer
+                # lock during transcription; the OS releases it on process exit.
+                database = next(row[2] for row in store._connection.execute(
+                    "PRAGMA database_list") if row[1] == "main")
+                if database:
+                    path = Path(database).resolve()
+                    self._database_claim_path = path.with_name(path.name + ".voice-retry.lock")
                 if not hasattr(store, "_voice_retry_execution_lock"):
                     store._voice_retry_execution_lock = threading.Lock()
                 self._execution_lock = store._voice_retry_execution_lock
@@ -160,9 +169,37 @@ class VoiceRetryQueue:
         if not self._execution_lock.acquire(blocking=False):
             return False
         try:
+            if self._database_claim_path is not None:
+                return self._retry_shared_database_once()
             return self._retry_claimed_once()
         finally:
             self._execution_lock.release()
+
+    def _retry_shared_database_once(self):
+        import fcntl
+
+        # Avoid touching the sidecar on idle ticks. This is only a hint: the
+        # actual row is selected again under the cross-process claim.
+        with self._store._lock:
+            due = self._store._connection.execute(
+                "SELECT 1 FROM voice_transcription_retries WHERE next_attempt <= ? LIMIT 1",
+                (time.time(),),
+            ).fetchone()
+        if due is None:
+            return False
+        fd = os.open(self._database_claim_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("voice retry database claim is not a regular file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            # Keep ownership through the existing effect and durable
+            # delete/backoff. Never unlink the shared lock inode.
+            return self._retry_claimed_once()
+        finally:
+            os.close(fd)
 
     def _retry_claimed_once(self):
         if self._store is None:
@@ -226,7 +263,7 @@ def _retry_voice_record(service, record):
     return True
 
 
-def _voice_retry_queue(service, *, start_worker=True):
+def _voice_retry_queue(service):
     with service._store._lock:
         queue = getattr(service, 'voice_retry_queue', None)
         if queue is None:
@@ -235,8 +272,6 @@ def _voice_retry_queue(service, *, start_worker=True):
                 service._store, lambda record: _retry_voice_record(service, record),
                 retry_delay=30.0, max_attempts=8)
             service.voice_retry_queue = queue
-    if start_worker:
-        queue.start_background()
     return queue
 
 
