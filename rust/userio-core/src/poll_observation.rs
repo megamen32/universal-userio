@@ -191,6 +191,10 @@ fn timestamp(value: &Value) -> Result<&Number, &'static str> {
 }
 
 #[cfg(test)]
+#[path = "poll_history_page_tests.rs"]
+mod page_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
