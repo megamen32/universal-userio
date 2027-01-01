@@ -1,23 +1,8 @@
 """Actual MatrixReader sync request/order reference; fake runner only."""
-import ast
-from dataclasses import dataclass
 import json
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
-import urllib.parse
-import urllib.request
 import pytest
 
-root = Path(__file__).resolve().parents[1]
-tree = ast.parse((root / "src/universal_userio/channels/matrix.py").read_text())
-ns = {"dataclass": dataclass, "Any": Any, "json": json, "urllib": urllib,
-      "time": SimpleNamespace(monotonic=lambda: 100.0), "_matrix_open": None,
-      "__name__": __name__}
-classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
-           and n.name in {"MatrixReader", "MatrixMessage"}]
-exec(compile(ast.Module(body=classes, type_ignores=[]), "matrix-reader", "exec"), ns)
-Reader = ns["MatrixReader"]
+from universal_userio.channels.matrix import MatrixReader as Reader
 
 
 def fixture(data, rooms):

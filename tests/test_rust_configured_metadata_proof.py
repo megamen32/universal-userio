@@ -8,9 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_exact_private_configured_metadata_path_requires_positive_legacy_facts():
     path = ROOT / "rust/userio-read-store/src/read_configured_metadata.rs"
     source = path.read_text()
+    target = path.with_name("read_configured_metadata_target.rs").read_text()
     completion = path.with_name("read_configured_metadata_completion.rs").read_text()
     dispatch = path.with_name("read_configured_metadata_owner_dispatch.rs").read_text()
-    all_sources = source + completion + dispatch
+    all_sources = source + target + completion + dispatch
     expected = {
         "/v1/preferences/reading": ("Reading", "ReadingPreference"),
         "/v1/preferences/ai": ("Ai", "AiPreference"),
@@ -19,16 +20,18 @@ def test_exact_private_configured_metadata_path_requires_positive_legacy_facts()
         "/v1/preferences/context": ("Context", "ContextPreference"),
     }
     assert set(re.findall(r'"(/v1/preferences/[^"]+)"', all_sources)) == set(expected)
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert "target::supported(raw_target)" in source
     for route, (variant, verified) in expected.items():
-        assert f'"{route}" => Some(Self::{variant})' in source
-        assert f'Self::{variant} => "{route}"' in source
-        assert f'Self::{variant} => Some(VerifiedOwnerTarget::{verified} {{ query: &[] }})' in source
-    assert '_ => None,' in source
-    assert "None => false" in source
+        assert f'"{route}" => Some(Self::{variant})' in target
+        assert f'Self::{variant} => "{route}"' in target
+        assert f'Self::{variant} => Some(VerifiedOwnerTarget::{verified} {{ query: &[] }})' in target
+    assert '_ => None,' in target
+    assert "None => false" in target
     assert 'method != "GET"' in source
     assert 'ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?' in source
     assert '!target.matches_raw(raw_target, &parsed)' in source
-    assert 'raw_target == self.raw_target() && parsed.decoded_query.is_empty()' in source
+    assert 'raw_target == self.raw_target() && parsed.decoded_query.is_empty()' in target
     assert '!bound.target.matches_raw(bound.raw_target, &bound.parsed)' in completion
     assert ': ConfiguredMetadataTarget,' in source
     assert "self.finish_generic_owner_metadata(&owner,&capabilities,bound.raw_target,&bound.parsed,bound.target,wire_context,)" in "".join(completion.split())
@@ -65,9 +68,12 @@ def test_legacy_configured_service_self_has_actual_closed_native_dispatch():
     # of a personal stored-token or arbitrary resource authority.
     source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
     completion = (ROOT / "rust/userio-read-store/src/read_configured_metadata_completion.rs").read_text()
-    assert '"/v1/connection-principal" => Some(Self::ConnectionPrincipal)' in source
-    assert 'Self::ConnectionPrincipal => "/v1/connection-principal"' in source
-    assert 'ConfiguredMetadataTarget::ConnectionPrincipal,' in source or '| ConfiguredMetadataTarget::ConnectionPrincipal' in source
+    target = (ROOT / "rust/userio-read-store/src/read_configured_metadata_target.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert '"/v1/connection-principal" => Some(Self::ConnectionPrincipal)' in target
+    assert 'Self::ConnectionPrincipal => "/v1/connection-principal"' in target
+    assert '| ConfiguredMetadataTarget::ConnectionPrincipal' in target.split("fn supported", 1)[1]
+    assert "if bound.target == ConfiguredMetadataTarget::ConnectionPrincipal" in completion
     assert '"can_manage": false' in completion
     assert '"username": inner_facts.username()' in completion
     assert '"user_id": inner_facts.user_id()' in completion
@@ -77,7 +83,10 @@ def test_exact_context_route_reaches_actual_opt_in_raw_dispatch():
     # The retained model-label context is already verified by the existing
     # configured owner runtime; this checks linkage of the actual raw path.
     source = (ROOT / "rust/userio-read-store/src/read_configured_metadata.rs").read_text()
-    raw_gate = source.split("fn configured_metadata_target_supported", 1)[1].split("#[derive", 1)[0]
+    target = (ROOT / "rust/userio-read-store/src/read_configured_metadata_target.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert "target::supported(raw_target)" in source
+    raw_gate = target.split("fn supported", 1)[1].split("fn is_source_upload_status_path", 1)[0]
     accepted = raw_gate.split(") => true", 1)[0]
     assert "ConfiguredMetadataTarget::Context" in accepted
     assert "Some(ConfiguredMetadataTarget::Context) | None => false" not in raw_gate

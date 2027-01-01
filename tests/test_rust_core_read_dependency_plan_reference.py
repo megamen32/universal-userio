@@ -57,11 +57,14 @@ def test_native_plan_has_no_voice_or_readiness_activation():
         code,
     )
     assert re.search(r'\("GET",\s*"/readyz"\)\s*=>\s*return unavailable_readiness\(\),', code)
+    assert "mod read_store_startup;" in bootstrap
+    assert "pub use read_store_startup::BootstrapRuntime;" in bootstrap
+    startup = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
+    startup_code = re.sub(r"//[^\n]*", "", startup)
     assert re.search(
         r'if\s*\(method,\s*path\)\s*==\s*\("GET",\s*"/readyz"\)\s*\{'
-        r'\s*return match &self\.selection\s*\{\s*Ok\(_\)\s*\|\s*Err\(_\)'
-        r'\s*=>\s*unavailable_readiness\(\),\s*\};\s*\}',
-        code,
+        r'\s*return unavailable_readiness\(\);\s*\}',
+        startup_code,
     )
 
 

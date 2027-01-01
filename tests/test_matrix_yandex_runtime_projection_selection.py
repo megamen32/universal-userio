@@ -32,7 +32,7 @@ class RuntimeProjectionSelection(unittest.TestCase):
                 with patch.object(account_connections,'MatrixReader',return_value=reader) as make, \
                      patch.dict(sys.modules,{'universal_userio.matrix_crypto':crypto}):
                     worker.poll_matrix(account)
-                kwargs={'include_own':True}
+                kwargs={'include_own':True,'account_ref':account['account_id']}
                 if selected is not None:
                     kwargs['projection_evaluator']=selected
                 make.assert_called_once_with(account['homeserver'],account['access_token'],('*',),
@@ -57,7 +57,9 @@ class RuntimeProjectionSelection(unittest.TestCase):
                      patch.object(rust_core_binding,'configured_read_evaluator',
                                   side_effect=AssertionError('must reuse already selected evaluator')):
                     worker.poll_registered(account)
-                kwargs={} if selected is None else {'projection_evaluator':selected}
+                kwargs={}
+                if selected is not None:
+                    kwargs['projection_evaluator']=selected
                 poll.assert_called_once_with(service,secret,**kwargs)
                 vault.load.assert_called_once_with('fixture-only',user_id='fixture-user',provider='yandex')
 
@@ -83,7 +85,9 @@ class RuntimeProjectionSelection(unittest.TestCase):
                      patch.object(rust_core_binding,'configured_read_evaluator',side_effect=select) as chooser:
                     self.assertEqual(matrix_ingress.main(),0)
                 chooser.assert_called_once_with()
-                kwargs={} if selected is None else {'projection_evaluator':selected}
+                kwargs={'account_ref':'matrix'}
+                if selected is not None:
+                    kwargs['projection_evaluator']=selected
                 make.assert_called_once_with('https://fixture.invalid','fixture',('!r:invalid',),
                                              '@fixture:invalid',**kwargs)
                 self.assertEqual(events,['select','register'])
@@ -104,7 +108,7 @@ class RuntimeProjectionSelection(unittest.TestCase):
              patch.object(rust_core_binding.importlib,'import_module',side_effect=AssertionError('unexpected import')) as importer:
             self.assertEqual(matrix_ingress.main(),0)
         importer.assert_not_called()
-        make.assert_called_once_with('https://fixture.invalid','fixture',('!r:invalid',),'@fixture:invalid')
+        make.assert_called_once_with('https://fixture.invalid','fixture',('!r:invalid',),'@fixture:invalid',account_ref='matrix')
 
     def test_missing_rust_evaluator_refuses_before_mock_ingress_effects(self):
         with patch.object(matrix_ingress.os,'environ',{'USERIO_CORE_READ_VALIDATION':'rust'}), \

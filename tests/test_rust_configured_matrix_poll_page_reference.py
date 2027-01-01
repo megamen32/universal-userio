@@ -45,4 +45,10 @@ def test_actual_legacy_missing_history_refuses_no_gap_request():
     assert trace==[]
     source=(ROOT/"rust/userio-read-store/src/configured_matrix_poll_page.rs").read_text()
     assert "prev_batch" in source and "remaining_limit" in source
-    assert "set_cursor(" not in source and "ingress_receipt" in source
+    # Projection cannot advance a cursor. The receipt-owned consumer
+    # stages rows and cursor together and proves the committed readback.
+    assert "set_cursor(" not in source
+    consumer=(ROOT/"rust/userio-read-store/src/configured_matrix_poll_ingress.rs").read_text()
+    assert "stage_complete_text_page(" in consumer and "SelectedPageCursor::Matrix" in consumer
+    assert "DurableTextPageReceipt" in consumer and ".verify_committed(" in consumer
+    assert "recheck_expected_cursor(expected)" in consumer

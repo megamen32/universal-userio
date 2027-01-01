@@ -69,9 +69,12 @@ def test_legacy_rejects_bad_query(store, status, limit):
 
 def test_configured_service_secretary_job_actual_read_caller():
     source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    target=(ROOT / "src/read_configured_metadata_target.rs").read_text()
     completion=(ROOT / "src/read_configured_metadata_completion.rs").read_text()
-    assert '"/v1/workspace/secretary/deep-jobs/"' in source
-    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert "target::supported(raw_target)" in source
+    assert '"/v1/workspace/secretary/deep-jobs/"' in target
+    gate=target.split("fn supported",1)[1].split("fn is_source_upload_status_path",1)[0]
     assert "ConfiguredMetadataTarget::SecretaryJob" in gate
     branch=completion.split("if bound.target == ConfiguredMetadataTarget::SecretaryJob",1)[1]
     assert branch.index("!capabilities.read") < branch.index("store.secretary_job(")
@@ -119,9 +122,12 @@ def test_legacy_secretary_job_detail_actual_service_gate_and_path_query():
 
 def test_configured_service_secretary_list_actual_read_caller():
     source=(ROOT / "src/read_configured_metadata.rs").read_text()
+    target=(ROOT / "src/read_configured_metadata_target.rs").read_text()
     completion=(ROOT / "src/read_configured_metadata_completion.rs").read_text()
-    assert '"/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs)' in source
-    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert "target::supported(raw_target)" in source
+    assert '"/v1/workspace/secretary/deep-jobs" => Some(Self::SecretaryJobs)' in target
+    gate=target.split("fn supported",1)[1].split("fn is_source_upload_status_path",1)[0]
     assert "ConfiguredMetadataTarget::SecretaryJobs" in gate
     branch=completion.split("if bound.target == ConfiguredMetadataTarget::SecretaryJobs",1)[1]
     assert branch.index("!capabilities.read") < branch.index("store.secretary_jobs(")
