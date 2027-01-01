@@ -159,7 +159,13 @@ def test_aliases_preserve_exact_sources_and_explicit_enum_members():
         schema = {"properties": {"source": {"type": "string"}}}
         assert validate_tool_arguments(schema, {"source": source}) == ({"source": source}, ())
 
-    for field in ("channel", "source", "provider"):
-        schema = {"properties": {field: {"type": "string", "enum": ["email", "mail", "telegram"]}}}
-        assert validate_tool_arguments(schema, {field: "email"}) == ({field: "email"}, ())
+    for field in ("source", "provider"):
+        schema = {"properties": {field: {"type": "string", "enum": ["email", "mail", "gmail", "telegram"]}}}
+        for exact in ("email", "gmail", "mail"):
+            assert validate_tool_arguments(schema, {field: exact}) == ({field: exact}, ())
         assert validate_tool_arguments(schema, {field: "тг"}) == ({field: "telegram"}, ())
+
+    schema = {"properties": {"channel": {"type": "string", "enum": ["email", "mail", "gmail", "telegram"]}}}
+    for alias in ("email", "gmail", "mail", "Gmail", "почта"):
+        assert validate_tool_arguments(schema, {"channel": alias}) == ({"channel": "mail"}, ())
+    assert validate_tool_arguments(schema, {"channel": "тг"}) == ({"channel": "telegram"}, ())

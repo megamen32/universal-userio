@@ -192,6 +192,57 @@ class HostedWorkflowTest(unittest.TestCase):
         self.assertLess(dockerfile.index('USER 10001:10001'),
                         dockerfile.index('assert callable(configured_read_evaluator())'))
 
+    def test_qa_worker_spawn_preserves_native_default_without_provider_call(self):
+        # Exercise the actual subprocess boundary with a synthetic admitted
+        # transport request; stop before spawning any process or opening media.
+        import ast
+        import asyncio
+        import sys
+        from types import SimpleNamespace
+        source_file = ROOT / 'run.py'
+        node = next(n for n in ast.parse(source_file.read_text()).body
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == 'voice_control')
+        namespace = {}
+        captured = []
+
+        class StopBeforeSpawn(Exception):
+            pass
+
+        async def spawn(*args, **kwargs):
+            captured.append(kwargs['env'])
+            raise StopBeforeSpawn()
+
+        room = '!localQA:matrix-qa.invalid'
+        auth = 'http://isolated-auth.invalid'
+        payload = {'call': {'room_id': room, 'target': fixture.USERS['b'],
+                            'account_ref': 'matrix:qa-a'},
+                   'account': {'homeserver': fixture.MATRIX,
+                               'matrix_user_id': fixture.USERS['a']},
+                   'identity': {'user_id': fixture.USERS['a'],
+                                'device_id': fixture.DEVICES['a']},
+                   'action': 'matrix_transport', 'rtc_auth_url': auth}
+
+        async def read():
+            return json.dumps(payload).encode() + b'\n'
+
+        async def closed():
+            pass
+
+        namespace.update(
+            json=json, os=SimpleNamespace(environ={'PATH': '/bin', 'QA_NAMESPACE': 'userio-qa'}),
+            sys=sys, Path=Path, __file__=str(source_file),
+            require_binding=fixture.require_binding, AUTH=auth,
+            asyncio=SimpleNamespace(create_subprocess_exec=spawn, subprocess=asyncio.subprocess),
+        )
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(source_file), 'exec'), namespace)
+        reader = SimpleNamespace(readline=read)
+        writer = SimpleNamespace(close=lambda: None, wait_closed=closed)
+        with self.assertRaises(StopBeforeSpawn):
+            asyncio.run(namespace['voice_control'](reader, writer, '/tmp/synthetic', room, object()))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0]['AGENTCALL_TTS_PHONE_FALLBACK'], '0')
+        self.assertNotEqual(captured[0].get('USERIO_CORE_READ_VALIDATION'), 'python')
+
     def test_sanitized_receipt_rejects_unknown_wrong_direction_or_extra_values(self):
         good = {'result': 'PASS', 'scope': 'isolated Matrix transport only',
                 'caller_recognized': 'b', 'recipient_recognized': 'a',

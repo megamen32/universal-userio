@@ -60,10 +60,11 @@ def _channel_alias(value: Any) -> str | None:
 def _convert_value(field: str, spec: Mapping[str, Any], value: Any) -> Any:
     expected = spec.get("type")
     enum = spec.get("enum", ())
-    # Free-form source identifiers are stored keys, not channel selectors.
-    # An explicit enum may accept a channel alias, but never rewrite a valid member.
-    if expected == "string" and value not in enum and (
-        field == "channel" or (field in {"source", "provider"} and enum)
+    # Channel selectors use the existing canonical adapter name, including
+    # gmail -> mail even when gmail is advertised as a valid synonym.
+    # Exact stored source/provider identifiers remain untouched.
+    if expected == "string" and (
+        field == "channel" or (field in {"source", "provider"} and enum and value not in enum)
     ):
         alias = _channel_alias(value)
         if alias is not None and (not enum or alias in enum):
