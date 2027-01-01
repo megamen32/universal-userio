@@ -7,7 +7,7 @@ def configure(monkeypatch):
     monkeypatch.setenv('USERIO_API_TOKEN', 'unit-only')
     monkeypatch.setenv('USERIO_SMS_GATEWAY_TOKEN', 'unit-only')
     monkeypatch.setenv('USERIO_SMS_GATEWAY_URL', 'http://unit-only')
-    monkeypatch.setattr(module, 'AndroidSmsGatewayClient', lambda *args: object())
+    monkeypatch.setattr(module, 'AndroidSmsGatewayClient', lambda *args, **kwargs: object())
     monkeypatch.setattr(module, 'UserIOIngressClient', lambda *args: object())
     monkeypatch.setattr('signal.signal', lambda *args: None)
 
