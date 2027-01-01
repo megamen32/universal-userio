@@ -61,6 +61,8 @@ pub struct PassiveTelegramIncoming {
     pub cursor: Option<String>,
     pub outgoing_origin: Option<PassiveOutgoingOrigin>,
     pub attachments: Vec<PassiveTelegramAttachment>,
+    /// Existing private retry payload; never part of a public DTO.
+    pub voice_retry_payload: Option<Value>,
     pub profile: Option<PassiveTelegramProfile>,
     pub sender_name: String,
 }
@@ -228,6 +230,7 @@ fn finish(
         cursor,
         outgoing_origin,
         attachments: passive_attachments(message)?,
+        voice_retry_payload: None,
         profile: message.peer_profile.as_ref().map(|fields| {
             let get = |key| fields.get(key).cloned().unwrap_or_default();
             PassiveTelegramProfile {
@@ -300,13 +303,45 @@ pub fn project_passive_incoming(
                 "sender":sender,"peer_id":peer,"body":body.as_str().ok_or(())?,"direction":if outgoing {"outgoing"} else {"incoming"},
                 "received_at":received,"provider_reply_to":reply_to_msg_id,"reconciliation":outgoing});
             let decoded = inbox_envelope::decode(&envelope, arrival).map_err(|_| ())?;
-            finish(
+            let mut projected = finish(
                 event.claimed_account,
                 &decoded,
                 Some(received),
                 Some(event.cursor.to_owned()),
                 outgoing_origin,
-            )
+            )?;
+            if !outgoing {
+                let raw = &payload["event"]["message"];
+                if raw["media"]["kind"].as_str() == Some("voice") {
+                    let media = &raw["media"];
+                    // The existing session-host accepts its opaque handle only
+                    // as a nonempty string of at most 512 bytes. Keep it private.
+                    let handle = media["media_handle"].as_str().filter(|v| {
+                        !v.is_empty() && v.len() <= 512 && !v.chars().any(char::is_control)
+                    }).ok_or(())?;
+                    let mime = ["mime_type", "content_type"].into_iter()
+                        .find_map(|name| media.get(name).filter(|v| !v.is_null() && v.as_str() != Some("")))
+                        .map(|v| v.as_str().ok_or(())).transpose()?.unwrap_or("audio/ogg");
+                    if mime.len() > 128 || !mime.starts_with("audio/") || !mime.is_ascii()
+                        || mime.chars().any(char::is_control) { return Err(()); }
+                    projected.body = "[Voice message]".into();
+                    projected.attachments.push(PassiveTelegramAttachment {
+                        idx: 0, kind: "voice".into(), content_type: mime.into(),
+                        filename: "attachment-0".into(), size: None, provider_media_id: None,
+                    });
+                    // Retain only the exact existing legacy private retry contract,
+                    // not arbitrary event enrichment or connector credentials.
+                    projected.voice_retry_payload = Some(json!({
+                        "route_id":"telegram", "account_id":event.claimed_account,
+                        "event":{"event_type":"new_message","cursor":event.cursor,
+                            "message":{"id":raw["id"],"peer_id":raw["peer_id"],
+                                "message":raw["message"],"date":raw["date"],"outgoing":false,
+                                "sender_id":raw["sender_id"],"reply_to_msg_id":raw["reply_to_msg_id"],
+                                "media":{"kind":"voice","media_handle":handle,"mime_type":mime}}}
+                    }));
+                }
+            }
+            Ok(projected)
         }
     }
 }

@@ -190,6 +190,11 @@ impl ReadStore {
 #[path = "configured_telegram_registry_entry.rs"]
 pub(super) mod registry_entry;
 
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="raw-http-transport",feature="telegram-native-registry-http"))]
+#[path = "configured_telegram_voice_download.rs"]
+pub(crate) mod voice_retry_download;
+
+
 #[cfg(test)]
 #[path = "configured_telegram_account_read_tests.rs"]
 mod tests;

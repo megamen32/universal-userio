@@ -146,3 +146,8 @@ impl<'account, 'store, 'owner, 'snapshot>
         })
     }
 }
+
+// The voice worker's private queue proof is not a public download operation.
+#[cfg(all(target_os="linux",target_pointer_width="64",any(target_env="gnu",target_env="musl"),feature="audited-writer-sqlite",feature="raw-http-transport"))]
+#[path = "configured_telegram_registry_voice_http.rs"]
+mod voice_download;
