@@ -1,0 +1,128 @@
+[
+  {
+    "owner": "fixture-default",
+    "query": "",
+    "pairs": [],
+    "mask": {
+      "read": false,
+      "send": false,
+      "download": false
+    },
+    "capabilities": {
+      "read": true,
+      "subscribe": true,
+      "download": true,
+      "send": true
+    }
+  },
+  {
+    "owner": "fixture-all-off",
+    "query": "user_id=fixture-default",
+    "pairs": [
+      [
+        "user_id",
+        "fixture-default"
+      ]
+    ],
+    "mask": {
+      "read": true,
+      "send": true,
+      "download": true
+    },
+    "capabilities": {
+      "read": false,
+      "subscribe": false,
+      "download": false,
+      "send": false
+    }
+  },
+  {
+    "owner": "fixture-primary",
+    "query": "key=capability%3Asend&key=unrelated",
+    "pairs": [
+      [
+        "key",
+        "capability:send"
+      ],
+      [
+        "key",
+        "unrelated"
+      ]
+    ],
+    "mask": {
+      "read": false,
+      "send": false,
+      "download": false
+    },
+    "capabilities": {
+      "read": true,
+      "subscribe": false,
+      "download": true,
+      "send": true
+    }
+  },
+  {
+    "owner": "fixture-fallback",
+    "query": "",
+    "pairs": [],
+    "mask": {
+      "read": true,
+      "send": true,
+      "download": true
+    },
+    "capabilities": {
+      "read": true,
+      "subscribe": true,
+      "download": true,
+      "send": false
+    }
+  },
+  {
+    "owner": "fixture-empty",
+    "query": "",
+    "pairs": [],
+    "mask": {
+      "read": false,
+      "send": false,
+      "download": false
+    },
+    "capabilities": {
+      "read": true,
+      "subscribe": true,
+      "download": true,
+      "send": true
+    }
+  },
+  {
+    "owner": "fixture-primary-off",
+    "query": "",
+    "pairs": [],
+    "mask": {
+      "read": true,
+      "send": true,
+      "download": true
+    },
+    "capabilities": {
+      "read": true,
+      "subscribe": true,
+      "download": true,
+      "send": false
+    }
+  },
+  {
+    "owner": "fixture-unrelated",
+    "query": "",
+    "pairs": [],
+    "mask": {
+      "read": false,
+      "send": false,
+      "download": false
+    },
+    "capabilities": {
+      "read": false,
+      "subscribe": true,
+      "download": true,
+      "send": true
+    }
+  }
+]

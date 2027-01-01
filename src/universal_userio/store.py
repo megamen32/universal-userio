@@ -172,6 +172,38 @@ def _prefix_for_tokens(value: object, token_limit: int, *, evaluator=None) -> st
     return text[:low]
 
 
+def _select_context_suffix(metadata: list[str], token_limit: int, *, evaluator=None) -> tuple[int, int]:
+    """Newest suffix whose metadata leaves a strictly positive body budget."""
+    if not metadata or token_limit <= 0:
+        return len(metadata), 0
+    if evaluator is not None:
+        result = evaluate_result(evaluator, "context.select_suffix", {
+            "metadata": metadata, "token_limit": token_limit,
+        })
+        if type(result) is not dict or set(result) != {"start", "available"}:
+            raise CoreBindingError()
+        start, available = result["start"], result["available"]
+        if (type(start) is not int or not 0 <= start <= len(metadata)
+                or type(available) is not int
+                or (start == len(metadata) and available != 0)
+                or (start < len(metadata) and not 0 < available < token_limit)):
+            raise CoreBindingError()
+        return start, available
+
+    # REMOVE_AFTER 2027-03-31: retire duplicate Python suffix selection after
+    # compiled bounded-context parity and the existing native core cutover.
+    metadata_tokens = [_estimated_tokens(value) for value in metadata]
+    start = 0
+    def list_tokens() -> int:
+        return _estimated_tokens("[" + "," * max(0, len(metadata_tokens) - 1) + "]")
+    while metadata_tokens and sum(metadata_tokens) + list_tokens() >= token_limit:
+        metadata_tokens.pop(0)
+        start += 1
+    if not metadata_tokens:
+        return start, 0
+    return start, token_limit - sum(metadata_tokens) - list_tokens()
+
+
 def _allocate_context_tokens(needs: list[int], available: int, *, evaluator=None) -> list[int]:
     """Preserve the existing ordered equal-share allocation and remainder rule."""
     if evaluator is not None and available > 0 and needs:
@@ -236,6 +268,7 @@ class SQLiteUserIOStore:
         )
         self._connection.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._account_listeners: list = []
         from .search import normalize
         self._connection.create_function("userio_search_text", 1, normalize, deterministic=True)
         with self._lock, self._connection:
@@ -276,6 +309,10 @@ class SQLiteUserIOStore:
             for name, definition in (("provider_read", "INTEGER"), ("deleted_at", "REAL"), ("outbox_receipt", "TEXT NOT NULL DEFAULT ''")):
                 if name not in message_columns:
                     self._connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {definition}")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
+                "ON messages(user_id,conversation_id,deleted_at,seen_at)"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
@@ -493,6 +530,24 @@ class SQLiteUserIOStore:
         )
 
     def _bootstrap_owner(self) -> None:
+        # The existing bootstrap would only INSERT OR IGNORE this setting.
+        # A matching durable owner and setting are a read-only success, even
+        # while another process owns the WAL writer. Do not reinterpret a
+        # missing, malformed or mismatched owner setting.
+        configured = self._connection.execute(
+            """SELECT 1 FROM settings s JOIN users u ON u.id=s.value
+               WHERE s.key='service_owner_user_id'
+                 AND typeof(s.value)='text' AND typeof(u.id)='text'
+                 AND length(u.id)>0 AND u.role='owner'
+                 AND u.id=(SELECT id FROM users WHERE role='owner'
+                           ORDER BY created_at LIMIT 1)"""
+        ).fetchone()
+        if configured is not None:
+            return
+        # Bootstrap/repair still owns the writer and re-reads the actual
+        # owner, so competing first openers cannot both create one.
+        if not self._connection.in_transaction:
+            self._connection.execute("BEGIN IMMEDIATE")
         row = self._connection.execute(
             "SELECT id FROM users WHERE role='owner' ORDER BY created_at LIMIT 1"
         ).fetchone()
@@ -820,6 +875,10 @@ class SQLiteUserIOStore:
                 credential_ref TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(user_id,id)
             );
+            CREATE TABLE IF NOT EXISTS legacy_default_account_enrollments (
+                user_id TEXT NOT NULL,provider TEXT NOT NULL CHECK(provider IN ('sms','chatgpt')),
+                PRIMARY KEY(user_id,provider)
+            );
             CREATE TABLE IF NOT EXISTS channel_routes (
                 user_id TEXT NOT NULL,source TEXT NOT NULL,route_id TEXT NOT NULL,
                 PRIMARY KEY(user_id,source,route_id)
@@ -956,6 +1015,38 @@ class SQLiteUserIOStore:
             self._connection.execute("ALTER TABLE conversations ADD COLUMN account_ref TEXT NOT NULL DEFAULT ''")
         except Exception:  # column already exists
             pass
+        # Recover deterministic account ownership for conversations written before
+        # account_ref was stored. Leave genuinely ambiguous rows unbound so reply
+        # preparation can refuse with an actionable account-selection error.
+        legacy = self._connection.execute(
+            "SELECT user_id,id,source FROM conversations WHERE account_ref=''"
+        ).fetchall()
+        for row in legacy:
+            source = str(row["source"] or "")
+            candidates = []
+            if source.startswith("chatgpt:"):
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND id=?",
+                    (row["user_id"], source),
+                ).fetchall()
+            elif source == "chatgpt":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='chatgpt' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+            elif source == "sms":
+                candidates = self._connection.execute(
+                    "SELECT id FROM provider_accounts WHERE user_id=? AND provider='sms' AND enabled=1",
+                    (row["user_id"],),
+                ).fetchall()
+                exact = [candidate for candidate in candidates if str(candidate["id"]) == "sms"]
+                if exact:
+                    candidates = exact
+            if len(candidates) == 1:
+                self._connection.execute(
+                    "UPDATE conversations SET account_ref=? WHERE user_id=? AND id=? AND account_ref=''",
+                    (str(candidates[0]["id"]), row["user_id"], row["id"]),
+                )
         for column in ("conversation_kind TEXT NOT NULL DEFAULT 'unknown'", "peer_id TEXT NOT NULL DEFAULT ''"):
             try:
                 self._connection.execute(f"ALTER TABLE conversations ADD COLUMN {column}")
@@ -1896,14 +1987,82 @@ class SQLiteUserIOStore:
     ) -> None:
         if not account_id.strip() or not provider.strip() or not credential_ref.strip():
             raise ValueError("account id, provider and credential reference are required")
+        uid, normalized_provider = self._user(user_id), provider.lower()
         with self._lock, self._connection:
+            # Replacing an enrolled account with a different provider is also
+            # an explicit removal of its old provider identity. Preserve the
+            # same durable default-enrollment refusal as delete_account.
+            self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT user_id,provider FROM provider_accounts
+                WHERE user_id=? AND id=? AND provider IN ('sms','chatgpt') AND provider<>?""",
+                (uid, account_id, normalized_provider),
+            )
             self._connection.execute(
                 "INSERT OR REPLACE INTO provider_accounts VALUES (?,?,?,?,?,?,?,?)",
                 (
-                    self._user(user_id), account_id, provider.lower(), display_name or account_id,
+                    uid, account_id, normalized_provider, display_name or account_id,
                     int(can_read), int(can_reply), credential_ref, int(enabled),
                 ),
             )
+        self._account_changed(uid, account_id)
+
+    def enroll_legacy_default_account(
+        self, *, provider: str, display_name: str, credential_ref: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Consider an automatic built-in account once, not after explicit removal.
+
+        Claim the per-user/provider marker before checking for existing accounts,
+        in the same write transaction as a possible insert. An existing row
+        (including disabled, ambiguous, or colliding IDs) is never replaced.
+        Historical removals before this marker existed cannot be inferred.
+        """
+        if provider not in {'sms', 'chatgpt'} or not credential_ref.strip():
+            raise ValueError('unsupported legacy default account')
+        uid = self._user(user_id)
+        with self._lock, self._connection:
+            considered = self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT ?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)""",
+                (uid, provider, uid),
+            ).rowcount == 1
+            if not considered:
+                return False
+            enrolled = self._connection.execute(
+                """INSERT INTO provider_accounts
+                (user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled)
+                SELECT ?,?,?,?,1,1,?,1
+                WHERE NOT EXISTS(SELECT 1 FROM provider_accounts
+                                 WHERE user_id=? AND (provider=? OR id=?))""",
+                (uid, provider, provider, display_name, credential_ref, uid, provider, provider),
+            ).rowcount == 1
+        if enrolled:
+            self._account_changed(uid, provider)
+        return enrolled
+
+    def add_account_listener(self, listener) -> None:
+        """Call listener(user_id, account_id) after each enrollment or removal.
+
+        A listener that returns False is dropped.
+        """
+        with self._lock:
+            self._account_listeners.append(listener)
+
+    def _account_changed(self, user_id: str, account_id: str) -> None:
+        with self._lock:
+            listeners = list(self._account_listeners)
+        gone = [listener for listener in listeners if listener(user_id, account_id) is False]
+        if gone:
+            with self._lock:
+                self._account_listeners[:] = [item for item in self._account_listeners if item not in gone]
+
+    def account_keys(self) -> list[tuple[str, str]]:
+        """Every enrolled (user_id, account_id), for binding at startup."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT user_id,id FROM provider_accounts ORDER BY user_id,id").fetchall()
+        return [(row["user_id"], row["id"]) for row in rows]
 
     def accounts(self, *, user_id: str | None = None) -> list[dict[str, object]]:
         with self._lock:
@@ -1951,11 +2110,23 @@ class SQLiteUserIOStore:
         return str(row[0]) if row is not None else ''
 
     def delete_account(self, account_id: str, *, user_id: str | None = None) -> bool:
+        uid = self._user(user_id)
         with self._lock, self._connection:
-            return self._connection.execute(
+            # Explicit removal of a legacy provider is durable even if its
+            # configured default has not yet been considered at startup.
+            self._connection.execute(
+                """INSERT OR IGNORE INTO legacy_default_account_enrollments(user_id,provider)
+                SELECT user_id,provider FROM provider_accounts
+                WHERE user_id=? AND id=? AND provider IN ('sms','chatgpt')""",
+                (uid, account_id),
+            )
+            deleted = self._connection.execute(
                 "DELETE FROM provider_accounts WHERE user_id=? AND id=?",
-                (self._user(user_id), account_id),
+                (uid, account_id),
             ).rowcount == 1
+        if deleted:
+            self._account_changed(uid, account_id)
+        return deleted
 
     def set_rule(
         self, *, identity_id: str, source: str, route_id: str, mode: str,
@@ -2753,7 +2924,7 @@ class SQLiteUserIOStore:
                     raise ValueError('route is not assigned to user')
                 self.ingest(message, conversation_id=conversation['id'], policy=policy,
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
-                        message.peer_id, message.sender),
+                        message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
 
     def telegram_mirror_state(
@@ -2987,7 +3158,8 @@ class SQLiteUserIOStore:
         if not source or not sender:
             raise ValueError("source and sender are required")
         message_key = peer_conversation_key(
-            source, account_ref, peer_id, sender, native_sms=native_sms)
+            source, account_ref, peer_id, sender, native_sms=native_sms,
+            evaluator=store_read_evaluator(self))
         existing = self.conversation_id_for_key(message_key, user_id=user_id)
         conversation_id = existing or peer_conversation_id(user_id, message_key)
         with self._lock, self._connection:
@@ -5123,22 +5295,17 @@ class SQLiteUserIOStore:
             candidates.append(candidate)
         candidates = candidates[-message_limit:]
         evaluator = store_read_evaluator(self)
-        metadata_tokens = [
-            _estimated_tokens(json.dumps(
+        metadata = [
+            json.dumps(
                 item | {"body": "", "body_truncated": False},
                 ensure_ascii=False, separators=(",", ":"),
-            ), evaluator=evaluator)
+            )
             for item in candidates
         ]
-        def list_tokens() -> int:
-            return _estimated_tokens("[" + "," * max(0, len(candidates) - 1) + "]", evaluator=evaluator)
-
-        while candidates and sum(metadata_tokens) + list_tokens() >= token_limit:
-            candidates.pop(0)
-            metadata_tokens.pop(0)
+        start, available = _select_context_suffix(metadata, token_limit, evaluator=evaluator)
+        candidates = candidates[start:]
         if not candidates:
             return []
-        available = token_limit - sum(metadata_tokens) - list_tokens()
         needs = [_estimated_tokens(str(item["body"]), evaluator=evaluator) for item in candidates]
         allocations = _allocate_context_tokens(needs, available, evaluator=evaluator)
         return [

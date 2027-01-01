@@ -11,6 +11,7 @@ from typing import Any
 from .adapters import AdapterNotSupported, UnifiedChannels
 from .contracts import InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
+from .rust_core_binding import store_read_evaluator
 from .mcp_annotations import tool_annotations
 from .token_permissions import READ_ONLY_TOOLS, MEETING_RECORDING_TOOLS
 from .service import UserIOService
@@ -51,7 +52,7 @@ TOOL_SPECS = (
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", _schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", _schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
     ToolSpec("userio.channels.list", "List this user's chats across connected channels, or search their retained history when a search query is given. Read chats from the MCP CallToolResult `structuredContent.chats` array (or `chats` if your client unwraps it); do not assume `chats` is a top-level property on the MCP wrapper.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "gmail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
         "search": {"type": "string", "minLength": 2, "maxLength": 256},
@@ -88,7 +89,7 @@ TOOL_SPECS = (
         "identifier": {"type": "string", "minLength": 1, "maxLength": 256},
     }, ["account_ref", "identifier"])),
     ToolSpec("userio.channels.read", "Read one user-owned chat or message. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority. Image attachments are returned as MCP image blocks by default (up to 4 images / 4 MiB); set include_images=false to opt out. Audio bytes are not sent: the result states whether a transcript reached the model.", _schema({
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "chat_id": {"type": "string"}, "message_id": {"type": "string"},
         "before_id": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "history_limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -182,7 +183,7 @@ TOOL_SPECS = (
     }, ["username", "password"])),
     ToolSpec("userio.inbox.list_new", "Compatibility alias: list this user's unread messages. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "dion"]},
+        "channel": {"type": "string", "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"]},
         "ignored_chats": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
     })),
     ToolSpec("userio.conversation.get", "Compatibility alias: read a conversation. Exact stored task-reply matches may include task_reply_association metadata; unresolved replies are never inferred and this metadata grants no send authority.", _schema({
@@ -270,6 +271,8 @@ TOOL_CAPABILITIES = {
     'userio.messenger.button_click': 'send',
     'userio.messenger.propose': 'send',
     'userio.messenger.dion_admin.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.upload': 'send',
@@ -343,9 +346,9 @@ class UserIOMcpSurface:
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
                  or linked and spec.name in LINK_TOOLS
-                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve'}
+                 or spec.name in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.approve','userio.messenger.forum_topics.create'}
                  and any(g.get('telegram_admin') for g in principal.messenger_grants))
-            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose'}
+            and (spec.name not in {'userio.messenger.telegram_admin.create','userio.messenger.telegram_admin.propose','userio.messenger.forum_topics.create'}
                  or principal.messenger_accounts is None and principal.messenger_grants is None
                  or any(g.get('telegram_admin') for g in principal.messenger_grants or ()))
             and (spec.name != 'userio.messenger.dion_admin.propose'
@@ -1041,7 +1044,10 @@ class UserIOMcpSurface:
         except RuntimeError as error:
             return {"ok": False, "error": str(error)}
         except (KeyError, TypeError, ValueError) as error:
-            payload = {"ok": False, "error": str(error).strip("'") or "invalid_arguments"}
+            if str(error) == "connector_receipt_unknown":
+                return {"ok": False, "error": "delivery outcome is unknown; reconciliation is required before retry", "code": "delivery_outcome_unknown", "retry_allowed": False}
+            from .error_formatting import format_tool_error
+            payload = {"ok": False, "error": format_tool_error(error, arguments)}
             code = getattr(error, "code", "")
             if code:
                 # A stable machine-readable reason. A consumer must branch on
@@ -1099,7 +1105,7 @@ class UserIOMcpSurface:
             expected_snapshot=snapshot,
         )
         conversation = self._store.conversation(draft.conversation_id, user_id=principal.user_id) or {}
-        delivery = delivery_fields(draft.receipt or "")
+        delivery = delivery_fields(draft.receipt or "", evaluator=store_read_evaluator(self._store))
         return {
             "ok": True, "draft": self._draft(draft),
             **delivery,

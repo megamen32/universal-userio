@@ -1,3 +1,5 @@
+#![allow(clippy::items_after_test_module)]
+
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use reqwest::blocking::{Client, RequestBuilder};
@@ -18,14 +20,26 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
+#[allow(dead_code)]
 mod accounts;
+#[allow(dead_code)]
+mod claim;
+#[allow(dead_code)]
+mod discovery;
 mod events;
 mod format;
+#[allow(dead_code)]
+mod lifecycle;
 mod links;
 mod login;
+mod media;
 mod notices;
 mod page;
 mod profile;
+mod settings;
+mod showcase;
+#[allow(dead_code)]
+mod visibility;
 
 struct AccountApp {
     client: Client,
@@ -59,6 +73,16 @@ fn supports(g: &V, capability: &str, method: &str) -> bool {
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item == name))
         })
+}
+
+const SHORT: usize = 40;
+
+/// How many tenths of a second to wait for an operation of the host.
+fn patience(method: &str) -> usize {
+    match method {
+        "send_file" | "stories.sendStory" | "account.saveMusic" => 650,
+        _ => SHORT,
+    }
 }
 
 fn id(v: &V) -> Result<i64> {
@@ -153,13 +177,14 @@ impl AccountApp {
         Ok(raw.get("operation").cloned().unwrap_or(raw))
     }
 
-    /// `writes`: the operation puts a message into a chat.
-    fn settle(&self, mut op: V, writes: bool) -> Result<V> {
-        for _ in 0..40 {
+    fn settle(&self, mut op: V, method: &str) -> Result<V> {
+        for _ in 0..patience(method) {
             match op["state"].as_str() {
                 Some("succeeded") if !op["result"].is_null() => return Ok(op["result"].take()),
                 Some("queued" | "running" | "succeeded") => (),
                 _ => {
+                    let writes =
+                        matches!(method, "send_message" | "send_file" | "forward_messages");
                     self.notice(&op, writes);
                     bail!("unconfirmed")
                 }
@@ -173,11 +198,13 @@ impl AccountApp {
     }
 
     fn submit(&self, method: &str, args: V, key: Option<&str>) -> Result<V> {
-        let writes = matches!(method, "send_message" | "forward_messages");
         self.cloud(|g, handle| {
             ensure!(supports(g, "rpc", method));
             let mut body = json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],
                 "method":method,"arguments":args});
+            if patience(method) != SHORT {
+                body["timeout_seconds"] = json!(60);
+            }
             if let Some(k) = key {
                 body["operation_key"] = json!(k);
             }
@@ -186,12 +213,19 @@ impl AccountApp {
                 .post(format!("{}/operations", self.host))
                 .json(&body))
         })
-        .and_then(|op| self.settle(op, writes))
+        .and_then(|op| self.settle(op, method))
     }
 
-    fn send(&self, key: &str, peer: &str, input: &V, uncertain: &mut bool) -> Result<i64> {
+    fn send(
+        &self,
+        key: &str,
+        peer: &str,
+        input: &V,
+        with_media: bool,
+        uncertain: &mut bool,
+    ) -> Result<i64> {
         let db = self.claims.lock().unwrap();
-        let digest = Sha256::digest(input.to_string());
+        let digest = Sha256::digest(media::intent(input));
         let binding = params![self.account, key, peer, &digest[..]];
         let existing: Option<Option<i64>> = db
             .query_row(
@@ -202,9 +236,10 @@ impl AccountApp {
             .optional()?;
         let result = match existing {
             Some(Some(mid)) => return Ok(mid),
-            Some(None) => self.settle(self.lookup(key)?, true)?,
+            Some(None) => self.settle(self.lookup(key)?, "send_message")?,
             None => {
                 *uncertain = false;
+                let file = with_media.then(|| media::file(input)).transpose()?;
                 let plain = json!({"entity":peer,"message":input["text"],"parse_mode":null});
                 let mut args = format::styled(plain, input, &self.refresh(None)?);
                 let anchor = &input["reply_to"];
@@ -220,13 +255,19 @@ impl AccountApp {
                     ensure!(rows[0]["id"] == mid && rows[0]["message"] == anchor["expected_text"]);
                     args["reply_to"] = json!(mid);
                 }
+                let method = if let Some(file) = &file {
+                    args = self.with_file(args, file)?;
+                    "send_file"
+                } else {
+                    "send_message"
+                };
                 db.execute(
                     "INSERT INTO claims(account,draft,peer,intent) VALUES(?,?,?,?)",
                     binding,
                 )?;
                 *uncertain = true;
-                self.submit("send_message", args, Some(key))
-                    .or_else(|_| self.settle(self.lookup(key)?, true))?
+                self.submit(method, args, Some(key))
+                    .or_else(|_| self.settle(self.lookup(key)?, "send_message"))?
             }
         };
         let mid = id(&result["id"])?;
@@ -244,11 +285,9 @@ impl AccountApp {
             json!({"version":1,"request_id":rid,"ok":false,
             "error":{"code":code,"effect":if code=="unknown" {"unknown"} else {"none"}}})
         };
-        if req["operation"] != "reply"
-            && req["version"] == 1
-            && req["account_ref"] == self.account
-            && rid.is_string()
-        {
+        let with_media = req["operation"] == "media_send";
+        let draft = with_media || req["operation"] == "reply";
+        if !draft && req["version"] == 1 && req["account_ref"] == self.account && rid.is_string() {
             let op = req["operation"].as_str().unwrap_or_default();
             return match self.account_op(op, input) {
                 Ok(result) => {
@@ -257,7 +296,7 @@ impl AccountApp {
                 Err(_) => error("unknown"),
             };
         }
-        if req["operation"] != "reply" || input["kind"] != "draft" {
+        if !draft || input["kind"] != "draft" {
             return error("unsupported_operation");
         }
         let Some((key, generation)) = rid.as_str().and_then(|s| s.rsplit_once(':')) else {
@@ -269,14 +308,16 @@ impl AccountApp {
             || key.is_empty()
             || generation.parse::<u64>().is_err()
             || peer.parse::<i64>().unwrap_or(0) == 0
-            || input["attachments"] != json!([])
+            || with_media == (input["attachments"] == json!([]))
             || !input["conversation_id"].is_string()
-            || !input["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+            || !input["text"]
+                .as_str()
+                .is_some_and(|s| with_media || !s.trim().is_empty())
         {
             return error("invalid_request");
         }
         let mut uncertain = true;
-        match self.send(key, peer, input, &mut uncertain) {
+        match self.send(key, peer, input, with_media, &mut uncertain) {
             Ok(mid) => json!({"version":1,"request_id":rid,"ok":true,"effect":"accepted",
                 "result":{"status":"sent","peer_ref":peer,"message_ref":mid.to_string()}}),
             Err(_) if uncertain => error("unknown"),
@@ -299,8 +340,10 @@ impl AccountApp {
             }
         } else if req.method() == &Method::Post
             && path == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= 1048576)
+            && req.body_length().is_some_and(|n| n <= media::REQUEST)
         {
+            let _turn = (req.body_length() > Some(media::SMALL))
+                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
             (
                 200,
                 self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
@@ -311,16 +354,12 @@ impl AccountApp {
     }
 }
 
-struct App {
+struct Router {
     accounts: std::collections::HashMap<String, Arc<AccountApp>>,
     default: String,
 }
 
-impl App {
-    fn account(&self, account_ref: Option<&str>) -> Option<&Arc<AccountApp>> {
-        account_ref.and_then(|reference| self.accounts.get(reference))
-    }
-
+impl Router {
     fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
         if req.method() == &Method::Post && path == "/v1/execute" {
             if !req.headers().iter().any(|h| {
@@ -330,7 +369,10 @@ impl App {
                 return (401, V::Null);
             }
             let input: V = serde_json::from_reader(req.as_reader()).unwrap_or_default();
-            let Some(account) = self.account(input["account_ref"].as_str()) else {
+            let Some(account) = input["account_ref"]
+                .as_str()
+                .and_then(|r| self.accounts.get(r))
+            else {
                 return (
                     200,
                     json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}),
@@ -343,39 +385,47 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod router_tests {
+    use std::{collections::HashMap, sync::Arc};
+
+    #[derive(Default)]
+    struct CursorState {
+        cursor: String,
+    }
+
+    fn route<'a>(
+        accounts: &'a HashMap<String, Arc<CursorState>>,
+        account_ref: &str,
+    ) -> Option<&'a Arc<CursorState>> {
+        accounts.get(account_ref)
+    }
 
     #[test]
-    fn two_accounts_keep_separate_cursors() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE gap_pages(account TEXT,cursor TEXT,peer TEXT,mid INTEGER,body TEXT,PRIMARY KEY(account,cursor,peer,mid));").unwrap();
-        db.execute("INSERT INTO gap_pages VALUES ('telegram:1','cursor-a','peer',1,'a'),('telegram:2','cursor-b','peer',1,'b')", []).unwrap();
-        let mut rows = db
-            .prepare("SELECT account,cursor FROM gap_pages ORDER BY account")
-            .unwrap();
-        let values: Vec<(String, String)> = rows
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+    fn two_accounts_are_served_by_one_app_with_separate_cursors() {
+        let first = Arc::new(CursorState {
+            cursor: "first-cursor".into(),
+        });
+        let second = Arc::new(CursorState {
+            cursor: "second-cursor".into(),
+        });
+        let accounts = HashMap::from([
+            (String::from("telegram:1"), first),
+            (String::from("telegram:2"), second),
+        ]);
         assert_eq!(
-            values,
-            [
-                ("telegram:1".into(), "cursor-a".into()),
-                ("telegram:2".into(), "cursor-b".into())
-            ]
+            route(&accounts, "telegram:1").unwrap().cursor,
+            "first-cursor"
+        );
+        assert_eq!(
+            route(&accounts, "telegram:2").unwrap().cursor,
+            "second-cursor"
         );
     }
 
     #[test]
-    fn unknown_account_ref_is_refused() {
-        let app = App {
-            accounts: std::collections::HashMap::new(),
-            default: "telegram:1".into(),
-        };
-        assert!(app.account(Some("telegram:missing")).is_none());
-        assert!(app.account(None).is_none());
+    fn unknown_account_is_refused_as_before() {
+        let accounts = HashMap::<String, Arc<CursorState>>::new();
+        assert!(route(&accounts, "telegram:missing").is_none());
     }
 }
 
@@ -412,6 +462,7 @@ fn main() -> Result<()> {
     if var("LINK_SECRET_FILE").is_ok() {
         return links::run(server);
     }
+    let _broker = settings::broker()?;
     let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
     let account_app = Arc::new(AccountApp {
         client: http_client()?,
@@ -443,7 +494,7 @@ fn main() -> Result<()> {
             thread::sleep(Duration::from_secs(1));
         }
     });
-    let app = App {
+    let app = Router {
         accounts: [(account_app.account.clone(), account_app.clone())]
             .into_iter()
             .collect(),

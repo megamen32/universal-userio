@@ -1,0 +1,284 @@
+[
+  {
+    "name": "short-exact-seen-and-exact-zero",
+    "tokens": [
+      "alphanum",
+      "be"
+    ],
+    "seen": [
+      20
+    ],
+    "offset": 0,
+    "limit": 5,
+    "pages": [
+      {
+        "rows": [
+          [
+            1,
+            10,
+            "alphnum beta"
+          ],
+          [
+            2,
+            20,
+            "alphnum beta"
+          ],
+          [
+            3,
+            30,
+            "alphanum beta"
+          ],
+          [
+            4,
+            40,
+            "alphnum other"
+          ],
+          [
+            5,
+            50,
+            "alphaum beta"
+          ]
+        ],
+        "exhausted": true
+      }
+    ],
+    "expected": {
+      "initial_budget": 8000,
+      "remaining": 7995,
+      "stop": "input_exhausted",
+      "rows": [
+        [
+          5,
+          50,
+          1,
+          0.5
+        ],
+        [
+          1,
+          10,
+          1,
+          0.5
+        ]
+      ]
+    }
+  },
+  {
+    "name": "tie-descending-page-offset",
+    "tokens": [
+      "alphanum"
+    ],
+    "seen": [],
+    "offset": 1,
+    "limit": 2,
+    "pages": [
+      {
+        "rows": [
+          [
+            10,
+            100,
+            "alphnum"
+          ],
+          [
+            11,
+            110,
+            "alphaum"
+          ],
+          [
+            12,
+            120,
+            "unrelated"
+          ]
+        ],
+        "exhausted": false
+      },
+      {
+        "rows": [
+          [
+            13,
+            130,
+            "alphnum"
+          ],
+          [
+            14,
+            140,
+            "alphaum"
+          ]
+        ],
+        "exhausted": false
+      },
+      {
+        "rows": [
+          [
+            15,
+            150,
+            "alphnum"
+          ]
+        ],
+        "exhausted": true
+      }
+    ],
+    "expected": {
+      "initial_budget": 8000,
+      "remaining": 7995,
+      "stop": "enough_candidates",
+      "rows": [
+        [
+          13,
+          130,
+          1,
+          0.5
+        ],
+        [
+          11,
+          110,
+          1,
+          0.5
+        ]
+      ]
+    }
+  },
+  {
+    "name": "two-edit-long-and-duplicate-order",
+    "tokens": [
+      "abcdefghij",
+      "abcdefghij",
+      "xy"
+    ],
+    "seen": [],
+    "offset": 0,
+    "limit": 4,
+    "pages": [
+      {
+        "rows": [
+          [
+            21,
+            210,
+            "abcxefgyij xy"
+          ],
+          [
+            22,
+            220,
+            "abcdefghi xy"
+          ],
+          [
+            23,
+            230,
+            "abcxefgyij other"
+          ],
+          [
+            24,
+            240,
+            "abcdefghij xy"
+          ]
+        ],
+        "exhausted": true
+      }
+    ],
+    "expected": {
+      "initial_budget": 8000,
+      "remaining": 7996,
+      "stop": "input_exhausted",
+      "rows": [
+        [
+          22,
+          220,
+          2,
+          0.3333333333333333
+        ],
+        [
+          21,
+          210,
+          4,
+          0.2
+        ]
+      ]
+    }
+  },
+  {
+    "name": "short-substring-and-transposition",
+    "tokens": [
+      "alphanum",
+      "ab"
+    ],
+    "seen": [],
+    "offset": 0,
+    "limit": 3,
+    "pages": [
+      {
+        "rows": [
+          [
+            31,
+            310,
+            "alpahnum alphabet"
+          ],
+          [
+            32,
+            320,
+            "alphnum alphabet"
+          ],
+          [
+            33,
+            330,
+            "alpahnum zzz"
+          ]
+        ],
+        "exhausted": true
+      }
+    ],
+    "expected": {
+      "initial_budget": 8000,
+      "remaining": 7997,
+      "stop": "input_exhausted",
+      "rows": [
+        [
+          32,
+          320,
+          1,
+          0.5
+        ],
+        [
+          31,
+          310,
+          1,
+          0.5
+        ]
+      ]
+    }
+  },
+  {
+    "name": "no-matches-unexhausted-then-end",
+    "tokens": [
+      "alphanum"
+    ],
+    "seen": [],
+    "offset": 0,
+    "limit": 2,
+    "pages": [
+      {
+        "rows": [
+          [
+            41,
+            410,
+            "nothing"
+          ],
+          [
+            42,
+            420,
+            "alphanum"
+          ]
+        ],
+        "exhausted": false
+      },
+      {
+        "rows": [],
+        "exhausted": true
+      }
+    ],
+    "expected": {
+      "initial_budget": 8000,
+      "remaining": 7998,
+      "stop": "input_exhausted",
+      "rows": []
+    }
+  }
+]

@@ -6,6 +6,7 @@ import io
 import json
 import urllib.request
 
+from account_bindings import enroll
 from universal_userio.adapters import UnifiedChannels
 from universal_userio.channels.whatsapp import WhatsAppBridgeClient
 from universal_userio.contracts import InboxMessage
@@ -45,6 +46,8 @@ class RecordingRunner:
 def test_whatsapp_approved_draft_sends_through_bridge(tmp_path) -> None:
     runner = RecordingRunner({"ok": True, "messageId": "3EB0-W-1"})
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite")
+    account_ref = "whatsapp:fixture"
+    enroll(store, account_ref, "whatsapp")
     service = UserIOService(
         store, Generator(), Outbox(),
         whatsapp_outbox=WhatsAppBridgeClient(
@@ -54,7 +57,7 @@ def test_whatsapp_approved_draft_sends_through_bridge(tmp_path) -> None:
     message = InboxMessage(
         "whatsapp", "account-3:W-1", "79990001111@s.whatsapp.net", "hello", 1_700_000_000.0
     )
-    service.receive(message, route_id="whatsapp")
+    service.receive(message, route_id="whatsapp", account_ref=account_ref)
 
     channels = UnifiedChannels(store, service, store.default_user_id)
     chats = channels.adapter("whatsapp").list()

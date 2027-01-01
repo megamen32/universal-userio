@@ -78,26 +78,37 @@ class IdentityReadUnavailable(ValueError):
 
 
 class TelegramMirrorProvider:
-    operations=frozenset({'history','download'})
 
     def __init__(self, service, account_ref, user_id, opener=None):
         self.service=service; self.account_ref=account_ref; self.authorized_user=user_id
         self.sender_id=account_ref.split(':',1)[1]
-        self.opener=opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
-        outbox=getattr(service,'telegram_outbox',None)
+        self._opener=opener
+
+    # A bound provider lives as long as the account binding: read the
+    # transport and the outbox's abilities from the current configuration.
+    @property
+    def opener(self):
+        return self._opener or urllib.request.build_opener(_NoRedirect,urllib.request.ProxyHandler({})).open
+
+    @property
+    def reaction_remove_supported(self):
+        return getattr(getattr(self.service,'telegram_outbox',None),'reaction_remove_supported',False) is True
+
+    @property
+    def operations(self):
+        outbox=getattr(self.service,'telegram_outbox',None)
         operations={'history','download'}
         if callable(getattr(outbox,'react',None)): operations.add('react')
         if callable(getattr(outbox,'button_click',None)) and callable(getattr(outbox,'prepare_button_click',None)):
             operations.add('button_click')
-        self.reaction_remove_supported=getattr(outbox,'reaction_remove_supported',False) is True
         if callable(getattr(outbox,'typing',None)): operations.add('typing')
         if callable(getattr(outbox,'edit_message',None)): operations.add('edit')
         supports_reply=getattr(outbox,'supports_reply',None)
-        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(account_ref)):
+        if callable(getattr(outbox,'reply_message',None)) or (callable(supports_reply) and supports_reply(self.account_ref)):
             operations.add('reply')
         if callable(getattr(outbox,'send_file',None)):
             operations.update({'file','file_upload'})
-        self.operations=frozenset(operations)
+        return frozenset(operations)
 
     def upload_limit(self):
         outbox=getattr(self.service,'telegram_outbox',None)
@@ -158,18 +169,24 @@ class TelegramMirrorProvider:
         if (not isinstance(status,dict) or status.get('ok') is not True
                 or status.get('account_id')!=self.account_ref or status.get('operation')!=operation
                 or status.get('receipt')!=f"telegram-admin:{envelope['action_id']}"
-                or status.get('status') not in {'complete','partial'}
+                or status.get('status') not in ('complete','partial')
                 or status.get('readback_verified') is not True):
             return None
-        peer=str(status.get('peer_id') or '')
-        if not re.fullmatch(r'-[1-9][0-9]*',peer):
-            return None
         if operation in {'group_invite','group_remove'}:
-            if (peer!=str(envelope.get('peer_id') or envelope['payload'].get('peer_id') or '')
-                    or str(status.get('participant_id') or '')!=str(envelope['payload'].get('participant_id') or '')):
+            from .rust_core_binding import store_read_evaluator
+            from .telegram_member_readback import verified_member_readback
+            payload = envelope['payload']
+            if not verified_member_readback(operation, envelope.get('peer_id') or payload.get('peer_id'),
+                    payload.get('participant_id'), payload.get('conversation_kind'),
+                    payload.get('ban_on_supergroup') is True, status,
+                    evaluator=store_read_evaluator(getattr(self.service, '_store', None))):
                 return None
-        elif status.get('title')!=str(envelope['payload'].get('title') or '').strip():
-            return None
+            peer = status['peer_id']
+        else:
+            peer=str(status.get('peer_id') or '')
+            if (not re.fullmatch(r'-[1-9][0-9]*',peer)
+                    or status.get('title')!=str(envelope['payload'].get('title') or '').strip()):
+                return None
         return {'account_ref':self.account_ref,'operation':operation,'peer_id':peer,
                 'status':status['status'],'receipt':status['receipt'],
                 'result':{k:status[k] for k in ('title','conversation_kind','missing_invitees','participant_id','readback_verified') if k in status}}
@@ -386,7 +403,7 @@ class TelegramMirrorProvider:
         from .mcp_files import max_mcp_file_bytes
         file=TelegramChannelAdapter(self.service._store,self.service,self.authorized_user).download(
             file_ref=str(source['message_id']),attachment_index=attachment_index,
-            max_bytes=max_mcp_file_bytes())
+            max_bytes=max_mcp_file_bytes(store=self.service._store))
         return {'kind':'file','status':'ready','filename':file.filename,
                 'mimeType':file.content_type,'bytes':len(file.data),
                 'sha256':hashlib.sha256(file.data).hexdigest(),

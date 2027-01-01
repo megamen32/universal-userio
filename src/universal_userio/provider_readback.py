@@ -279,8 +279,19 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
                         return None
             elif ref != 'sms-native:default' or user_id != service.sms_user_id:
                 return None
-        elif user_id != service.sms_user_id or account_ref:
-            return None
+        else:
+            # Empty old and canonical migrated references refer only to the
+            # same enabled, explicitly enrolled default device of its owner.
+            if (account_ref not in ('', 'sms') or user_id != service.sms_user_id
+                    or str(conversation.get('peer_id') or conversation['sender']) != str(conversation['sender'])):
+                return None
+            matches = [entry for entry in service._store.accounts(user_id=user_id)
+                       if entry['id'] == 'sms' and entry['provider'] == 'sms'
+                       and entry['enabled'] and 'read' in entry['capabilities']
+                       and 'reply' in entry['capabilities']
+                       and entry.get('credential_ref') == 'sms-native:default']
+            if len(matches) != 1:
+                return None
         reader = getattr(service.sms_gateway, 'original_send_status', None)
         if not callable(reader):
             return None

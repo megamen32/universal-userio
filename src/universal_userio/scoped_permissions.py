@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 
-READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events'}
+READ_TOOLS = {'account_read', 'capabilities', 'history', 'has_contacted', 'get', 'resolve', 'media', 'events', 'forum_topics.list'}
 
 
 def validate_grants(store, user_id, grants):
@@ -159,7 +159,7 @@ def enforce(store, principal, name, args):
             raise PermissionError('account_scope_required_for_identity_history')
         return
     dion_admin = op == 'dion_admin.propose'
-    admin = op in {'telegram_admin.create', 'telegram_admin.propose'}
+    admin = op in {'telegram_admin.create', 'telegram_admin.propose', 'forum_topics.create'}
     admin_operation = args.get('operation', '') if admin else ''
     if op in {'get','approve'}:
         with store._lock:
@@ -221,7 +221,8 @@ def enforce(store, principal, name, args):
 
 
 def _dispatch_scoped_channels(store, service, principal, name, arguments):
-    from .adapters import UnifiedChannels, _public_channel
+    from .adapters import UnifiedChannels, _public_channel, stored_chat_fields
+    from .rust_core_binding import store_read_evaluator
     from .mcp_catalog import TOOL_CAPABILITIES
 
     required = TOOL_CAPABILITIES.get(name)
@@ -240,6 +241,10 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         scoped = []
         owned = {account['id']:account for account in store.accounts(user_id=principal.user_id)}
         for grant in principal.messenger_grants:
+            # Empty explicit chat scope means no chats. An empty search
+            # conversation_ids list means unrestricted, so never pass it on.
+            if grant['chats'] is not None and not grant['chats']:
+                continue
             if arguments.get('account_ref') and arguments['account_ref'] != grant['account_ref']:
                 continue
             account = owned.get(grant['account_ref'])
@@ -268,9 +273,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
                     continue
                 scoped.append({
                     'id':row['id'], 'channel':_public_channel(str(row['source'])),
-                    'title':row['display_name'] or row['identity_id'] or row['sender'],
-                    'last_message_snippet':str(row['preview'] or '')[:500],
-                    'unread':int(row['unread_count']),
+                    **stored_chat_fields(row, evaluator=store_read_evaluator(store)),
                     '_sort_at':float(row.get('last_at') or 0),
                 })
         if query:
@@ -291,6 +294,10 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         owned = {account['id']: account for account in store.accounts(user_id=principal.user_id)}
         scoped = []
         for grant in principal.messenger_grants:
+            # Empty explicit chat scope means no chats. An empty search
+            # conversation_ids list means unrestricted, so never pass it on.
+            if grant['chats'] is not None and not grant['chats']:
+                continue
             if arguments.get('account_ref') and arguments['account_ref'] != grant['account_ref']:
                 continue
             account = owned.get(grant['account_ref'])
@@ -358,7 +365,7 @@ def _dispatch_scoped_channels(store, service, principal, name, arguments):
         mode = arguments.get('mode','base64')
         from .mcp_files import max_mcp_file_bytes
         from .connector_download import configured_download
-        max_bytes = max_mcp_file_bytes()
+        max_bytes = max_mcp_file_bytes(store=store)
         def fetch():
             file = configured_download(store, service, principal, file_ref, attachment_index, max_bytes)
             if file is not None:
@@ -455,7 +462,8 @@ def dispatch_scoped(store, service, principal, name, arguments):
             WHERE e.user_id=? AND c.account_ref=?'''+clause+''' AND e.seq>? AND e.reconciled=0
             AND m.direction='incoming' AND m.deleted_at IS NULL ORDER BY e.seq LIMIT ?''',[*params,after,limit+1]).fetchall()
     events = [{'seq':r['seq'], 'analysis_eligible':bool(r['eligible']),
-        'message':api._project(api._conversation(ref,r['conversation_id']),api._message(api._conversation(ref,r['conversation_id']),r['message_id']))}
+        'message':api._project(api._conversation(ref,r['conversation_id']),
+            api._message(api._conversation(ref,r['conversation_id']),r['message_id']),read_projection=True)}
         for r in rows[:limit]]
     more = len(rows)>limit
     return {'ok':True,'schema':'userio.messenger.v1','account_ref':ref,'events':events,'head':head,

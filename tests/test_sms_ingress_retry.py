@@ -9,7 +9,7 @@ def configure(monkeypatch):
     monkeypatch.setenv('USERIO_SMS_GATEWAY_URL', 'http://unit-only')
     monkeypatch.setattr(module, 'AndroidSmsGatewayClient', lambda *args: object())
     monkeypatch.setattr(module, 'UserIOIngressClient', lambda *args: object())
-    monkeypatch.setattr(module.signal, 'signal', lambda *args: None)
+    monkeypatch.setattr('signal.signal', lambda *args: None)
 
 
 def test_continuous_poll_recovers_without_process_restart(monkeypatch):

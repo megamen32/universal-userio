@@ -100,3 +100,83 @@ def test_actual_mcp_filters_events_and_blocks_write_before_provider(tmp_path):
     tools={x['name'] for x in surface.tool_manifest(principal=p)['tools']}
     assert 'userio.accounts.list' in tools and 'userio.messenger.history' in tools
     assert 'userio.messenger.propose' not in tools and 'userio.calls.telegram.start' not in tools
+
+
+def test_scoped_event_read_uses_selected_core_without_projecting_hidden_chat(tmp_path):
+    import json
+    from universal_userio.service import UserIOService
+    from universal_userio.mcp_surface import UserIOMcpSurface
+    from universal_userio.mcp_dispatch import UserIOToolDispatcher
+    from universal_userio.source_projection import canonical_author, canonical_source
+    store,tokens,created,principal=fixture(tmp_path)
+    tokens.update_permissions(principal.user_id,created['id'],[{'account_ref':'telegram:1',
+        'access':'read_only','chats':[{'conversation_id':'chat1','access':'read_only'}]}])
+    principal=store.authenticate_token(created['token'])
+    service=UserIOService(store,object(),object())
+    calls=[]
+    fail=False
+    def evaluate(raw):
+        req=json.loads(raw)
+        kind=req['operation'].removeprefix('message.project_')
+        calls.append((kind,req['input'][kind]['peer_id']))
+        if fail and kind=='source':
+            raise RuntimeError('private synthetic binder error')
+        project=canonical_author if kind=='author' else canonical_source
+        result=project(**req['input'][kind],routing=req['input']['routing'])
+        return json.dumps({'version':1,'request_id':req['request_id'],'ok':True,'result':result}).encode()
+    try:
+        for surface in (UserIOMcpSurface(store,service),UserIOToolDispatcher(store,service)):
+            args={'account_ref':'telegram:1','after':0}
+            store._core_read_evaluator=None
+            expected=surface.dispatch('userio.messenger.events',args,principal=principal)
+            assert len(expected['events'])==1
+            store._core_read_evaluator=evaluate
+            calls.clear()
+            assert surface.dispatch('userio.messenger.events',args,principal=principal)==expected
+            assert calls==[('author','101'),('source','101')]
+            fail=True
+            assert surface.dispatch('userio.messenger.events',args,principal=principal)=={'ok':False,'error':'unknown'}
+            assert calls[-2:]==[('author','101'),('source','101')]
+            fail=False
+    finally:
+        store.close()
+
+@pytest.mark.parametrize("operation,arguments,key", [
+    ("userio.channels.list", {}, "chats"),
+    ("userio.channels.list", {"search": "Привет"}, "results"),
+    ("userio.channels.search", {"query": "Привет"}, "results"),
+    ("userio.channels.search", {"conversation_id": "chat2"}, "results"),
+    ("userio.channels.search", {"message_id": "telegram:1|102:1", "scope": "message"}, "results"),
+])
+def test_explicit_empty_stored_chat_scope_never_becomes_account_wide(tmp_path, operation, arguments, key):
+    import json
+    from universal_userio.service import UserIOService
+    from universal_userio.mcp_surface import UserIOMcpSurface
+
+    store, tokens, created, principal = fixture(tmp_path)
+    try:
+        # A separate legitimate token with the same account has unchanged access.
+        other = tokens.create(principal.user_id, "Other fixture", scope="scoped_messenger",
+            grants=[{"account_ref": "telegram:1", "access": "read_only", "chats": None}])
+        surface = UserIOMcpSurface(store, UserIOService(store, object(), object()))
+        ordinary = surface.dispatch(operation, arguments, principal=principal)
+        assert ordinary["ok"] and ordinary[key]
+        other_principal = store.authenticate_token(other["token"])
+        expected_other = surface.dispatch(operation, arguments, principal=other_principal)
+        assert expected_other["ok"] and expected_other[key]
+
+        # Simulate previously persisted explicit-empty metadata in this isolated
+        # fixture database; public grant creation correctly rejects it.
+        with store._lock, store._connection:
+            store._connection.execute(
+                "UPDATE api_tokens SET account_refs=? WHERE user_id=? AND id=?",
+                (json.dumps([{"account_ref": "telegram:1", "access": "read_only", "chats": []}]),
+                 principal.user_id, created["id"]))
+        current = store.authenticate_token(created["token"])
+        assert current.messenger_grants[0]["chats"] == []
+        refused = surface.dispatch(operation, arguments, principal=current)
+        assert refused["ok"] and refused[key] == []
+        assert surface.dispatch(operation, arguments,
+                                principal=store.authenticate_token(other["token"])) == expected_other
+    finally:
+        store.close()

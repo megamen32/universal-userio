@@ -42,6 +42,12 @@ try:
     from universal_userio.voice.stt_provider import select as select_stt, transcript_events
 except ModuleNotFoundError:  # Native standalone voice payload ships sibling modules.
     from stt_provider import select as select_stt, transcript_events
+try:
+    from universal_userio.voice.agentcall_call_quality import (
+        QUIET_ASK_WORDS, QUIET_GOODBYE_WORDS, audio_measure, is_speech_for_us, quiet_line_step, warm_failure_detail)
+except ModuleNotFoundError:
+    from agentcall_call_quality import (
+        QUIET_ASK_WORDS, QUIET_GOODBYE_WORDS, audio_measure, is_speech_for_us, quiet_line_step, warm_failure_detail)
 
 # The native service executes this file as __main__. SDK wrappers import the
 # canonical module for shared exception/progress types; keep one identity.
@@ -2382,6 +2388,8 @@ class PreparedCall:
     dot: tuple | None = None  # agentcall_dot.Dot
     # The admitted Matrix callee has no physical phone key event source.
     matrix_inbound_transport: bool = False
+    # Server-owned alternate caller routing, never an owner/QA grant.
+    named_dot_route: bool = False
 
 
 # REMOVE_AFTER 2027-03-28: retire the legacy Python call lifecycle controller implementation behind the Rust call owner;
@@ -2448,6 +2456,11 @@ class CallController:
             if kind != UUID_KIND or len(payload) != 16:
                 raise ValueError('AudioSocket did not send a UUID first')
             call_id = str(uuid.UUID(bytes=payload))
+            questions = getattr(self, '_question_calls_instance', None)
+            if questions is not None and questions.expects(call_id):
+                handed_off = True
+                await questions.attach(call_id, reader, writer)
+                return
             if self.draining and call_id not in self.prepared_calls:
                 return
             handed_off = True
@@ -2458,6 +2471,16 @@ class CallController:
             if not handed_off:
                 writer.close()
                 await writer.wait_closed()
+
+    def _question_calls(self):
+        """Owner question calls share this gateway's Asterisk line and AudioSocket."""
+        if getattr(self, '_question_calls_instance', None) is None:
+            try:
+                from universal_userio.voice.agentcall_question_call import gateway_question_calls
+            except ModuleNotFoundError:
+                from agentcall_question_call import gateway_question_calls
+            self._question_calls_instance = gateway_question_calls(self, resample_pcm16, os.environ)
+        return self._question_calls_instance
 
     def _prune(self) -> None:
         # 2026-09-27: 300s -- a prepared entry must survive the 120s S21
@@ -2931,6 +2954,9 @@ class CallController:
             request = json.loads((await reader.readline()).decode())
             if incoming_only and request.get('action') != 'prepare_incoming':
                 raise ValueError('The incoming socket only prepares incoming calls')
+            if request.get('action') in {'question_call', 'question_call_probe'}:
+                await self._question_calls().serve(request, reader, writer)
+                return
             if request.get('action') == 'matrix_transport':
                 await self.stream_matrix_transport(request, reader, writer)
                 return
@@ -2941,7 +2967,8 @@ class CallController:
                 await self.stream_telegram_transport(request, reader, writer)
                 return
             if request.get("action") == "prepare_incoming":
-                result = self.prepare_incoming(str(request.get("caller_number") or ""))
+                result = self.prepare_incoming(str(request.get("caller_number") or ""),
+                                               host_route_admitted=incoming_only)
             else:
                 result = await self.prepare(
                     str(request.get("message") or ""),
@@ -3122,13 +3149,21 @@ class CallController:
             try: await writer.wait_closed()
             except (BrokenPipeError, ConnectionResetError): pass
 
-    def prepare_incoming(self, caller: str) -> dict[str, Any]:
+    def prepare_incoming(self, caller: str, *, host_route_admitted: bool = False) -> dict[str, Any]:
         expected = normalized_peer_digits(self.config.outbound_target)
         owner = len(expected) >= 8 and normalized_peer_digits(caller) == expected
         dot = None
+        named_dot_route = False
         if owner:
             from agentcall_dot import phone_dot
             dot = phone_dot()
+        elif (host_route_admitted and os.environ.get("AGENTCALL_PHONE_DOT_MAP")
+              and re.fullmatch(r"\+?[0-9 ()-]+", caller)):
+            # Only the existing host-only incoming socket may select the
+            # explicit named route. It does not confer owner mode.
+            from agentcall_dot import named_phone_dot
+            dot = named_phone_dot(normalized_peer_digits(caller))
+            named_dot_route = dot is not None
         account_ref, peer_ref = call_peer_snapshot(self.config.peer_account_ref, caller)
         peer_label = '+' + normalized_peer_digits(caller) if account_ref else ''
         self._prune()
@@ -3148,6 +3183,7 @@ class CallController:
             sanitize_agent_context({'call_mode':'incoming' if owner else 'incoming_guest'}), time.time(), wait_prompts,
             account_ref=account_ref, peer_ref=peer_ref,
             peer_label=peer_label, host_answered_incoming=True, dot=dot,
+            named_dot_route=named_dot_route,
         )
         _log(f"incoming prepared call={call_id} mode={'owner' if owner else 'guest'}")
         return {'ok':True, 'call_id':call_id}
@@ -3692,6 +3728,12 @@ async def recognize_remote_audio(utterances, recognized, pipeline, broker, call_
                     continue
                 if len(text) > 8192:
                     raise RuntimeError('recognized caller text exceeds bounded capacity')
+                if not is_speech_for_us(text, audio_measure(carry)):
+                    # A recognizer phrase on near silence (2026-12-29 owner call):
+                    # not a turn, no barge-in, and it does not keep the line up.
+                    _log(f'call={call_id} ignored empty-audio phrase chars={len(text)}')
+                    carry=b'';ended_at=oldest_at=None;stt_seconds=0.0
+                    continue
                 sequence += 1
                 # A confirmed new turn supersedes queued old PCM before event
                 # delivery yields. Native tools/history are never replayed.
@@ -4325,7 +4367,8 @@ async def handle_call(
         call_mode = prepared.agent_context.get('call_mode') if prepared is not None else ''
         qa_admission = qa_test_admission(call_mode, prepared)
         qa = call_mode == 'qa_incoming' and qa_admission['allowed']
-        if call_mode == 'incoming_guest' and not qa:
+        named_dot_route = bool(prepared is not None and prepared.named_dot_route)
+        if call_mode == 'incoming_guest' and not qa and not named_dot_route:
             promotion = qa_guest_promotion(prepared)
             if promotion['allowed']:
                 qa = True
@@ -4364,14 +4407,18 @@ async def handle_call(
             phone_keys.start(config.fast_agent_home)
         if host_answered_incoming and not qa and prepared.dot is not None:
             from agentcall_dot import talk_to_dot, wants_assistant
-            if wants_assistant():
+            if not named_dot_route and wants_assistant():
                 _log(f'call={call_id} dialed again at once: the assistant answers')
             else:
                 # ChatGPT keeps its own record of a talk with the dot, so none is made here.
                 asked = time.monotonic()
                 words = prepared.dot.words
+                # An alternate caller does not share the owner's redial
+                # history, nor acquire the owner's physical key listener.
+                route_options = {"remember_redial": False} if named_dot_route else {}
                 outcome = await talk_to_dot(reader, writer, prepared.dot, phone=phone_keys,
-                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''))
+                                            words=READY_SPEECH.get(text_for_speech(words['asked']), b''),
+                                            **route_options)
                 _log(f'call={call_id} dot outcome={outcome}')
                 if outcome == 'hung_up':
                     termination_reason = 'caller_hung_up'
@@ -4566,14 +4613,36 @@ async def handle_call(
 
         idle_reprompted = False
         last_wait_word = time.monotonic()
+        quiet_since, quiet_asked = time.monotonic(), False
         while not hung_up.is_set():
             jobs = access.read()['jobs'] if access is not None and turn_brain is fast_agent else []
+            if jobs or getattr(code_entry, 'active', False):
+                quiet_since = time.monotonic()  # a running command or a code being typed is not a quiet line
+            quiet_action, quiet_wait = quiet_line_step(outgoing=not incoming, quiet_seconds=time.monotonic() - quiet_since,
+                                                       asked=quiet_asked, busy=bool(jobs) or getattr(code_entry, 'active', False))
+            if quiet_action in ('ask', 'hang_up') and recognized.empty():
+                words = QUIET_ASK_WORDS if quiet_action == 'ask' else QUIET_GOODBYE_WORDS
+                _log(f'call={call_id} quiet outgoing line: {quiet_action}')
+                await say(words)
+                pipeline.history.append({'role': 'assistant', 'content': words})
+                if turn_brain is fast_agent:
+                    fast_agent.history.append(('ассистент', words))
+                if quiet_action == 'hang_up':
+                    if not recognized.empty() and not hung_up.is_set():
+                        quiet_since, quiet_asked = time.monotonic(), False
+                        continue
+                    if not hung_up.is_set():
+                        termination_reason = 'outgoing_quiet_timeout'
+                    break
+                quiet_asked = True
+                continue
             get_text = asyncio.create_task(recognized.get())
             closed = asyncio.create_task(hung_up.wait())
             timed_out = False
             text = None
             try:
-                done, _ = await asyncio.wait((get_text, closed), timeout=6 if jobs else config.idle_timeout_seconds,
+                done, _ = await asyncio.wait((get_text, closed),
+                                              timeout=6 if jobs else quiet_wait if quiet_action == 'wait' else config.idle_timeout_seconds,
                                               return_when=asyncio.FIRST_COMPLETED)
                 if get_text not in done:
                     timed_out = not hung_up.is_set()
@@ -4599,6 +4668,8 @@ async def handle_call(
                 if answer or time.monotonic() - last_wait_word > 45:
                     last_wait_word = time.monotonic()
                 continue
+            if timed_out and quiet_action != 'legacy':
+                continue  # an outgoing call: quiet_line_step decides on the next pass
             if timed_out and not hung_up.is_set():
                 # No recognized speech is not an explicit request to hang up.
                 # Offer one recovery window, without lowering VAD thresholds,
@@ -4717,6 +4788,7 @@ async def handle_call(
                     hung_up, stop_playback, peer_fields=peer_fields,
                     fixed_answer=failure_answer)
                 if refusal:pipeline.history.append({'role':'assistant','content':failure_answer})
+            quiet_since, quiet_asked = time.monotonic(), False  # real speech was answered: count quiet from here
             if end_requested or closed_after_turn:
                 break
     except (asyncio.IncompleteReadError, ConnectionResetError):
@@ -4786,6 +4858,8 @@ async def handle_call(
         ended_fields = {'reason':termination_reason}
         if termination_reason == 'no_recognized_speech_timeout':
             ended_fields['reasonText']='Звонок завершён после переспроса: речь собеседника не удалось распознать.'
+        elif termination_reason == 'outgoing_quiet_timeout':
+            ended_fields['reasonText']='Собеседник замолчал: помощник спросил, здесь ли он, попрощался и завершил звонок.'
         await broker.emit(safe_event("ended", call_id, **ended_fields, **peer_fields))
         writer.close()
         try:
@@ -4886,12 +4960,16 @@ def hold_recognition(*, seconds: int = 120, timeout: float = 30,
 
 
 def hold_quietly(timeout: float) -> bool:
-    try:
-        hold_recognition(timeout=timeout)
-        return True
-    except Exception as error:
-        _log(f"recognition is not loaded ({type(error).__name__})")
-        return False
+    """A refused warm-up is retried once at once, so the call does not stay on the small model."""
+    for attempt in (1, 2):
+        try:
+            hold_recognition(timeout=timeout)
+            if attempt > 1:
+                _log(f"recognition loaded on attempt={attempt}")
+            return True
+        except Exception as error:
+            _log(f"recognition is not loaded attempt={attempt} ({warm_failure_detail(error)})")
+    return False
 
 
 async def recognition_answers(transcribe, sample: bytes) -> None:

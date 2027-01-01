@@ -1,3 +1,4 @@
+import {groupMemberPeer} from './dot-group-private.mjs';
 import {DOT_POLICY,OWNER,ROOM,RESERVED_ACCOUNTS} from './dot-policy.mjs';
 export {OWNER,ROOM};
 import {existsSync,readFileSync,writeFileSync,renameSync,mkdirSync} from 'node:fs';
@@ -34,29 +35,35 @@ export class DotRelay {
   this.busy=false;this.tail=Promise.resolve();
  }
  save(){mkdirSync(dirname(this.statePath),{recursive:true,mode:0o700});writeFileSync(this.statePath+'.tmp',JSON.stringify(this.state),{mode:0o600});renameSync(this.statePath+'.tmp',this.statePath);}
- allowed(e){return e.accountId===this.botAccountId&&e.peerId===(this.peerId||OWNER)&&(this.group?(e.private===false&&e.senderIsBot===false&&/^[1-9][0-9]*$/.test(e.senderId)):e.senderId===OWNER&&e.private===true)&&!e.out&&!e.isEdit&&!e.reconciliation&&typeof e.text==='string'&&(e.text.trim()||(Array.isArray(e.media)&&e.media.length>0&&e.media.length<=10))&&e.text.length<=16000&&/^\d+$/.test(e.messageId);}
+ privateMemberEvent(e){
+  return this.group&&this.memberPrivateEnabled===true&&e.private===true&&e.membershipVerified===true&&
+   e.senderIsBot===false&&groupMemberPeer(e.peerId)&&e.senderId===e.peerId;
+ }
+ allowed(e){return e.accountId===this.botAccountId&&(this.privateMemberEvent(e)||(e.peerId===(this.peerId||OWNER)&&
+  (this.group?(e.private===false&&e.senderIsBot===false&&/^[1-9][0-9]*$/.test(e.senderId)):e.senderId===OWNER&&e.private===true)))&&!e.out&&!e.isEdit&&!e.reconciliation&&typeof e.text==='string'&&(e.text.trim()||(Array.isArray(e.media)&&e.media.length>0&&e.media.length<=10))&&e.text.length<=16000&&/^\d+$/.test(e.messageId);}
  holdIncoming(e,reason){
   if(!this.allowed(e)||!['media_requires_review','format_requires_review'].includes(reason))return {status:'ignored'};
-  const id=this.botAccountId+':'+(this.peerId||OWNER)+':'+e.messageId;
+  const id=this.botAccountId+':'+e.peerId+':'+e.messageId;
   if(this.state.incoming[id])return {...this.state.incoming[id],duplicate:true};
   const record={status:reason,source:'telegram',text_hash:textHash(e.text),created:Date.now(),source_message_ids:e.source_message_ids||[e.messageId]};
   this.state.incoming[id]=record;this.save();return record;
  }
- replyTarget(replyTo){
+ replyTarget(replyTo,peer=this.peerId||OWNER){
   if(!/^[1-9][0-9]*$/.test(String(replyTo||'')))return null;
-  const ids=new Set();
+  const ids=new Set(),sourcePrefix=`${this.botAccountId}:${peer}:`;
   for(const [id,p] of Object.entries(this.state.mirror?.published||{}))
-   if(p.status==='accepted'&&p.receipts?.includes(String(replyTo)))ids.add(id);
-  const incoming=this.state.incoming[this.botAccountId+':'+(this.peerId||OWNER)+':'+replyTo];
+   if(p.status==='accepted'&&(p.peer_id??(this.peerId||OWNER))===peer&&p.receipts?.includes(String(replyTo)))ids.add(id);
+  const incoming=this.state.incoming[sourcePrefix+replyTo];
   if(incoming?.status==='accepted'&&incoming.echo)ids.add(incoming.echo);
-  for(const r of Object.values(this.state.incoming))if(r.source==='telegram'&&r.status==='accepted'&&r.echo&&r.source_message_ids?.includes(String(replyTo)))ids.add(r.echo);
+  for(const [key,r] of Object.entries(this.state.incoming))
+   if(key.startsWith(sourcePrefix)&&r.source==='telegram'&&r.status==='accepted'&&r.echo&&r.source_message_ids?.includes(String(replyTo)))ids.add(r.echo);
   const room=this.room||ROOM;const prefix=room+'~'+room+'~CalpicoMessage~';
   return ids.size===1&&[...ids][0].startsWith(prefix)?[...ids][0]:null;
  }
  async prepareReceive(e,resolveContext){
   const prepared=(this.prepareTail||Promise.resolve()).then(async()=>{
    if(!this.allowed(e))return {result:{status:'ignored'}};
-   if(e.replyTo&&!this.replyTarget(e.replyTo))e.replyContext=await resolveContext(e.replyTo);
+   if(e.replyTo&&!this.replyTarget(e.replyTo,e.peerId))e.replyContext=await resolveContext(e.replyTo);
    // Do not await delivery here: the durable admission queue owns that order.
    return {result:this.receive(e)};
   });
@@ -65,15 +72,17 @@ export class DotRelay {
  }
  async receive(e){
   if(!this.allowed(e))return {status:'ignored'};
-  const id=this.botAccountId+':'+(this.peerId||OWNER)+':'+e.messageId;
+  const id=this.botAccountId+':'+e.peerId+':'+e.messageId;
   if(e.entities?.some(entity=>entity.type==='unsupported')){
    if(this.state.incoming[id])return {...this.state.incoming[id],duplicate:true};
    const record={status:'format_requires_review',source:'telegram',text_hash:textHash(e.text),format_hash:textHash(JSON.stringify(e.entities)),created:Date.now(),source_message_ids:e.source_message_ids||[e.messageId]};
    this.state.incoming[id]=record;this.save();return record;
   }
+  const privateMember=this.privateMemberEvent(e);
+  if(privateMember&&!await this.checkPrivateMember(e.peerId))return {status:'ignored'};
   const providerReplyTo=e.replyTo?String(e.replyTo):null;
   if(providerReplyTo&&!/^[1-9][0-9]*$/.test(providerReplyTo))return {status:'invalid_reply'};
-  const target=providerReplyTo?this.replyTarget(providerReplyTo):null;
+  const target=providerReplyTo?this.replyTarget(providerReplyTo,e.peerId):null;
   let text=e.text;
   if(providerReplyTo&&!target){
    const quote=typeof e.replyContext==='string'&&e.replyContext.length<=1600?e.replyContext:'[Контекст недоступен или скрыт]';
@@ -83,6 +92,7 @@ export class DotRelay {
   const entities=(e.entities||[]).map(entity=>({...entity,offset:entity.offset+text.length-e.text.length}));
   return this.admit(id,text,'telegram',
    {provider_reply_to:providerReplyTo,reply_to_main:target,original_text_hash:textHash(e.text),media:e.media||[],source_message_ids:e.source_message_ids||[e.messageId],grouped_id:e.grouped_id||null,
+    ...(privateMember?{private_member:true,delivery_peer_id:e.peerId}:{}),
     ...(Object.hasOwn(e,'topicId')?{topic_id:e.topicId}:{}),
     ...(entities.length?{format_hash:textHash(JSON.stringify(entities))}:{}),
     ...(providerReplyTo&&!target?{reply_context_hash:textHash(e.replyContext||''),reply_mode:'quoted_context'}:target?{reply_mode:'native'}:{})},entities);

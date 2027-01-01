@@ -1,0 +1,10 @@
+CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,PRIMARY KEY(user_id,id));
+CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,body TEXT,direction TEXT,received_at REAL,provider_reply_to TEXT,deleted_at REAL,PRIMARY KEY(user_id,source,message_id));
+CREATE TABLE task_mandate_draft_claims(user_id TEXT,draft_id TEXT,mandate_id TEXT,operation_id TEXT,qualification_id TEXT,operation_hash TEXT,binding_hash TEXT);
+CREATE TABLE task_mandates(user_id TEXT,id TEXT,task_id TEXT,actor_id TEXT,account_ref TEXT,channel TEXT,version INTEGER);
+CREATE TABLE task_mandate_operations(user_id TEXT,mandate_id TEXT,operation_id TEXT,mandate_version INTEGER,operation_hash TEXT,operation_json TEXT,status TEXT);
+CREATE TABLE task_contact_qualifications(user_id TEXT,id TEXT,project_id TEXT,catalog_contact_id TEXT,catalog_namespace TEXT,catalog_record_id TEXT,binding_hash TEXT,account_ref TEXT,provider TEXT,conversation_id TEXT,peer_id TEXT);
+CREATE TABLE drafts(user_id TEXT,id TEXT,conversation_id TEXT,body TEXT,status TEXT,delivery_state TEXT,outbox_receipt TEXT);
+INSERT INTO conversations VALUES ('fixture-owner','fixture-chat','max','max:fixture','peer');
+INSERT INTO messages VALUES ('fixture-owner','max','fixture-in','fixture-chat','reply','incoming',123,'99',NULL);
+INSERT INTO messages VALUES ('fixture-owner','max','max:fixture|peer:99','fixture-chat','fictional outgoing body','outgoing',122,'',NULL);

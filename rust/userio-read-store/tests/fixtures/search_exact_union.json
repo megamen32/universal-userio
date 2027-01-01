@@ -1,0 +1,31 @@
+{
+  "buckets": [
+    {"name":"all","source":null,"account":null,"ids":null,
+     "body":[[104,12],[102,10],[101,10],[109,9],[113,null]],
+     "attachment":[[105,13],[104,12],[103,11],[101,10]],
+     "pages":[
+       {"limit":200,"offset":0,"expected":[105,104,103,102,101,109,113]},
+       {"limit":2,"offset":0,"expected":[105,104]},
+       {"limit":2,"offset":2,"expected":[103,102]},
+       {"limit":2,"offset":4,"expected":[101,109]},
+       {"limit":2,"offset":6,"expected":[113]},
+       {"limit":2,"offset":7,"expected":[]},
+       {"limit":1,"offset":3,"expected":[102]},
+       {"limit":1,"offset":4,"expected":[101]}
+     ]},
+    {"name":"same account/chat","source":"telegram","account":"telegram:10","ids":["same"],
+     "body":[[102,10],[101,10],[109,9],[113,null]],
+     "attachment":[[101,10]],
+     "pages":[
+       {"limit":200,"offset":0,"expected":[102,101,109,113]},
+       {"limit":2,"offset":1,"expected":[101,109]},
+       {"limit":2,"offset":3,"expected":[113]}
+     ]},
+    {"name":"mail","source":"mail","account":null,"ids":null,
+     "body":[[104,12]],"attachment":[[104,12]],
+     "pages":[
+       {"limit":1,"offset":0,"expected":[104]},
+       {"limit":1,"offset":1,"expected":[]}
+     ]}
+  ]
+}

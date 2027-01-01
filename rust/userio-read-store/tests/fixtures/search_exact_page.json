@@ -1,0 +1,11 @@
+[
+  {"name":"same-account-newest-tie","owner":"fixture-a","source":"telegram","account":"telegram:10","ids":null,"tokens":["alpha","be"],"limit":1,"offset":0,"expected":[[102,"same",12,"m12",10.0,"telegram","telegram:10"]]},
+  {"name":"same-account-next-tie","owner":"fixture-a","source":"telegram","account":"telegram:10","ids":null,"tokens":["alpha","be"],"limit":1,"offset":1,"expected":[[101,"same",11,"m11",10.0,"telegram","telegram:10"]]},
+  {"name":"same-account-exhausted","owner":"fixture-a","source":"telegram","account":"telegram:10","ids":null,"tokens":["alpha","be"],"limit":1,"offset":2,"expected":[]},
+  {"name":"literal-account","owner":"fixture-a","source":"telegram","account":"telegram%3A10","ids":null,"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[]},
+  {"name":"mail-family","owner":"fixture-a","source":"mail","account":null,"ids":null,"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[[104,"mailbox",14,"m14",12.0,"gmail:fixture","gmail:fixture"]]},
+  {"name":"matrix-family","owner":"fixture-a","source":"matrix","account":null,"ids":null,"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[[105,"matrix",15,"m15",13.0,"matrix:fixture","matrix:fixture"]]},
+  {"name":"selected-conversation","owner":"fixture-a","source":"telegram","account":null,"ids":["other"],"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[[103,"other",13,"m13",11.0,"telegram","telegram:20"]]},
+  {"name":"owner-scope","owner":"fixture-a","source":null,"account":null,"ids":null,"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[[105,"matrix",15,"m15",13.0,"matrix:fixture","matrix:fixture"],[104,"mailbox",14,"m14",12.0,"gmail:fixture","gmail:fixture"],[103,"other",13,"m13",11.0,"telegram","telegram:20"],[102,"same",12,"m12",10.0,"telegram","telegram:10"],[101,"same",11,"m11",10.0,"telegram","telegram:10"]]},
+  {"name":"foreign-owner-explicit-scope","owner":"fixture-b","source":"telegram","account":"telegram:10","ids":["same"],"tokens":["alpha","be"],"limit":5,"offset":0,"expected":[[108,"same",18,"foreign",999.0,"telegram","telegram:10"]]}
+]

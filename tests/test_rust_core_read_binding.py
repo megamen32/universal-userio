@@ -25,6 +25,17 @@ class Connector:
         self.calls.append(request)
         return {"version":1,"request_id":request["request_id"],"ok":True,"result":self.case["result"]}
 
+def with_discovery_projection(evaluate):
+    """The synthetic read-result fixture supplies a separate valid discovery reply."""
+    def selected(raw):
+        request=json.loads(raw)
+        if request["operation"]=="connector.normalize_capabilities":
+            values=request["input"]["capabilities"]
+            return json.dumps({"version":1,"request_id":request["request_id"],"ok":True,
+                               "result":{"valid":True,"capabilities":sorted(set(values))}}).encode()
+        return evaluate(raw)
+    return selected
+
 def registry(monkeypatch, case, evaluate, mode="rust"):
     connector = Connector(case)
     monkeypatch.setenv(ENV, mode)
@@ -55,7 +66,7 @@ def test_selected_binder_through_registry(monkeypatch, case):
         assert req == {"version":1,"request_id":req["request_id"],"operation":op,"input":expected}
         seen.append(req)
         return json.dumps(envelope(req, case["valid"])).encode()
-    reg, connector = registry(monkeypatch, case, evaluate)
+    reg, connector = registry(monkeypatch, case, with_discovery_projection(evaluate))
     if case["valid"]:
         assert call(reg,case) is case["result"]
     else:
@@ -82,34 +93,57 @@ def test_native_reject_or_failure_never_falls_back(monkeypatch, failure):
         if failure == "nonbool": data["result"]["valid"] = 1
         if failure == "error": data = {"version":1,"request_id":req["request_id"],"ok":False,"error":{"code":"PRIVATE"}}
         return json.dumps(data).encode()
-    reg, connector = registry(monkeypatch, VALID, evaluate)
+    reg, connector = registry(monkeypatch, VALID, with_discovery_projection(evaluate))
     with pytest.raises(ConnectorError,match="^unknown$"):
         call(reg,VALID)
     assert len(connector.calls) == 1
 
-def test_default_python_and_explicit_python_never_import_binding(monkeypatch):
+def test_explicit_python_rollback_does_not_require_binding(monkeypatch):
     def fail(_): raise AssertionError("native not selected")
-    for mode in ("python",None):
-        reg,connector = registry(monkeypatch, VALID, fail, mode or "python")
-        if mode is None:
-            monkeypatch.delenv(ENV)
-            reg = ConnectorRegistry.from_environment({"fixture":lambda *_:connector})
-        assert call(reg,VALID) is VALID["result"]
+    _, connector = registry(monkeypatch, VALID, fail, "python")
+    monkeypatch.setitem(sys.modules, MODULE, None)
+    reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
+    assert call(reg, VALID) is VALID["result"]
     assert len(connector.calls) == 1
 
-def test_missing_or_invalid_explicit_binding_fails_before_connector(monkeypatch):
-    monkeypatch.setenv("USERIO_CONNECTORS_V1","[]")
-    monkeypatch.setenv(ENV,"rust")
-    monkeypatch.setitem(sys.modules,MODULE,None)
-    with pytest.raises(RuntimeError,match="rust_core_binding_unavailable"):
+
+def test_absent_mode_selects_rust_through_registry(monkeypatch):
+    seen = []
+
+    def evaluate(raw):
+        req = json.loads(raw)
+        seen.append(req["operation"])
+        return json.dumps(envelope(req, True)).encode()
+
+    _, connector = registry(monkeypatch, VALID, with_discovery_projection(evaluate))
+    monkeypatch.delenv(ENV)
+    reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
+    assert call(reg, VALID) is VALID["result"]
+    assert seen == ["read.validate_one"]
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize("mode", [None, "rust"])
+def test_missing_default_or_explicit_rust_binding_fails_before_connector(monkeypatch, mode):
+    monkeypatch.setenv("USERIO_CONNECTORS_V1", "[]")
+    if mode is None:
+        monkeypatch.delenv(ENV)
+    else:
+        monkeypatch.setenv(ENV, mode)
+    monkeypatch.setitem(sys.modules, MODULE, None)
+    with pytest.raises(RuntimeError, match="rust_core_binding_unavailable"):
         ConnectorRegistry.from_environment()
-    monkeypatch.setenv(ENV,"typo")
-    with pytest.raises(ValueError,match="invalid_core_read_validation"):
+
+
+def test_invalid_mode_is_not_a_fallback(monkeypatch):
+    monkeypatch.setenv("USERIO_CONNECTORS_V1", "[]")
+    monkeypatch.setenv(ENV, "typo")
+    with pytest.raises(ValueError, match="invalid_core_read_validation"):
         ConnectorRegistry.from_environment()
 
 def test_owner_scope_and_history_unsupported_stay_outside_binding(monkeypatch):
     def fail(_): raise AssertionError("not a validation request")
-    reg,connector=registry(monkeypatch,VALID,fail)
+    reg,connector=registry(monkeypatch,VALID,with_discovery_projection(fail))
     with pytest.raises(ConnectorError,match="unavailable"):
         call(reg,VALID,user="foreign")
     assert connector.calls==[]
@@ -123,7 +157,9 @@ def test_actual_native_extension_when_explicitly_requested(monkeypatch):
         pytest.skip("native extension build gate not requested")
     import _userio_core
     for case in CASES:
-        reg,_ = registry(monkeypatch,case,_userio_core.evaluate)
+        _, connector = registry(monkeypatch, case, _userio_core.evaluate)
+        monkeypatch.delenv(ENV)
+        reg = ConnectorRegistry.from_environment({"fixture": lambda *_: connector})
         if case["valid"]:
             assert call(reg,case) is case["result"]
         else:
@@ -154,7 +190,7 @@ def test_public_mcp_scope_before_native_validation(monkeypatch,tmp_path):
     monkeypatch.setenv(ENV,"rust")
     monkeypatch.setenv("USERIO_CONNECTORS_V1",json.dumps([
         {"user_id":owner,"account_ref":account,"adapter":"fixture"}]))
-    monkeypatch.setitem(sys.modules,MODULE,SimpleNamespace(evaluate=evaluate))
+    monkeypatch.setitem(sys.modules,MODULE,SimpleNamespace(evaluate=with_discovery_projection(evaluate)))
     service.connector_registry=ConnectorRegistry.from_environment({"fixture":lambda *_:connector})
     denied=UserPrincipal(owner,"qa","user",messenger_accounts=("another",),
         messenger_grants=({"account_ref":"another","access":"read_only","chats":None},))
@@ -174,7 +210,7 @@ def test_selection_frozen_and_non_json_rejected(monkeypatch):
         req=json.loads(raw)
         seen.append(req)
         return json.dumps(envelope(req,False)).encode()
-    reg,connector=registry(monkeypatch,VALID,evaluate)
+    reg,connector=registry(monkeypatch,VALID,with_discovery_projection(evaluate))
     monkeypatch.setenv(ENV,"python")
     with pytest.raises(ConnectorError,match="^unknown$"):
         call(reg,VALID)
@@ -196,3 +232,153 @@ def test_actual_native_shared_command_fixtures_when_explicitly_requested():
     for request,expected in rows:
         result=json.loads(_userio_core.evaluate(json.dumps(request,ensure_ascii=False).encode()))
         assert result==expected, request["request_id"]
+
+
+# Include actual question dispatch in the existing compiled-extension gate;
+# the runtime fixture uses only temporary SQLite and no provider effects.
+from test_question_runtime_adapter import context as question_context, check_actual_acquire_uses_selected_core, check_actual_completion_uses_selected_core
+
+
+def test_compiled_question_acquire_dispatch(question_context):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    check_actual_acquire_uses_selected_core(question_context, _userio_core.evaluate)
+
+def test_compiled_question_completion_dispatch(question_context):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    check_actual_completion_uses_selected_core(question_context, _userio_core.evaluate)
+
+def test_compiled_attachment_presentation_dispatch(tmp_path, monkeypatch):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_mcp_files import check_actual_attachment_presentation, check_attachment_presentation_matrix
+    check_attachment_presentation_matrix(_userio_core.evaluate)
+    check_actual_attachment_presentation(tmp_path, monkeypatch, _userio_core.evaluate)
+
+def test_actual_native_live_history_identity_when_explicit_gate(tmp_path, monkeypatch):
+    import os
+    from universal_userio.connector_live_history import unique_live_history_ids
+    from test_live_history_identity_core import ALIASES, ACCOUNT, SEED, fixture_rows, world
+    if os.environ.get('USERIO_TEST_NATIVE_CORE') != '1':
+        pytest.skip('native extension build gate not requested')
+    import _userio_core
+    for row in fixture_rows():
+        assert unique_live_history_ids(row['identities'], evaluator=_userio_core.evaluate) is row['valid']
+    store, api, chat, connector = world(tmp_path, monkeypatch, ALIASES, evaluator=_userio_core.evaluate)
+    try:
+        with pytest.raises(ValueError, match='invalid_provider_history'):
+            api.history(ACCOUNT, chat, limit=2, refresh=True)
+        assert len(connector.calls) == 1
+        assert [row[0] for row in store._connection.execute('SELECT message_id FROM messages')] == [SEED]
+    finally:
+        store.close()
+
+def test_compiled_collect_result_page(tmp_path, monkeypatch):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_collect import check_collect_result_page
+    check_collect_result_page(tmp_path, monkeypatch, _userio_core.evaluate)
+
+
+def test_actual_native_read_error_classification_when_explicit_gate():
+    import os
+    if os.environ.get('USERIO_TEST_NATIVE_CORE') != '1':
+        pytest.skip('native extension build gate not requested')
+    import _userio_core
+    from test_connector_read_error_core import Connector as ErrorConnector, fixture_rows
+    for row in fixture_rows():
+        request = {'version':1,'request_id':row['id'],'operation':'read.normalize_error','input':row['input']}
+        response = json.loads(_userio_core.evaluate(json.dumps(request).encode()))
+        assert response == {'version':1,'request_id':row['id'],'ok':True,'result':row['expected']}
+        connector = ErrorConnector(row['input'])
+        registry = ConnectorRegistry({('user','account'):[connector]},read_evaluator=_userio_core.evaluate)
+        with pytest.raises(ConnectorError) as error:
+            registry.read('user','account',{'chat_id':'fixture'})
+        assert {'code':str(error.value),'effect':error.value.effect} == row['expected']
+        assert len(connector.calls) == 1
+
+
+def test_actual_native_chat_list_summary_when_explicit_gate(tmp_path,monkeypatch):
+    import os
+    if os.environ.get('USERIO_TEST_NATIVE_CORE') != '1':
+        pytest.skip('native extension build gate not requested')
+    import _userio_core
+    from test_chatgpt_read_summary_core import Cdp, fixture_rows, web_fixture
+    from universal_userio.adapters import ChatGPTCDPChannelAdapter
+    from universal_userio.store import SQLiteUserIOStore
+    for row in fixture_rows():
+        request = {'version':1,'request_id':row['id'],'operation':'read.project_chat_summary','input':row['input']}
+        assert json.loads(_userio_core.evaluate(json.dumps(request).encode())) == {
+            'version':1,'request_id':row['id'],'ok':True,'result':row['result']}
+    store = SQLiteUserIOStore(tmp_path/'state.sqlite')
+    store._core_read_evaluator = _userio_core.evaluate
+    try:
+        adapter = ChatGPTCDPChannelAdapter(store,None,store.owner().user_id,
+                                          client=Cdp([{'chatRef':'opaque_ref','preview':'😀'*501,'unread':True}]))
+        assert adapter.list()[0]['last_message_snippet'] == '😀'*500
+        web,calls,cache = web_fixture(store,monkeypatch,[{'id':{'foreign':'id'}}])
+        with pytest.raises(RuntimeError,match='chat identity'):
+            web.list()
+        assert len(calls) == 1 and cache == {}
+    finally:
+        store.close()
+
+
+
+def test_actual_native_registered_http_display_metadata(tmp_path):
+    import os
+    if os.environ.get('USERIO_TEST_NATIVE_CORE') != '1':
+        pytest.skip('native extension build gate not requested')
+    import _userio_core
+    from test_http_api_max_attachments import check_other_registered_provider_http_metadata_and_raw
+    from universal_userio.http_api import _project_attachment_metadata
+    check_other_registered_provider_http_metadata_and_raw(tmp_path,_userio_core.evaluate)
+    for metadata in [
+        {'filename':'файл.txt','content_type':'text/plain','size':0,'provider_url':'discard'},
+        {'filename':'','content_type':'','size':2**100},
+        {'filename':'file','content_type':'text/plain','size':True},
+        {'filename':'file','content_type':'text/plain','size':-1},
+        {'filename':['file'],'content_type':'text/plain','size':1},
+        {'filename':'file','content_type':None,'size':1},
+    ]:
+        assert _project_attachment_metadata(metadata,evaluator=_userio_core.evaluate) == _project_attachment_metadata(metadata)
+
+
+def test_compiled_mail_display_through_actual_gmail_ingress(tmp_path, monkeypatch):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_mail_display_core import check_actual_mail_display
+    check_actual_mail_display(tmp_path, monkeypatch, _userio_core.evaluate)
+
+
+def test_compiled_stored_chat_fields_list_consumers(tmp_path, monkeypatch):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_stored_chat_fields_core import check_stored_chat_fields_consumers
+    check_stored_chat_fields_consumers(tmp_path, monkeypatch, _userio_core.evaluate)
+
+
+def test_compiled_archive_timeline_actual_consumer(monkeypatch):
+    import os
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    import _userio_core
+    from test_archive_timeline_core import ArchiveTimelineCore
+    from universal_userio.voice import agentcall_recording_transcribe as timeline
+    fixture = ArchiveTimelineCore()
+    fixture.setUp()
+    monkeypatch.setattr(timeline, "_timeline_read_evaluator", lambda: _userio_core.evaluate)
+    assert timeline.timeline_rows(fixture.tracks) == fixture.expected

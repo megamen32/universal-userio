@@ -8,10 +8,11 @@ on:
       - 'src/universal_userio/static/landing.html'
       - 'web/universal-userio-web/**'
       - '.github/workflows/deep-link-browser.yml'
-
 permissions:
   contents: read
-
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   deep-link:
     runs-on: ubuntu-latest

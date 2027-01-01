@@ -30,7 +30,7 @@ fn text(value: &e::TextWithEntities) -> &str {
     let e::TextWithEntities::Entities(value) = value; &value.text
 }
 
-fn poll(media: &e::MessageMedia) -> Option<Value> {
+pub(crate) fn poll(media: &e::MessageMedia) -> Option<Value> {
     let e::MessageMedia::Poll(media) = media else { return None };
     let e::Poll::Poll(poll) = &media.poll;
     let e::PollResults::Results(results) = &media.results;

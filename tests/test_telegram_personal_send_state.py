@@ -12,6 +12,7 @@ import io
 import json
 import urllib.error
 
+from account_bindings import enroll
 from connector_probe import reachable_probe
 from universal_userio.adapters import TelegramConnectorRefused, TelegramQrHttpOutbox
 from universal_userio.contracts import InboxMessage
@@ -43,6 +44,7 @@ def _http_error(status: int, body: dict):
 def _service(tmp_path, outbox) -> tuple[UserIOService, str]:
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     service = UserIOService(store, Generator(), RecordingOutbox(), telegram_outbox=outbox)
+    enroll(store, "telegram:540308572", "telegram")
     message = InboxMessage("telegram", "telegram:540308572|8810909089:7", "Менеджер",
                            "встреча закончилась", 1.0, peer_id="8810909089")
     conversation_id, _ = service.receive(message, route_id="telegram", account_ref="telegram:540308572")

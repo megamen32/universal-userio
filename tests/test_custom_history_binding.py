@@ -1,4 +1,5 @@
 """Legacy injected history provider stays available through capability routing."""
+from account_bindings import bind_messenger
 import json
 import os
 import signal
@@ -26,7 +27,7 @@ def test_injected_provider_uses_registry(tmp_path):
         operations={'history'}
         def history(self,**kwargs):return {'messages':[],'next_cursor':'','partial':True}
         def import_projection(self,*args,**kwargs):raise AssertionError('empty page')
-    service.messenger_providers['matrix:fixture']=Provider()
+    bind_messenger(service, 'matrix:fixture', Provider())
     calls=[]; original=service.connector_registry.execute
     def execute(*args,**kwargs):calls.append(args[2]);return original(*args,**kwargs)
     service.connector_registry.execute=execute
@@ -69,7 +70,8 @@ def build(env):
   def import_projection(self,projection,**kw):
    effect('import:'+kw['peer_id'])
    if mode=='import_error': raise ValueError('custom_import_failure')
- s.messenger_providers[ref]=Provider()
+ from universal_userio.account_binding import bind_messenger as _bind
+ _bind(s,ref,Provider())
  if mode in ('refusal','bad_v1'):
   class Connector:
    def capabilities(self): return ['history.refresh']

@@ -1,0 +1,201 @@
+[
+  {
+    "id": "owner",
+    "caps": {
+      "read": true,
+      "send": true,
+      "download": true
+    },
+    "read_only": false,
+    "body": {
+      "accounts": [
+        {
+          "id": "gmail-alias",
+          "provider": "gmail",
+          "display_name": "Fixture mail",
+          "capabilities": [
+            "read",
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "gmail:alias",
+          "last_message_at": 19.0
+        },
+        {
+          "id": "sms:fixture",
+          "provider": "sms",
+          "display_name": "Fixture device",
+          "capabilities": [
+            "read",
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": false,
+          "disconnect_reason": "Общее подключение, управляемое сервером",
+          "transport": "native",
+          "source": "sms",
+          "last_message_at": null
+        },
+        {
+          "id": "telegram:a",
+          "provider": "telegram",
+          "display_name": "Telegram A",
+          "capabilities": [
+            "read",
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "telegram",
+          "last_message_at": 15.0
+        },
+        {
+          "id": "telegram:b",
+          "provider": "telegram",
+          "display_name": "Telegram B",
+          "capabilities": [
+            "read"
+          ],
+          "enabled": false,
+          "can_disconnect": false,
+          "disconnect_reason": "Для этого типа подключения безопасное отключение не настроено",
+          "source": "telegram",
+          "last_message_at": 30.0
+        }
+      ]
+    }
+  },
+  {
+    "id": "read-disabled",
+    "caps": {
+      "read": false,
+      "send": true,
+      "download": false
+    },
+    "read_only": false,
+    "body": {
+      "accounts": [
+        {
+          "id": "gmail-alias",
+          "provider": "gmail",
+          "display_name": "Fixture mail",
+          "capabilities": [
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "gmail:alias",
+          "last_message_at": 19.0
+        },
+        {
+          "id": "sms:fixture",
+          "provider": "sms",
+          "display_name": "Fixture device",
+          "capabilities": [
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": false,
+          "disconnect_reason": "Общее подключение, управляемое сервером",
+          "transport": "native",
+          "source": "sms",
+          "last_message_at": null
+        },
+        {
+          "id": "telegram:a",
+          "provider": "telegram",
+          "display_name": "Telegram A",
+          "capabilities": [
+            "reply"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "telegram",
+          "last_message_at": 15.0
+        },
+        {
+          "id": "telegram:b",
+          "provider": "telegram",
+          "display_name": "Telegram B",
+          "capabilities": [],
+          "enabled": false,
+          "can_disconnect": false,
+          "disconnect_reason": "Для этого типа подключения безопасное отключение не настроено",
+          "source": "telegram",
+          "last_message_at": 30.0
+        }
+      ]
+    }
+  },
+  {
+    "id": "read-only",
+    "caps": {
+      "read": true,
+      "send": true,
+      "download": true
+    },
+    "read_only": true,
+    "body": {
+      "accounts": [
+        {
+          "id": "gmail-alias",
+          "provider": "gmail",
+          "display_name": "Fixture mail",
+          "capabilities": [
+            "read"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "gmail:alias",
+          "last_message_at": 19.0
+        },
+        {
+          "id": "sms:fixture",
+          "provider": "sms",
+          "display_name": "Fixture device",
+          "capabilities": [
+            "read"
+          ],
+          "enabled": true,
+          "can_disconnect": false,
+          "disconnect_reason": "Общее подключение, управляемое сервером",
+          "transport": "native",
+          "source": "sms",
+          "last_message_at": null
+        },
+        {
+          "id": "telegram:a",
+          "provider": "telegram",
+          "display_name": "Telegram A",
+          "capabilities": [
+            "read"
+          ],
+          "enabled": true,
+          "can_disconnect": true,
+          "disconnect_reason": "",
+          "source": "telegram",
+          "last_message_at": 15.0
+        },
+        {
+          "id": "telegram:b",
+          "provider": "telegram",
+          "display_name": "Telegram B",
+          "capabilities": [
+            "read"
+          ],
+          "enabled": false,
+          "can_disconnect": false,
+          "disconnect_reason": "Для этого типа подключения безопасное отключение не настроено",
+          "source": "telegram",
+          "last_message_at": 30.0
+        }
+      ]
+    }
+  }
+]

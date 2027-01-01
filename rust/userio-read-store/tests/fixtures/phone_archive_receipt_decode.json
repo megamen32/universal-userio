@@ -1,0 +1,132 @@
+[
+  {
+    "name": "valid",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": true
+  },
+  {
+    "name": "outer whitespace",
+    "raw": " \n{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}\t",
+    "expected": true
+  },
+  {
+    "name": "zero bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":0,\"published\":true}",
+    "expected": true
+  },
+  {
+    "name": "max bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":536870912,\"published\":true}",
+    "expected": true
+  },
+  {
+    "name": "overflow bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":536870913,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "negative bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":-1,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "boolean bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":true,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "float bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100.0,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "string bytes",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":\"100\",\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "unpublished",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":false}",
+    "expected": false
+  },
+  {
+    "name": "numeric published",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":1}",
+    "expected": false
+  },
+  {
+    "name": "wrong schema",
+    "raw": "{\"schema\":\"other\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "bad uuid",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"not-uuid\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "bad fingerprint",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "bad host",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"bad/path\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "empty owner",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "nested field",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":{\"nested\":\"fixture\"},\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}",
+    "expected": false
+  },
+  {
+    "name": "extra field",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true,\"unexpected\":\"x\"}",
+    "expected": false
+  },
+  {
+    "name": "missing field",
+    "raw": "{\"schema\": \"phone-archive-v1\", \"user_id\": \"fixture-owner\", \"account_ref\": \"fixture-account\", \"call_id\": \"01234567-89ab-cdef-0123-456789abcdef\", \"fingerprint\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"host\": \"fixture-host\", \"bytes\": 100, \"published\": true}",
+    "expected": false
+  },
+  {
+    "name": "legacy shape",
+    "raw": "{\"host\": \"fixture-host\", \"fingerprint\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+    "expected": false
+  },
+  {
+    "name": "duplicate same",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true,\"bytes\":100}",
+    "expected": false
+  },
+  {
+    "name": "duplicate unequal",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true,\"bytes\":0}",
+    "expected": false
+  },
+  {
+    "name": "escaped duplicate",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true, \"\\u0062ytes\":100}",
+    "expected": false
+  },
+  {
+    "name": "array",
+    "raw": "[]",
+    "expected": false
+  },
+  {
+    "name": "trailing object",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true}{}",
+    "expected": false
+  },
+  {
+    "name": "invalid syntax",
+    "raw": "{\"schema\":\"phone-archive-v1\",\"user_id\":\"fixture-owner\",\"account_ref\":\"fixture-account\",\"peer_ref\":\"fixture-peer\",\"call_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"fixture-host\",\"bytes\":100,\"published\":true",
+    "expected": false
+  }
+]

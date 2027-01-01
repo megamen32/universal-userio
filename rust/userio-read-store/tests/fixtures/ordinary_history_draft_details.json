@@ -1,0 +1,434 @@
+{
+  "max-group": [],
+  "empty": [],
+  "sms-detail": [
+    {
+      "id": "fixture-approved",
+      "body": "Exact approved reply",
+      "status": "approved",
+      "outbox_receipt": "fictional-receipt",
+      "created_at": 1.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": null,
+      "context_status": "unknown",
+      "sent": true
+    },
+    {
+      "id": "fixture-rejected",
+      "body": "Rejected reply",
+      "status": "rejected",
+      "outbox_receipt": "fictional-rejected",
+      "created_at": 1.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": null,
+      "context_status": "unknown",
+      "sent": false
+    },
+    {
+      "id": "fixture-expired",
+      "body": "Expired reply",
+      "status": "expired",
+      "outbox_receipt": "fictional-expired",
+      "created_at": 1.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": null,
+      "context_status": "unknown",
+      "sent": false
+    },
+    {
+      "id": "fixture-scheduled",
+      "body": "Scheduled draft",
+      "status": "approved",
+      "outbox_receipt": "",
+      "created_at": 2.0,
+      "sending_at": 1.25,
+      "delivery_state": "scheduled",
+      "delivery_attempts": 2,
+      "delivery_next_check_at": 3.0,
+      "delivery_last_checked_at": 2.25,
+      "delivery_reason": "fixture reason",
+      "delivery_evidence": {
+        "schedule": true
+      },
+      "delivery_history": [
+        {
+          "checked_at": 21.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 21",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 20.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 20",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 19.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 19",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 18.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 18",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 17.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 17",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 16.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 16",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 15.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 15",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 14.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 14",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 13.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 13",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 12.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 12",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 11.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 11",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 10.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 10",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 9.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 9",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 8.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 8",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 7.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 7",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 6.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 6",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 5.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 5",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 4.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 4",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 3.0,
+          "automatic": true,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 3",
+          "evidence": {
+            "fictional": true
+          }
+        },
+        {
+          "checked_at": 2.0,
+          "automatic": false,
+          "previous_status": "sending",
+          "previous_delivery_state": "unknown",
+          "new_status": "approved",
+          "new_delivery_state": "scheduled",
+          "resolution": "fixture",
+          "reason": "event 2",
+          "evidence": {
+            "fictional": true
+          }
+        }
+      ],
+      "reply_to": {
+        "source": "sms",
+        "message_id": "missing-anchor",
+        "body": "Earlier reply source",
+        "received_at": 1.0
+      },
+      "context_status": "stale",
+      "sent": false
+    },
+    {
+      "id": "fixture-uncertain",
+      "body": "Uncertain draft",
+      "status": "sending",
+      "outbox_receipt": "",
+      "created_at": 3.0,
+      "sending_at": 2.5,
+      "delivery_state": "unknown",
+      "delivery_attempts": 1,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": 3.0,
+      "delivery_reason": "fixture uncertain",
+      "delivery_evidence": [
+        1,
+        false
+      ],
+      "delivery_history": [],
+      "reply_to": null,
+      "context_status": "unknown",
+      "sent": false
+    },
+    {
+      "id": "fixture-fresh",
+      "body": "Fresh proposal",
+      "status": "proposed",
+      "outbox_receipt": "",
+      "created_at": 4000000000.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": null,
+      "context_status": "unknown",
+      "sent": false
+    }
+  ],
+  "history-alias": [
+    {
+      "id": "fixture-tg-draft",
+      "body": "Kept reply",
+      "status": "approved",
+      "outbox_receipt": "",
+      "created_at": 1.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": {
+        "source": "telegram",
+        "message_id": "a",
+        "body": "First",
+        "received_at": 10.0
+      },
+      "context_status": "current",
+      "sent": true
+    },
+    {
+      "id": "fixture-tg-stale",
+      "body": "Retained but stale",
+      "status": "rejected",
+      "outbox_receipt": "",
+      "created_at": 2.0,
+      "sending_at": null,
+      "delivery_state": "",
+      "delivery_attempts": 0,
+      "delivery_next_check_at": null,
+      "delivery_last_checked_at": null,
+      "delivery_reason": "",
+      "delivery_evidence": {},
+      "delivery_history": [],
+      "reply_to": {
+        "source": "telegram",
+        "message_id": "a",
+        "body": "Old text",
+        "received_at": 10.0
+      },
+      "context_status": "stale",
+      "sent": false
+    }
+  ],
+  "matrix-audio": []
+}

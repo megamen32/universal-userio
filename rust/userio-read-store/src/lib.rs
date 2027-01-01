@@ -1,0 +1,295 @@
+//! Candidate read-side SQLite effect layer for the standalone Rust UserIO
+//! service. No listeners, credentials, provider operations, or write authority.
+//! Authentication/capability admission remains outside this crate until an
+//! exact service principal adapter is implemented and reviewed.
+
+use rusqlite::{Connection, OpenFlags};
+use std::{path::Path, time::Duration};
+
+mod accounts;
+mod conversation_identity;
+mod conversations;
+// Private primary MCP stored list body, no authority or route activation.
+#[allow(dead_code)]
+mod mcp_channels_list;
+// Private inbox page and exact association absence proof only.
+#[allow(dead_code)]
+mod mcp_inbox_list;
+mod cursor_reads;
+mod message_history;
+mod message_reads;
+// Next-release captured VK read projection, no dispatcher or authority.
+#[allow(dead_code)]
+mod vk_captured_adapter;
+#[allow(dead_code)]
+mod sms_read_adapter;
+#[allow(dead_code)]
+mod sms_read_sdk_bridge;
+#[allow(dead_code)]
+mod vk_connector_v1_bridge;
+// Private ordinary stored history selection; no complete detail route or authority.
+#[allow(dead_code)]
+mod ordinary_stored_history;
+mod owner_read_service;
+mod owner_read_router;
+// Private binding-independent public account effect; no provider authority.
+#[allow(dead_code)]
+mod owner_account_read_effects;
+// Private release identity projection, awaiting trusted startup/admission.
+#[allow(dead_code)]
+mod runtime_identity;
+// Private startup file adapter; no actual runtime composition.
+#[allow(dead_code)]
+mod runtime_identity_file;
+// Private request composition; no public listener or authority adapter.
+#[allow(dead_code)]
+mod private_read_http;
+// Private target parser; no listener or request admission wiring.
+#[allow(dead_code)]
+mod private_read_target;
+// Private non-authority OAuth discovery and response bytes; no route.
+#[allow(dead_code)]
+mod oauth_public_response;
+// Pure post-verification web-session projection; no parser, hash or admission.
+#[allow(dead_code)]
+mod web_session_projection;
+// Synthetic parser candidate only; native verification pending.
+#[cfg(test)]
+mod web_session_cookie;
+// Unactivated bridge transaction plan, no consume or session creation.
+#[allow(dead_code)]
+mod web_ticket_redemption_plan;
+// Unactivated pure authorization-code exchange eligibility/consume plan.
+#[allow(dead_code)]
+mod oauth_code_exchange_plan;
+#[cfg(test)]
+mod oauth_client_read_fixture_tests;
+// Private verified direct owner facts; no credential boundary or listener.
+#[allow(dead_code)]
+mod verified_read_admission;
+// Test-only logout/named token revocation oracle, no writes.
+#[cfg(test)]
+mod private_revocation_plan_contract;
+// Unactivated pure OAuth refresh lifecycle plan.
+#[allow(dead_code)]
+mod oauth_refresh_plan;
+// Private lexical normalization only; no verified authority or listener.
+#[allow(dead_code)]
+mod bearer_header_text;
+// Private stage ordering only; actual trusted adapters remain mandatory.
+#[allow(dead_code)]
+mod principal_resolution;
+// Private configured credential comparison in the authority-owned crate.
+#[allow(dead_code)]
+mod configured_auth_match;
+// Private planning only; no verified visitor adapter or admission.
+#[allow(dead_code)]
+mod anonymous_visitor_plan;
+// Unactivated stored bearer verification and shared digest.
+#[allow(dead_code)]
+mod private_token_digest;
+// Test-only pure issuance/transaction receipt oracle, no actual write.
+#[cfg(test)]
+mod private_issuance_plan_contract;
+#[allow(dead_code)]
+mod private_stored_token;
+// Private password comparison only; no verified authority or login effects.
+#[allow(dead_code)]
+mod password_verification;
+// Private consent-binding checks only, no action/route activation.
+#[allow(dead_code)]
+mod question_consent_binding;
+// Private OAuth display/preflight plans, no authorization or effects.
+#[allow(dead_code)]
+mod oauth_consent_preflight;
+// Private raw request composition; no public listener or credential admission.
+#[allow(dead_code)]
+mod verified_raw_read;
+// Private composition of already-opened read dependencies and verified facts.
+#[allow(dead_code)]
+mod private_read_service;
+// Existing incoming profile-share display metadata only, no grant authority.
+#[allow(dead_code)]
+mod profile_share_metadata;
+// Private concrete list/accounts effects, no phone or public listener.
+#[allow(dead_code)]
+mod concrete_owner_read_service;
+// Pure workspace policy response; trusted snapshot adapter remains absent.
+#[allow(dead_code)]
+mod workspace_chat_policy;
+// Private scoped workspace policy reader, no AI or listener authority.
+#[allow(dead_code)]
+mod workspace_chat_policy_reader;
+// Explicit startup configuration only; not a readiness or authority adapter.
+#[allow(dead_code)]
+mod read_startup_config;
+// Uncalled process-selected non-secret startup inputs, not authority.
+#[allow(dead_code)]
+mod read_process_startup;
+// Pure reported read-core prerequisites; never a readiness transition.
+#[allow(dead_code)]
+mod core_read_dependency_plan;
+// Metadata-only required core read schema facts on a read-only connection.
+#[allow(dead_code)]
+mod core_read_schema;
+// Private startup dependency opening; no readiness or listener transition.
+#[allow(dead_code)]
+mod read_startup_dependencies;
+// Internal already-admitted search routing metadata read.
+#[allow(dead_code)]
+mod search_routing;
+// Private indexed text-only candidate page, no final result or fallback.
+#[allow(dead_code)]
+mod search_exact_page;
+// Private authorized indexed attachment arm; never a public search route.
+#[allow(dead_code)]
+mod search_attachment_exact;
+// Synthetic one-snapshot UNION/paging oracle; excluded from runtime.
+#[cfg(test)]
+mod search_exact_union_contract;
+// Private live scoped display reread; term/timestamp revalidation required.
+#[allow(dead_code)]
+mod search_final_rows;
+// Private exact live text revalidation; trusted normalizer still required.
+#[allow(dead_code)]
+mod search_exact_revalidation;
+// Private bounded scoped fuzzy candidate pages; no search route.
+#[allow(dead_code)]
+mod search_fuzzy_page;
+#[allow(dead_code)]
+mod search_fuzzy_deadline;
+#[allow(dead_code)]
+mod search_fuzzy_revalidation;
+#[allow(dead_code)]
+mod search_coverage_projection;
+// Private search request parameters; unsupported match modes remain refused.
+#[allow(dead_code)]
+mod search_request_params;
+// Private exact text-only search composition, no public route or fallback.
+#[allow(dead_code)]
+mod search_exact_composition;
+#[allow(dead_code)]
+mod search_private_entry;
+#[cfg(test)]
+mod search_exact_bench;
+// Private already-admitted owner list read effects.
+#[allow(dead_code)]
+mod owner_list_read_effects;
+// Private context preference projection; trusted runtime model facts still required.
+#[allow(dead_code)]
+mod owner_context_preference;
+// Public label startup snapshot only; no model, environment or credential access.
+#[allow(dead_code)]
+mod context_model_labels;
+mod phone_history_legacy_policy;
+mod draft_expiry_effect;
+// Disposable draft edit composition is a synthetic test only.
+#[cfg(test)]
+mod draft_edit_effect;
+// Disposable test-only distinct DELETE, never a production writer.
+#[cfg(test)]
+mod draft_delete_contract;
+// Private pending list projection after separate verified owner-wide expiry.
+#[allow(dead_code)]
+mod pending_draft_list;
+// Private poll observation effect; no writable runtime composition.
+#[allow(dead_code)]
+mod poll_observation_effect;
+mod call_audio_projection;
+// Private phone audio eligibility and archive metadata; no recording availability.
+#[allow(dead_code)]
+mod phone_audio_candidate;
+#[allow(dead_code)]
+mod phone_archive_manifest;
+#[allow(dead_code)]
+mod phone_archive_receipt;
+#[allow(dead_code)]
+mod phone_archive_receipt_decoder;
+#[allow(dead_code)]
+mod phone_archive_claim_decoder;
+mod phone_history_response;
+mod phone_history_handler;
+mod phone_history_admission;
+mod read_state_effect;
+mod read_contract;
+pub use conversation_identity::ConversationIdentity;
+pub use cursor_reads::ReadCursor;
+
+/// An already-admitted owner, not a credential and not a new auth mechanism.
+/// The crate-private constructor is reserved for the future actual admission
+/// adapter. There is deliberately no default-user or public string-to-owner API.
+pub struct AdmittedOwner<'a>(&'a str);
+
+impl<'a> AdmittedOwner<'a> {
+    pub(crate) fn from_admission(user_id: &'a str) -> Option<Self> {
+        if user_id.is_empty() {
+            None
+        } else {
+            Some(Self(user_id))
+        }
+    }
+
+    pub(crate) fn user_id(&self) -> &str {
+        self.0
+    }
+}
+
+/// Read-only connection to the existing SQLite schema. Never creates a
+/// database, migrates tables, or loads a credential. Actual production
+/// composition is deliberately absent.
+pub struct ReadStore {
+    pub(crate) connection: Connection,
+}
+
+impl ReadStore {
+    pub fn open_read_only(path: &Path) -> rusqlite::Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // Match the existing Python store's default wait for a busy database.
+        // Future service composition must pass its validated configured value
+        // if it differs; this candidate does not read process environment.
+        connection.busy_timeout(Duration::from_secs(30))?;
+        Ok(Self { connection })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn report_linked_sqlite_version() {
+        let version = rusqlite::version();
+        assert!(!version.is_empty());
+        println!("read-store linked SQLite version: {version}");
+    }
+}
+
+// Private login challenge plan; no verification effect or route activation.
+#[allow(dead_code)]
+mod login_challenge_plan;
+
+// Private synthetic prepare contract only.
+#[cfg(test)]
+mod draft_prepare_contract;
+
+// Separate synthetic MAX task-reply metadata (no activation).
+#[cfg(test)]
+mod max_task_reply_fixture;
+
+// Explicit draft approval prerequisite, never executes approval.
+#[cfg(test)]
+mod draft_approval_prerequisite;
+
+// Legacy no-snapshot HTTP approval preflight only.
+#[cfg(test)]
+mod http_draft_approve_prerequisite;
+
+// Test-only committed historical approval replay metadata.
+#[cfg(test)]
+mod draft_approved_replay_fixture;
+
+// Test-only exact read-only draft counter-read (no expiry effect).
+#[cfg(test)]
+mod draft_status_fixture;
+
+// Test-only private stored reconciliation history fields.
+#[cfg(test)]
+mod draft_delivery_history_fixture;

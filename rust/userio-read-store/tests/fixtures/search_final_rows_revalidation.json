@@ -1,0 +1,293 @@
+[
+  {
+    "name": "stale rowid mismatch",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 999,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": []
+  },
+  {
+    "name": "stale account mismatch",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "old-account",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": []
+  },
+  {
+    "name": "stale source mismatch",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "vk",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": []
+  },
+  {
+    "name": "stale conversation mismatch",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "other",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": []
+  },
+  {
+    "name": "stale message identity mismatch",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "old-id"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": []
+  },
+  {
+    "name": "mixed-source live data conservative refusal",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [
+      {
+        "document_id": 10,
+        "message_rowid": 19,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "mixed"
+      },
+      {
+        "document_id": 1,
+        "message_rowid": 10,
+        "source": "telegram",
+        "account_ref": "acc-a",
+        "conversation_id": "a",
+        "message_id": "m"
+      }
+    ],
+    "expected_python": [
+      {
+        "document_id": 10,
+        "conversation_id": "a",
+        "message_rowid": 19,
+        "message_id": "mixed",
+        "body": "mixed source",
+        "received_at": 19.0,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      },
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ],
+    "expected_native": [
+      {
+        "document_id": 1,
+        "conversation_id": "a",
+        "message_rowid": 10,
+        "message_id": "m",
+        "body": "text-a",
+        "received_at": 10.25,
+        "source": "telegram",
+        "sender": "sender-a",
+        "account_ref": "acc-a",
+        "peer_id": "peer-a",
+        "conversation_kind": "direct",
+        "direction": "incoming",
+        "provider_thread_id": "",
+        "provider_reply_to": "",
+        "sender_name": "",
+        "peer_username": "fixture_user",
+        "display_name": "Explicit name"
+      }
+    ]
+  },
+  {
+    "name": "empty page",
+    "owner": "owner-a",
+    "source": null,
+    "account_ref": null,
+    "conversation_ids": null,
+    "locators": [],
+    "expected_python": [],
+    "expected_native": []
+  }
+]

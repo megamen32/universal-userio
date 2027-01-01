@@ -60,12 +60,12 @@ mod incoming_handoff_tests {
         session.cache_peer(PeerInfo::User {id:42,auth:Some(PeerAuth::from_hash(123)),bot:Some(false),is_self:Some(false)}).await.unwrap();
         session.cache_peer(PeerInfo::Chat {id:7}).await.unwrap();
         for peer in ["42", "-7"] {
-            let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+            let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
             assert_eq!(message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
             assert_eq!(read_message_peer(None,&Never,&session,&reference).await.unwrap().id.bot_api_dialog_id().unwrap().to_string(),peer);
         }
         // Reaction admission remains cache-only; Never would panic on any network.
-        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let missing=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         assert!(message_peer(None,&Never,&session,&missing).await.is_err());
     }
 
@@ -89,7 +89,7 @@ mod incoming_handoff_tests {
     async fn send_finds_a_first_writer_once_and_reports_a_stranger_as_not_submitted() {
         use grammers_session::storages::MemorySession;
         let (session,dialogs)=(MemorySession::default(),Dialogs(Default::default()));
-        let reference=|peer:&str| crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into()};
+        let reference=|peer:&str| crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:peer.into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         for _ in 0..2 {
             let peer=send_peer(None,&dialogs,&session,&reference("99")).await.unwrap();
             assert_eq!(peer.auth.hash(),456);
@@ -114,7 +114,7 @@ mod incoming_handoff_tests {
         }
         let session=MemorySession::default();
         let slow=Slow {started:AtomicBool::new(false),finished:AtomicBool::new(false)};
-        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into()};
+        let reference=crate::store::ScopedMessage {conversation_id:"room".into(),peer_id:"99".into(),message_id:"1".into(),provider_reply_to:None,provider_thread_id:None};
         let start=tokio::time::Instant::now();
         assert!(read_message_peer(None,&slow,&session,&reference).await.is_err());
         assert!(slow.started.load(Ordering::SeqCst));
@@ -199,11 +199,15 @@ pub enum Command {
     ResolveUsername(String,String,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     DownloadStored(PathBuf,String,String,String,usize,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReactStored(PathBuf,String,String,String,String,oneshot::Sender<Result<(),&'static str>>),
-    DraftStored(PathBuf,String,String,String,String,i64,oneshot::Sender<Result<String,&'static str>>),
+    ButtonClickStored(PathBuf,String,String,String,u32,u32,String,Vec<u8>,oneshot::Sender<Result<String,&'static str>>),
+    ButtonPrepareStored(PathBuf,String,String,String,u32,u32,String,oneshot::Sender<Result<Vec<u8>,&'static str>>),
+    InlineButtons(crate::store::Config,crate::inline_buttons::Binding,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
+    DraftStored(PathBuf,String,String,String,String,i64,serde_json::Value,oneshot::Sender<Result<String,&'static str>>),
     Post(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     ReadAckStored(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     TypingStored(crate::store::Config,String,serde_json::Value,oneshot::Sender<Result<serde_json::Value,&'static str>>),
     GroupCreate(crate::store::Config,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::group_create::GroupCreateError>>),
+    ForumTopics(crate::store::Config,&'static str,serde_json::Value,oneshot::Sender<Result<serde_json::Value,crate::forum_topics::TopicError>>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -342,7 +346,7 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("scope forbidden"); }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_message(&id).map_err(|_| "scope unavailable")?.ok_or("scope forbidden")?;
-                    let peer=stored_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
+                    let peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("session unavailable")?.as_ref(),&reference).await?;
                     let prefix=format!("{}|{}:",account,reference.peer_id); let legacy=format!("{}:",reference.peer_id);
                     let raw=id.strip_prefix(&prefix).or_else(||id.strip_prefix(&legacy)).ok_or("scope forbidden")?;
                     let message_id=raw.parse::<i32>().ok().filter(|v| *v>0).ok_or("scope forbidden")?;
@@ -369,6 +373,21 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                     if selected(after)?!=desired { return Err("unknown") }
                     Ok(())
                 }.await;
+                let _=reply.send(result);
+            }
+            Command::ButtonClickStored(db,user,account,id,row,column,text,data,reply) => {
+                let result=async {
+                    let config=crate::store::Config {user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new()};
+                    let (scope,peer_id,message_id,actual)=read_stored_button(&invoker,library.as_ref(),session.as_deref(),guard,expected,&config,&id,row,column,&text).await?;
+                    if actual!=data { return Err("scope forbidden") }
+                    invoker.invoke(&callback_answer_request(scope.input_peer,message_id,actual)).await.map_err(|_|"unknown")?;
+                    Ok(format!("telegram-button:{account}:{peer_id}:{message_id}:{row}:{column}"))
+                }.await;
+                let _=reply.send(result);
+            }
+            Command::ButtonPrepareStored(db,user,account,id,row,column,text,reply) => {
+                let config=crate::store::Config {user,account,db:db.to_string_lossy().into_owned(),token_file:String::new()};
+                let result=read_stored_button(&invoker,library.as_ref(),session.as_deref(),guard,expected,&config,&id,row,column,&text).await.map(|(_,_,_,data)|data);
                 let _=reply.send(result);
             }
             Command::ReadAckStored(config,input,reply) => {
@@ -411,6 +430,23 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 }.await;
                 let _=reply.send(result);
             }
+            Command::ForumTopics(config,operation,input,reply) => {
+                let result=async {
+                    use crate::forum_topics::TopicError;
+                    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err(TopicError::from("forbidden")) }
+                    let chat=input["conversation_id"].as_str().ok_or("invalid_request")?;
+                    let reference=config.scoped_conversation(chat).map_err(|_| "unavailable")?.ok_or("not_found")?;
+                    crate::forum_topics::channel_peer(&reference.peer_id)?;
+                    let session=session.as_ref().ok_or("unavailable")?;
+                    let peer=message_peer(library.as_ref(),&invoker,session.as_ref(),&reference).await.map_err(|_| "unavailable")?;
+                    let channel=crate::forum_topics::input_channel(peer)?;
+                    // A create past its claim may have reached Telegram: never report it as not sent.
+                    tokio::time::timeout(std::time::Duration::from_secs(45),
+                        crate::forum_topics::run(&invoker,&config,operation,&channel,&input))
+                        .await.map_err(|_| TopicError::from(if operation=="forum_topics.create" {"unknown"} else {"unavailable"}))?
+                }.await;
+                let _=reply.send(result);
+            }
             Command::Post(config,input,reply) => {
                 let result=async {
                     if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("forbidden") }
@@ -426,14 +462,41 @@ pub(crate) async fn serve_inner<I:Invoker,S:grammers_session::Session>(invoker:I
                 }.await;
                 let _=reply.send(result);
             }
-            Command::DraftStored(db,user,account,chat,text,random,reply) => {
+            Command::InlineButtons(config,binding,id,input,reply) => {
+                let result = match session.as_ref() {
+                    Some(session) if guard.matches(expected) =>
+                        crate::inline_buttons::execute(&invoker,session.as_ref(),library.as_ref(),expected,
+                            &config,binding,&id,&input).await,
+                    _ => Err("forbidden"),
+                };
+                let _ = reply.send(result);
+            }
+            Command::DraftStored(db,user,account,chat,text,random,anchor,reply) => {
                 let result=async {
                     // Every refusal before SendMessage is a known non-delivery.
                     if !guard.matches(expected) || account!=format!("telegram:{expected}") { return Err("not_submitted") }
                     let config=crate::store::Config { user,account:account.clone(),db:db.to_string_lossy().into_owned(),token_file:String::new() };
                     let reference=config.scoped_conversation(&chat).map_err(|_| "not_submitted")?.ok_or("not_submitted")?;
                     let peer=send_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&reference).await?;
-                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to:None,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
+                    let reply_to=if anchor.is_null() {None} else {
+                        let message_ref=anchor["message_ref"].as_str().ok_or("not_submitted")?;
+                        let expected=anchor["expected_text"].as_str().ok_or("not_submitted")?;
+                        let scoped_message=format!("{}|{}:{}",account,reference.peer_id,message_ref);
+                        let quoted=config.scoped_message(&scoped_message).map_err(|_|"not_submitted")?.ok_or("not_submitted")?;
+                        if quoted.conversation_id!=chat || quoted.peer_id!=reference.peer_id { return Err("not_submitted") }
+                        let quoted_peer=read_message_peer(library.as_ref(),&invoker,session.as_ref().ok_or("not_submitted")?.as_ref(),&quoted).await.map_err(|_|"not_submitted")?;
+                        let quoted_id=stored_message_id(&quoted.message_id,&account,&quoted.peer_id).ok_or("not_submitted")?;
+                        let quoted_scope=Scope {account_ref:account.clone(),peer:quoted_peer.id.into(),input_peer:quoted_peer.into()};
+                        let quoted_message=provider::fetch(&invoker,&quoted_scope,&quoted_scope.account_ref,quoted_id).await.map_err(|_|"not_submitted")?;
+                        if !quoted_message_matches(&quoted_message,expected) { return Err("reply_anchor_mismatch") }
+                        let top_id=if anchor["thread_ref"].is_null() {None} else {
+                            let thread_ref=anchor["thread_ref"].as_str().ok_or("not_submitted")?;
+                            if quoted.provider_thread_id.as_deref()!=Some(thread_ref) { return Err("not_submitted") }
+                            Some(thread_ref.parse::<i32>().ok().filter(|id|*id>0).ok_or("not_submitted")?)
+                        };
+                        Some(reply_to_message(quoted_id,top_id))
+                    };
+                    let updates=invoker.invoke(&grammers_tl_types::functions::messages::SendMessage { no_webpage:true,silent:false,background:false,clear_draft:false,noforwards:false,update_stickersets_order:false,invert_media:false,allow_paid_floodskip:false,peer:peer.into(),reply_to,message:text,random_id:random,reply_markup:None,entities:None,schedule_date:None,schedule_repeat_period:None,send_as:None,quick_reply_shortcut:None,effect:None,allow_paid_stars:None,suggested_post:None,rich_message:None }).await.map_err(|_| "unknown")?;
                     let list=match updates {
                         grammers_tl_types::enums::Updates::UpdateShortSentMessage(v) if v.out && v.id>0 => return Ok(v.id.to_string()),
                         grammers_tl_types::enums::Updates::Updates(v)=>v.updates,
@@ -463,10 +526,16 @@ impl SyntheticRunner {
     pub fn generation_fence(&self)->Arc<OwnershipGuard> { self.fence.clone() }
     pub(crate) fn actor_finished(&self)->bool { self.requests.is_closed() }
     pub(crate) fn watchdog_requests(&self)->mpsc::Sender<Command> { self.requests.clone() }
-    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
-        request_draft(&self.requests,db,user,account,chat,text,random).await
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
+        request_draft(&self.requests,db,user,account,chat,text,random,anchor).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> { request_react(&self.requests,db,user,account,id,emoji).await }
+    pub async fn button_prepare_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+        request_button_prepare(&self.requests,db,user,account,id,row,column,text).await
+    }
+    pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+        request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
+    }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> { request_download_stored(&self.requests,db,user,account,id,index).await }
     pub async fn history_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str)->Result<serde_json::Value,&'static str> { request_history_stored(&self.requests,db,user,account,id).await }
     pub(crate) async fn resolve_username(&self, account:&str, name:&str)->Result<serde_json::Value,&'static str> {
@@ -487,15 +556,111 @@ impl SyntheticRunner {
     }
 }
 
-pub async fn request_draft(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
+pub async fn request_draft(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
     let (tx,rx)=oneshot::channel();
-    requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,tx)).await.map_err(|_| "unknown")?;
+    requests.send(Command::DraftStored(db.into(),user.into(),account.into(),chat.into(),text.into(),random,anchor,tx)).await.map_err(|_| "unknown")?;
     rx.await.map_err(|_| "unknown")?
+}
+
+fn stored_message_id(id:&str,account:&str,peer:&str)->Option<i32> {
+    id.strip_prefix(&format!("{account}|{peer}:"))
+        .or_else(||id.strip_prefix(&format!("{peer}:"))).unwrap_or(id)
+        .parse::<i32>().ok().filter(|id|*id>0)
+}
+fn reply_to_message(message_id:i32,top_msg_id:Option<i32>)->grammers_tl_types::enums::InputReplyTo {
+    use grammers_tl_types::{enums as e,types as t};
+    e::InputReplyTo::Message(t::InputReplyToMessage {reply_to_msg_id:message_id,top_msg_id,reply_to_peer_id:None,
+        quote_text:None,quote_entities:None,quote_offset:None,monoforum_peer_id:None,todo_item_id:None,poll_option:None})
+}
+// One shared authority/read boundary for prepare and the actual callback.
+// It never invokes a callback or writes a claim. Effect code above re-reads
+// it and compares the provider bytes before invoking the existing action.
+async fn read_stored_button<I:Invoker,S:grammers_session::Session>(
+    invoker:&I,library:Option<&grammers_client::Client>,session:Option<&S>,
+    guard:&OwnershipGuard,expected:i64,config:&crate::store::Config,id:&str,
+    row:u32,column:u32,text:&str,
+)->Result<(Scope,String,i32,Vec<u8>),&'static str> {
+    if !guard.matches(expected) || config.account!=format!("telegram:{expected}") { return Err("scope forbidden") }
+    let conn=rusqlite::Connection::open_with_flags(&config.db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"scope unavailable")?;
+    let writable:bool=conn.query_row("SELECT enabled=1 AND can_reply=1 FROM provider_accounts WHERE user_id=?1 AND id=?2 AND provider='telegram'",rusqlite::params![config.user,config.account],|r|r.get(0)).unwrap_or(false);
+    if !writable { return Err("forbidden") }
+    let reference=config.scoped_message(id).map_err(|_|"scope unavailable")?.ok_or("scope forbidden")?;
+    let peer=read_message_peer(library,invoker,session.ok_or("session unavailable")?,&reference).await?;
+    let message_id=stored_message_id(&reference.message_id,&config.account,&reference.peer_id).ok_or("scope forbidden")?;
+    let scope=Scope {account_ref:config.account.clone(),peer:peer.id.into(),input_peer:peer.into()};
+    let message=provider::fetch(invoker,&scope,&scope.account_ref,message_id).await.map_err(|_|"unknown")?;
+    let data=callback_button_data(&message,row,column,text).ok_or("scope forbidden")?;
+    Ok((scope,reference.peer_id,message_id,data))
+}
+fn callback_button_data(message:&grammers_tl_types::enums::Message,row:u32,column:u32,text:&str)->Option<Vec<u8>> {
+    use grammers_tl_types::enums as e;
+    let e::Message::Message(message)=message else {return None};
+    let Some(e::ReplyMarkup::ReplyInlineMarkup(markup))=&message.reply_markup else {return None};
+    let e::KeyboardInlineButtonRow::Row(buttons)=markup.rows.get(row as usize)? else {return None};
+    let e::KeyboardInlineButton::Button(button)=buttons.buttons.get(column as usize)? else {return None};
+    if button.text!=text {return None}
+    match &button.r#type {
+        e::InlineButtonType::Callback(callback) if !callback.data.is_empty() && callback.data.len()<=64=>Some(callback.data.clone()),
+        _=>None,
+    }
+}
+fn callback_answer_request(peer:grammers_tl_types::enums::InputPeer,msg_id:i32,data:Vec<u8>)->grammers_tl_types::functions::messages::GetBotCallbackAnswer {
+    grammers_tl_types::functions::messages::GetBotCallbackAnswer {game:false,peer,msg_id,data:Some(data),password:None}
+}
+// Compare exactly the text already projected by the history/provider boundary.
+fn quoted_message_matches(message: &grammers_tl_types::enums::Message, expected: &str) -> bool {
+    use grammers_tl_types::enums::Message;
+    match message {
+        Message::Message(item) => item.message == expected,
+        Message::Service(item) => crate::incoming::service_body(&item.action) == expected,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod action_request_tests {
+    use super::*;
+
+    #[test]
+    fn service_quote_uses_the_same_exact_projected_body_as_history() {
+        use grammers_tl_types::{enums as e, types as t};
+        let service = e::Message::Service(t::MessageService {
+            out:false, mentioned:false, media_unread:false, reactions_are_possible:false,
+            silent:false, post:false, legacy:false, id:79, from_id:None,
+            peer_id:e::Peer::User(t::PeerUser {user_id:1}), saved_peer_id:None,
+            reply_to:None, date:100,
+            action:e::MessageAction::ChatEditTitle(t::MessageActionChatEditTitle {title:"Fixture title".into()}),
+            reactions:None, ttl_period:None,
+        });
+        assert!(quoted_message_matches(&service, "Название чата изменено: Fixture title"));
+        assert!(!quoted_message_matches(&service, "Название чата изменено: Other title"));
+    }
+
+    #[test]
+    fn reply_request_keeps_topic_anchor_and_callback_request_uses_exact_data() {
+        use grammers_tl_types::enums as e;
+        let e::InputReplyTo::Message(reply)=reply_to_message(73,Some(70)) else {panic!("message reply expected")};
+        assert_eq!((reply.reply_to_msg_id,reply.top_msg_id),(73,Some(70)));
+        let request=callback_answer_request(e::InputPeer::PeerSelf,73,b"callback".to_vec());
+        assert_eq!(request.msg_id,73);
+        assert_eq!(request.data,Some(b"callback".to_vec()));
+        assert!(matches!(request.peer,e::InputPeer::PeerSelf));
+    }
 }
 pub async fn request_react(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
     let (tx,rx)=oneshot::channel();
     requests.send(Command::ReactStored(db.into(),user.into(),account.into(),id.into(),emoji.into(),tx)).await.map_err(|_| "unknown")?;
     rx.await.map_err(|_| "unknown")?
+}
+pub async fn request_button_prepare(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ButtonPrepareStored(db.into(),user.into(),account.into(),id.into(),row,column,text.into(),tx)).await.map_err(|_|"unavailable")?;
+    rx.await.map_err(|_|"unavailable")?
+}
+pub async fn request_button_click(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+    let (tx,rx)=oneshot::channel();
+    requests.send(Command::ButtonClickStored(db.into(),user.into(),account.into(),id.into(),row,column,text.into(),data,tx)).await.map_err(|_|"unknown")?;
+    rx.await.map_err(|_|"unknown")?
 }
 pub async fn request_download_stored(requests:&mpsc::Sender<Command>,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
     let (tx,rx)=oneshot::channel();
@@ -554,7 +719,7 @@ where F:std::future::Future<Output=Result<T,&'static str>> {
 /// The peer of an approved send. Someone who wrote first can be missing from
 /// the session cache, so the exact stored user is looked up in this account's
 /// own dialogs and cached. Nothing has been sent when this fails.
-async fn send_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
+pub(crate) async fn send_peer<I:Invoker,S:grammers_session::Session>(library:Option<&grammers_client::Client>,invoker:&I,session:&S,reference:&crate::store::ScopedMessage)->Result<grammers_session::types::PeerRef,&'static str> {
     use grammers_session::types::{PeerId,PeerInfo};
     let peer=read_message_peer(library,invoker,session,reference).await.map_err(|_| "not_submitted")?;
     if let Some(id)=peer.id.bare_id().filter(|id| PeerId::user(*id)==Some(peer.id)) {

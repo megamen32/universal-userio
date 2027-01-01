@@ -1,0 +1,269 @@
+{
+  "account_ref": "telegram:123",
+  "requested_username": "fixture_user",
+  "cases": [
+    {
+      "name": "native-direct",
+      "result": {
+        "peer_id": "456",
+        "name": " Fixture ",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": true,
+        "peer_id": "456",
+        "username": "fixture_user",
+        "display_name": "Fixture"
+      }
+    },
+    {
+      "name": "matching-aliases-case-insensitive-echo",
+      "result": {
+        "peer_id": "456",
+        "name": "  ",
+        "username": "Fixture_User",
+        "account_ref": "telegram:123",
+        "account_id": "telegram:123",
+        "phone": "fixture-not-returned"
+      },
+      "expected": {
+        "valid": true,
+        "peer_id": "456",
+        "username": "Fixture_User",
+        "display_name": "@Fixture_User"
+      }
+    },
+    {
+      "name": "optional-display-name",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": true,
+        "peer_id": "456",
+        "username": "fixture_user",
+        "display_name": "@fixture_user"
+      }
+    },
+    {
+      "name": "python-display-whitespace",
+      "result": {
+        "peer_id": "456",
+        "name": "\u001c Fixture \u001f",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": true,
+        "peer_id": "456",
+        "username": "fixture_user",
+        "display_name": "Fixture"
+      }
+    },
+    {
+      "name": "null-display-name",
+      "result": {
+        "peer_id": "456",
+        "name": null,
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": true,
+        "peer_id": "456",
+        "username": "fixture_user",
+        "display_name": "@fixture_user"
+      }
+    },
+    {
+      "name": "foreign-username",
+      "result": {
+        "peer_id": "456",
+        "username": "other_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "foreign-account-ref",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user",
+        "account_ref": "telegram:999"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "foreign-account-id",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user",
+        "account_id": "telegram:999"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "conflicting-aliases",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user",
+        "account_ref": "telegram:123",
+        "account_id": "telegram:999"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "nonstring-account",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user",
+        "account_ref": 123
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "negative-group-id",
+      "result": {
+        "peer_id": "-1001",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "zero-peer",
+      "result": {
+        "peer_id": "0",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "leading-zero-peer",
+      "result": {
+        "peer_id": "0456",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "unicode-digit-peer",
+      "result": {
+        "peer_id": "４５６",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "numeric-json-peer",
+      "result": {
+        "peer_id": 456,
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "bool-peer",
+      "result": {
+        "peer_id": true,
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "empty-peer",
+      "result": {
+        "peer_id": "",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "peer-too-long",
+      "result": {
+        "peer_id": "11111111111111111111",
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "nonstring-username",
+      "result": {
+        "peer_id": "456",
+        "username": 123
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "unicode-username-lookalike",
+      "result": {
+        "peer_id": "456",
+        "username": "fıxture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "bad-display-shape",
+      "result": {
+        "peer_id": "456",
+        "username": "fixture_user",
+        "name": []
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "missing-peer",
+      "result": {
+        "username": "fixture_user"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "missing-username",
+      "result": {
+        "peer_id": "456"
+      },
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "name": "non-object-result",
+      "result": [],
+      "expected": {
+        "valid": false
+      }
+    }
+  ]
+}

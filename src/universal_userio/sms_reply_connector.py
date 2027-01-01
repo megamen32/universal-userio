@@ -33,13 +33,22 @@ class SMSReplyConnector:
         account = next((a for a in self.store.accounts(user_id=self.user_id)
                         if a['id'] == self.account_ref and a['provider'] == 'sms'
                         and a['enabled'] and 'reply' in a['capabilities']), None)
-        if (not chat or chat['source'] != 'sms' or str(chat.get('account_ref') or '') != ('' if self.legacy else self.account_ref)
+        chat_account = str((chat or {}).get('account_ref') or '')
+        # A legacy default-device conversation may still have the old empty
+        # reference or its migrated canonical account identity.
+        account_matches = (chat_account in ('', 'sms') if self.legacy
+                           else chat_account == self.account_ref)
+        if (not chat or chat['source'] != 'sms' or not account_matches
                 or str(chat['sender']) != target['peer_ref']
                 or str(chat.get('peer_id') or chat['sender']) != target['peer_ref']):
             return error('not_found')
         device_id = ''
         if self.legacy:
-            if account or self.user_id != self.service.sms_user_id: return error('forbidden')
+            # The default device: only through its explicitly enrolled 'sms' account.
+            if (self.account_ref != 'sms' or not account
+                    or account.get('credential_ref') != 'sms-native:default'
+                    or self.user_id != self.service.sms_user_id):
+                return error('forbidden')
         else:
             if not account or not self.account_ref.startswith('sms:'): return error('forbidden')
             ref = str(account.get('credential_ref') or '')

@@ -35,7 +35,7 @@ def service_fixture():
     service._store.capability_enabled.return_value=True
     service._store.accounts.return_value=[{'id':'telegram:100001','provider':'telegram','enabled':True}]
     provider=Mock(account_ref='telegram:100001',authorized_user='owner',sender_id='100001')
-    service.messenger_providers={'telegram:100001':provider}
+    service.telegram_call_relays={'telegram:100001':provider}
     return service,provider
 
 
@@ -47,7 +47,7 @@ def test_admitted_telegram_call_is_never_replayed_after_restart(tmp_path,monkeyp
     first=telegram_calls.TelegramCalls(service,tmp_path).start(**args)
     after=telegram_calls.TelegramCalls(service,tmp_path)
     assert after.start(**args)==dict(first,status='unknown')
-    provider._capabilities.assert_called_once(); provider._request.assert_not_called()
+    provider.verify.assert_called_once(); provider._request.assert_not_called()
     assert not after.active
     with pytest.raises(KeyError): after.get(first['call_id'],'different-user')
     with pytest.raises(ValueError,match='another call'): after.start(**dict(args,purpose='Изменённое поручение'))
@@ -61,7 +61,7 @@ def test_only_existing_owner_and_exact_relay_sender_can_start(tmp_path,monkeypat
               purpose='Проверить голос',request_id='one-unique-request',confirm=True)
     manager=telegram_calls.TelegramCalls(service,tmp_path)
     with pytest.raises(PermissionError): manager.start(**dict(args,user_id='other'))
-    provider.sender_id='100003'
+    provider.account_ref='telegram:100003'
     with pytest.raises(ValueError,match='identity'): manager.start(**args)
     assert not list(tmp_path.iterdir()); provider._request.assert_not_called()
 
@@ -206,7 +206,7 @@ def test_secretary_scoped_tool_cannot_start_read_or_stop_another_account(monkeyp
         for operation,args in (('start',{'account_ref':'telegram:100003'}),
                                ('get',{'call_id':'foreign'}),('stop',{'call_id':'foreign'})):
             result=api.dispatch('userio.calls.telegram.'+operation,args,principal=principal)
-            assert result=={'ok':False,'error':'account_scope_denied'}
+            assert result=={'ok':False,'error':'account_scope_denied','next_step':'Use an account or token with the required permission.','retry_allowed':False}
         manager.start.assert_not_called(); manager.stop.assert_not_called()
         assert api.dispatch('userio.calls.telegram.start',{'account_ref':'telegram:100001'},
                             principal=replace(principal,read_only=True))['error']=='read_only_token'

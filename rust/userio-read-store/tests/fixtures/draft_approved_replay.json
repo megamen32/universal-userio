@@ -1,0 +1,56 @@
+{
+  "telegram": {
+    "ok": true,
+    "draft": {
+      "id": "fixture-draft",
+      "conversation_id": "fixture-chat",
+      "body": "reviewed",
+      "status": "approved",
+      "sent": true,
+      "receipt": "fixture-receipt"
+    },
+    "sent": true,
+    "delivery_status": "delivered",
+    "delivery_confirmed": true,
+    "delivery_unconfirmed": false,
+    "message_id": null,
+    "idempotency_key": null,
+    "sent_copy": {},
+    "retry_allowed": false,
+    "receipt": "fixture-receipt",
+    "channel": "telegram",
+    "delivery_note": "Sent through the Telegram account.",
+    "replay": true
+  },
+  "http": {
+    "id": "fixture-draft",
+    "status": "approved"
+  },
+  "gmail": {
+    "ok": true,
+    "draft": {
+      "id": "fixture-gmail-draft",
+      "conversation_id": "fixture-gmail-chat",
+      "body": "reviewed",
+      "status": "approved",
+      "sent": true,
+      "receipt": "himalaya:fixture-account:fixture-gmail-draft:fixture-message:saved"
+    },
+    "sent": false,
+    "delivery_status": "smtp_accepted",
+    "delivery_confirmed": false,
+    "delivery_unconfirmed": true,
+    "message_id": "fixture-message",
+    "idempotency_key": "fixture-message",
+    "sent_copy": {
+      "saved": "true",
+      "mailbox": "sent",
+      "reason": ""
+    },
+    "retry_allowed": false,
+    "receipt": "himalaya:fixture-account:fixture-gmail-draft:fixture-message:saved",
+    "channel": "gmail:fixture-account",
+    "delivery_note": "The mail transport accepted the message; UserIO has no provider delivery confirmation, so this is not a confirmed delivery. A copy was saved to the Sent mailbox.",
+    "replay": true
+  }
+}

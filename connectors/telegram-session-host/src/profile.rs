@@ -55,7 +55,7 @@ fn change(x: &V) -> Result<Change> {
     })
 }
 
-impl App {
+impl AccountApp {
     pub(super) fn own_profile(&self) -> Result<V> {
         let full = self.submit("get_full_user", json!({"user_id":null}), None)?;
         let me = &full["user"];
@@ -97,7 +97,7 @@ impl App {
     }
 
     /// Hand the bytes to the host in its chunks. Nothing is visible to people yet.
-    fn stage(&self, bytes: &[u8], digest: &str) -> Result<String> {
+    pub(super) fn stage(&self, bytes: &[u8], digest: &str) -> Result<String> {
         let staged = self.cloud(|g, handle| {
             Ok(self.client.post(format!("{}/uploads", self.host)).json(
                 &json!({"account_handle":handle,"grant_epoch":g["grant_epoch"],

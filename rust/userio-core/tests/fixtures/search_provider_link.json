@@ -1,0 +1,171 @@
+[
+  {
+    "name": "null-source",
+    "source": null,
+    "username": "fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "null-username",
+    "source": "telegram",
+    "username": null,
+    "expected_python312": ""
+  },
+  {
+    "name": "empty",
+    "source": "telegram",
+    "username": "",
+    "expected_python312": ""
+  },
+  {
+    "name": "empty-source",
+    "source": "",
+    "username": "fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "telegram-qualified",
+    "source": "telegram:account",
+    "username": "fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "capital-source",
+    "source": "Telegram",
+    "username": "fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "other-source",
+    "source": "matrix",
+    "username": "fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "leading-at",
+    "source": "telegram",
+    "username": "@@fixture_9",
+    "expected_python312": "https://t.me/fixture_9"
+  },
+  {
+    "name": "only-at",
+    "source": "telegram",
+    "username": "@@",
+    "expected_python312": ""
+  },
+  {
+    "name": "only-underscores",
+    "source": "telegram",
+    "username": "@___",
+    "expected_python312": ""
+  },
+  {
+    "name": "interior-at",
+    "source": "telegram",
+    "username": "fixture@user",
+    "expected_python312": ""
+  },
+  {
+    "name": "leading-space",
+    "source": "telegram",
+    "username": " fixture",
+    "expected_python312": ""
+  },
+  {
+    "name": "trailing-space",
+    "source": "telegram",
+    "username": "fixture ",
+    "expected_python312": ""
+  },
+  {
+    "name": "punctuation",
+    "source": "telegram",
+    "username": "fixture-user",
+    "expected_python312": ""
+  },
+  {
+    "name": "slash",
+    "source": "telegram",
+    "username": "fixture/user",
+    "expected_python312": ""
+  },
+  {
+    "name": "url-shape",
+    "source": "telegram",
+    "username": "https://fixture.invalid",
+    "expected_python312": ""
+  },
+  {
+    "name": "percent",
+    "source": "telegram",
+    "username": "fixture%20user",
+    "expected_python312": ""
+  },
+  {
+    "name": "nul",
+    "source": "telegram",
+    "username": "fixture\u0000",
+    "expected_python312": ""
+  },
+  {
+    "name": "combining-mark",
+    "source": "telegram",
+    "username": "é",
+    "expected_python312": ""
+  },
+  {
+    "name": "other-alphabetic-mark",
+    "source": "telegram",
+    "username": "aͅ",
+    "expected_python312": ""
+  },
+  {
+    "name": "hebrew-vowel",
+    "source": "telegram",
+    "username": "aְ",
+    "expected_python312": ""
+  },
+  {
+    "name": "emoji",
+    "source": "telegram",
+    "username": "fixture😀",
+    "expected_python312": ""
+  },
+  {
+    "name": "cyrillic",
+    "source": "telegram",
+    "username": "@имя_42",
+    "expected_python312": "https://t.me/имя_42"
+  },
+  {
+    "name": "cjk",
+    "source": "telegram",
+    "username": "一",
+    "expected_python312": "https://t.me/一"
+  },
+  {
+    "name": "letter-number",
+    "source": "telegram",
+    "username": "Ⅷ",
+    "expected_python312": "https://t.me/Ⅷ"
+  },
+  {
+    "name": "other-number",
+    "source": "telegram",
+    "username": "²",
+    "expected_python312": "https://t.me/²"
+  },
+  {
+    "name": "digit",
+    "source": "telegram",
+    "username": "١",
+    "expected_python312": "https://t.me/١"
+  },
+  {
+    "name": "kawi-new-in-15",
+    "source": "telegram",
+    "username": "𑼄",
+    "expected_python312": "https://t.me/𑼄",
+    "older_expected": ""
+  }
+]

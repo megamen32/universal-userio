@@ -8,7 +8,10 @@ from collections import defaultdict, deque
 from threading import Condition
 
 from .contracts import UserPrincipal
-from .mcp_surface import UserIOMcpSurface
+from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
+from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
+from .mcp_annotations import tool_annotations
+from .error_formatting import format_tool_error, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -17,6 +20,9 @@ SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
 # on the legacy path instead of being rejected as a modern client.
 LEGACY_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"]
 _SERVER_INFO = {"name": "universal-userio", "version": "0.2.0"}
+_INSTRUCTIONS = (
+    "UserIO reads user-owned conversations and exposes bounded message media to MCP tools. " + COMPACTION_NOTE
+)
 
 
 class ResourceSubscriptionHub:
@@ -52,7 +58,8 @@ class ResourceSubscriptionHub:
 
 # REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
-    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None
+    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None,
+    compact: bool = True,
 ) -> dict[str, Any] | None:
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return _error(None, -32600, "Invalid Request")
@@ -93,7 +100,7 @@ def json_rpc_response(
                     **({"resources": {}} if can_read else {}),
                 },
                 "_meta": {"io.modelcontextprotocol/serverInfo": _SERVER_INFO},
-                "instructions": "UserIO reads user-owned conversations and exposes bounded message media to MCP tools.",
+                "instructions": _INSTRUCTIONS,
                 "ttlMs": 300000,
                 "cacheScope": "private" if principal is not None else "public",
             }
@@ -107,16 +114,44 @@ def json_rpc_response(
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
+                "instructions": _INSTRUCTIONS,
                 "capabilities": {
                     "tools": {"listChanged": False},
                     "resources": {"subscribe": can_subscribe, "listChanged": False},
                 },
             }
         elif method in {"tools/list", "tools/call"}:
+            if method == "tools/call":
+                tool_name = params.get("name")
+                if not isinstance(tool_name, str) or not tool_name:
+                    return _finish(request_id, method, _tool_call_result("field name: expected a non-empty string"), modern, principal)
+                tool_arguments = params.get("arguments", {})
+                if tool_name == "userio.meetings.telemost.start" and isinstance(tool_arguments, dict):
+                    # Cached clients may still send this retired flag; it did not authorize entry.
+                    tool_arguments = {key: value for key, value in tool_arguments.items() if key != "confirm"}
+                spec = next((spec for spec in TOOL_SPECS if spec.name == tool_name), None)
+                ignored_fields: tuple[str, ...] = ()
+                if spec is not None:
+                    try:
+                        normalized, ignored_fields = validate_tool_arguments(
+                            spec.input_schema, tool_arguments,
+                            reject_unknown=not bool(tool_annotations(tool_name).get("readOnlyHint")),
+                        )
+                        params = {**params, "arguments": normalized}
+                    except ValueError as error:
+                        return _finish(request_id, method, _tool_call_result(format_tool_error(error, tool_arguments)), modern, principal)
             result = surface.dispatch(method, params, principal=principal)
+            if method == "tools/call" and ignored_fields and isinstance(result, dict):
+                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                result["warnings"] = [
+                    f"field {field} is unknown and was ignored; known: {known}"
+                    for field in ignored_fields
+                ]
             if method == "tools/call":
                 result = dict(result)
                 media_blocks = result.pop("_mcp_content_blocks", [])
+                if compact:
+                    result = compact_tool_result(params.get("name"), result)
                 content = [{
                     "type": "text",
                     "text": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
@@ -166,6 +201,12 @@ def json_rpc_response(
         return _error(request_id, -32002, str(error).strip("'") or "resource not found")
     except (TypeError, ValueError) as error:
         return _error(request_id, -32602, str(error) or "Invalid params")
+    return _finish(request_id, method, result, modern, principal)
+
+
+def _finish(request_id: Any, method: Any, result: dict[str, Any], modern: bool,
+            principal: UserPrincipal | None) -> dict[str, Any]:
+    """Wrap one result; every modern success or tool error gets the same envelope."""
     if modern:
         result = dict(result)
         result.setdefault("resultType", "complete")
@@ -180,6 +221,16 @@ def json_rpc_response(
 def sse_message(payload: dict[str, Any]) -> bytes:
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return f"event: message\ndata: {data}\n\n".encode()
+
+
+
+def _tool_call_result(message: str) -> dict[str, Any]:
+    payload = {"ok": False, "error": message}
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        "structuredContent": payload,
+        "isError": True,
+    }
 
 
 def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:

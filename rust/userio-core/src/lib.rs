@@ -3,11 +3,116 @@
 
 pub mod command;
 pub mod read_contract;
+// Pure compact display of an already selected JSON result, no route.
+pub mod mcp_compaction;
+// Private restricted route gates only; no principal construction or admission.
+#[allow(dead_code)]
+mod restricted_route_policy;
+// Internal live-page identity planning; no dispatcher or store effect.
+#[allow(dead_code)]
+mod live_history_identity_plan;
+// Internal pure display projection; no dispatcher activation.
+#[allow(dead_code)]
+mod search_presentation;
+// Internal prepared search result projections; no dispatcher activation.
+#[allow(dead_code)]
+mod search_hit_projection;
+// Private search display composition only; no dispatcher activation.
+#[allow(dead_code)]
+pub mod search_hit_composition;
+// Private normalized lexical preparation; unsupported unindexed path refuses.
+#[allow(dead_code)]
+pub mod search_normalized_terms;
+// Private lexical tail; raw NFKC/full casefold remain external.
+#[allow(dead_code)]
+mod search_lexical_tail;
+// Private pinned Unicode15 normalization, no dispatcher activation.
+#[allow(dead_code)]
+mod search_casefold_table;
+#[allow(dead_code)]
+pub mod search_raw_normalize;
+#[allow(dead_code)]
+mod search_score;
+// Private bounded fuzzy ranking; actual complete page evidence required.
+#[allow(dead_code)]
+mod search_fuzzy_rank;
+// Narrow pure live-score reuse across the internal read-store crate.
+pub use search_fuzzy_rank::matches_ranked_fuzzy_distance;
+mod search_fuzzy_coordinator;
+// Internal accessible HTML event projection; tokenizer not activated.
+#[allow(dead_code)]
+mod search_html_text;
+// Bounded private HTML tokenizer subset; unsupported syntax refuses.
+#[allow(dead_code)]
+mod search_html_lexer;
+// Private provider display classifier pinned to Python Unicode categories.
+#[allow(dead_code)]
+mod search_provider_link;
+// Internal live-page validation; no command or route until reviewed integration.
+#[allow(dead_code)]
+mod live_history_header;
 
+mod archive_wav;
+mod archive_timeline;
+mod connector_capabilities;
+// Shared pure comparison only; never a verifier or permission.
+pub mod ascii_compare;
+// Unactivated inbound configured-credential match and route contract.
+#[allow(dead_code)]
+mod inbound_auth_contract;
+pub mod contact_projection;
 mod context_budget;
+mod draft_formatting;
+// Next-release ordinary adapter modules: compiled, not selected by a route.
+#[allow(dead_code)]
+mod email_read_adapter;
+#[allow(dead_code)]
+mod matrix_adapter_core;
+#[allow(dead_code)]
+mod whatsapp_read_adapter;
+#[allow(dead_code)]
+mod adapter_read_sdk;
+#[allow(dead_code)]
+mod gmail_poll_adapter;
+#[allow(dead_code)]
+mod yandex_messenger_adapter_core;
+#[allow(dead_code)]
+mod telemost_metadata_adapter;
+#[allow(dead_code)]
+mod telemost_metadata_http_bridge;
+#[allow(dead_code)]
+mod telegram_sdk_read;
+#[allow(dead_code)]
+mod telegram_whatsapp_sdk;
+#[allow(dead_code)]
+mod telegram_whatsapp_projection_commands;
+mod max_catalog_projection;
+mod vk_message_text;
+#[allow(dead_code)]
+mod dion_history_adapter;
+#[allow(dead_code)]
+mod dion_history_connector_v1;
+#[allow(dead_code)]
+mod matrix_yandex_adapter_commands;
+#[allow(dead_code)]
+mod mail_read_sdk_bridge;
+pub mod draft_edit_transition;
+pub mod draft_rejection_transition;
 mod delivery_command;
+mod delivery_presentation;
+mod limits;
+mod mail_display;
 pub mod delivery_state;
+mod group_create_receipt;
 pub mod peer_identity;
+mod scheduling;
 mod search_distance;
+mod semantic_chunk;
 pub mod source_projection;
 mod source_projection_command;
+mod question_acquire;
+mod attachment_presentation;
+mod telegram_member_readback;
+pub mod poll_contract;
+
+pub mod poll_observation;

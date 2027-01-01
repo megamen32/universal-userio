@@ -120,6 +120,9 @@ class UserIOService:
         from .auto_replies import AutoReplyRules
         self.auto_reply_rules = AutoReplyRules(self)
         self.add_inbound_listener(self.auto_reply_rules.on_inbound)
+        from .account_binding import bind_existing, follow_enrollment
+        bind_existing(self)
+        follow_enrollment(self)
 
     def qualify_task_contact(
         self, *, issuer, task_id: str, actor_id: str,
@@ -302,7 +305,8 @@ class UserIOService:
                 else f"phone:{account_ref}:call:{message.sender}")
         else:
             conversation_key = peer_conversation_key(
-                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms)
+                message.source, account_ref, message.peer_id, message.sender, native_sms=native_sms,
+                evaluator=store_read_evaluator(self._store))
         conversation_id = self._store.conversation_id_for_key(
             conversation_key, user_id=user_id,
             account_ref=account_ref if message.source == 'phone' and account_ref else None,
@@ -1692,6 +1696,12 @@ class UserIOService:
             self._store.release_reconciled_delivery(
                 draft_id, user_id=resolved_user_id,
                 expected_generation=attempt_generation, reason="provider_preflight_proved_not_submitted")
+            raise
+        except ValueError as error:
+            if str(error) == "connector_receipt_unknown":
+                raise DeliveryUnavailableError(
+                    "delivery outcome is unknown; reconciliation is required before retry",
+                    code="delivery_outcome_unknown") from None
             raise
         return self._commit_accepted_draft(
             draft_id, receipt, user_id=resolved_user_id,

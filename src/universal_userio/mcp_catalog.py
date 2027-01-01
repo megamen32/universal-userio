@@ -42,7 +42,7 @@ def schema(
 
 CHANNEL_SCHEMA = {
     "type": "string",
-    "enum": ["mail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"],
+    "enum": ["mail", "gmail", "telegram", "whatsapp", "matrix", "vk", "sms", "chatgpt", "max", "yandex", "dion"],
 }
 IGNORED_CHATS_SCHEMA = {
     "type": "array",
@@ -405,21 +405,37 @@ _ENTITIES = {'type':'array','maxItems':100,
         'properties':{'type':{'type':'string','enum':['bold','italic','link','quote']},
             'offset':{'type':'integer','minimum':0},'length':{'type':'integer','minimum':1},
             'url':{'type':'string','maxLength':2048}}}}
+def _profile_file(types, maximum, extra, required):
+    return schema({'data_base64':{'type':'string','maxLength':maximum},'sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'},
+                   'mime_type':{'type':'string','enum':types}, **extra}, ['data_base64','sha256','mime_type',*required])
+
+
+_SHOWCASE_FIELDS = {
+    'birthday':schema({'day':{'type':'integer','minimum':1,'maximum':31},'month':{'type':'integer','minimum':1,'maximum':12},
+                       'year':{'type':'integer','minimum':1,'maximum':9999}},['day','month']),
+    'story':_profile_file(['image/jpeg','image/png','image/webp','video/mp4'],14_000_000,
+                          {'caption':{'type':'string','maxLength':200},'keep':{'type':'boolean'}},[]),
+    'music':_profile_file(['audio/mpeg','audio/mp4'],14_000_000,
+                          {'title':{'type':'string','minLength':1,'maxLength':128},'performer':{'type':'string','minLength':1,'maxLength':128},
+                           'seconds':{'type':'integer','minimum':1,'maximum':86400}},['title','performer','seconds']),
+    'remove_birthday':{'type':'boolean','enum':[True]},'remove_story_ref':{'type':'string'},'remove_music_ref':{'type':'string'},
+}
 _ACCOUNT_FIELDS = {
     'account_ref': {'type':'string'}, 'peer_ref': {'type':'string'}, 'conversation_id': {'type':'string'},
     'request_id': {'type':'string'}, 'query': {'type':'string'}, 'limit': {'type':'integer','minimum':1,'maximum':100},
 }
 MESSENGER_SPECS = (
     ToolSpec('userio.messenger.account_read',
-        'Account-wide connector operations. Use peer_ref or conversation_id for chat reads. Persist next_cursor for account_events (after integer) or history_page (cursor string). Reconcile by original request_id: sent, absent (provably not submitted) or unknown. conversation names the known chat of a peer_ref. own_profile is what people see on this account itself, with the limits of its texts.',
-        schema({**_ACCOUNT_FIELDS, 'operation':{'type':'string','enum':['flags','account_events','reconcile','history_page','search_groups','profile','conversation','own_profile']},
+        'Account-wide connector operations. Use peer_ref or conversation_id for chat reads. Persist next_cursor for account_events (after integer) or history_page (cursor string). Reconcile by original request_id: sent, absent (provably not submitted) or unknown. conversation names the known chat of a peer_ref. own_profile is what people see on this account itself, with the limits of its texts; own_showcase is its birthday, stories and profile music.',
+        schema({**_ACCOUNT_FIELDS, 'operation':{'type':'string','enum':['flags','account_events','reconcile','history_page','search_groups','profile','conversation','own_profile','own_showcase']},
             'identifier': {'type':'string'}, 'after':{'type':'integer','minimum':0},'cursor':{'type':'string'}},['account_ref','operation'])),
     ToolSpec('userio.messenger.account_write',
-        'Confirm one mutation. Join with original search query, delete own message by message_ref, forward original {peer_ref,message_ref} with text, or set_profile of this account: any of display_name, about, photo (JPEG) and remove_photo_ref; repeating it with the same request_id is safe. Do not repeat other unknown effects.',
-        schema({**_ACCOUNT_FIELDS,'operation':{'type':'string','enum':['join_group','delete_own','forward','set_profile']},
+        'Confirm one mutation. Join with original search query, delete own message by message_ref, forward original {peer_ref,message_ref} with text, or set_profile of this account: any of display_name, about, photo (JPEG) and remove_photo_ref; repeating it with the same request_id is safe. set_showcase changes exactly one of birthday, story (seen by everybody for 24 hours, with keep it stays in the profile) and music of this account, or takes one off by its ref; repeating it with the same request_id is safe. Do not repeat other unknown effects.',
+        schema({**_ACCOUNT_FIELDS,'operation':{'type':'string','enum':['join_group','delete_own','forward','set_profile','set_showcase']},
             'message_ref':{'type':'string'},'confirm':{'type':'boolean'},'text':{'type':'string'},'entities':_ENTITIES,
             'display_name':{'type':'string'},'about':{'type':'string'},'remove_photo_ref':{'type':'string'},
             'photo':schema({'data_base64':{'type':'string','maxLength':1_000_000},'sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'}},['data_base64','sha256']),
+            **_SHOWCASE_FIELDS,
             'original':schema({'peer_ref':{'type':'string'},'message_ref':{'type':'string'}},['peer_ref','message_ref'])},
             ['account_ref','operation','request_id','confirm'])),
     ToolSpec('userio.messenger.has_contacted',
@@ -505,6 +521,27 @@ MESSENGER_SPECS = (
                         'items':{'type':'string','pattern':r'^[A-Za-z0-9_-]{1,160}$'}}},['title']),
                 'request_id':{'type':'string','minLength':16,'maxLength':128}},
                ['account_ref','operation','payload','request_id'])),
+    ToolSpec('userio.messenger.forum_topics.list',
+        'List the topics of one existing Telegram forum supergroup. Read-only, no read acknowledgement. '
+        'Pages hold at most 100 topics: pass next_offset back as offset until it is null; a short page is not the end. '
+        'can_create_topic says whether the account may create topics there.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'limit':{'type':'integer','minimum':1,'maximum':100},
+                'offset':schema({key:{'type':'integer','minimum':0,'maximum':2147483647}
+                                 for key in ('offset_date','offset_id','offset_topic')})},
+               ['account_ref','conversation_id'])),
+    ToolSpec('userio.messenger.forum_topics.create',
+        'Create one topic with this exact title in an existing Telegram forum supergroup. The account must be the '
+        'creator or an admin with the manage topics right, and the credential needs Telegram admin permission; '
+        'otherwise the call is refused with a reason and nothing changes. Title: at most 128 UTF-8 bytes. '
+        'Returns the topic_id/thread_id verified by reading the topic back. Keep request_id: on status unknown '
+        'repeat the same call, never a new request_id. Editing, closing, deleting and pinning topics are not offered.',
+        schema({'account_ref':{'type':'string','pattern':r'^telegram:[1-9][0-9]*$'},
+                'conversation_id':{'type':'string','minLength':1},
+                'title':{'type':'string','minLength':1,'maxLength':128},
+                'request_id':{'type':'string','minLength':16,'maxLength':128,'pattern':r'^[a-zA-Z0-9:_-]+$'}},
+               ['account_ref','conversation_id','title','request_id'])),
     ToolSpec('userio.messenger.telegram_admin.create',
         'Create a Telegram group or private broadcast channel immediately in one call, without approval. '
         'Use a stable telegram:<TelegramUserID> account_ref. Keep request_id for idempotency: '
@@ -658,7 +695,8 @@ TELEMOST_SPECS = (
     ToolSpec('userio.meetings.telemost.start',
         'Join one explicitly requested Telemost meeting as a visible, muted recorder in one call; no separate approval. Never replay accepted or UNKNOWN joins.',
         schema({'url':{'type':'string','maxLength':2048},'request_id':{'type':'string','minLength':16,'maxLength':128},
-                'max_seconds':{'type':'integer','minimum':30,'maximum':7200}},
+                'max_seconds':{'type':'integer','minimum':30,'maximum':7200},
+                'confirm':{'type':'boolean','description':'Deprecated and ignored; the call itself authorizes the join.'}},
                ['url','request_id'])),
     ToolSpec('userio.meetings.telemost.get','Read recording, audio links and transcription for this owned meeting.',
         schema({'meeting_id':{'type':'string'}},['meeting_id'])),
@@ -702,6 +740,8 @@ TOOL_CAPABILITIES = {
     'userio.messenger.safe_action': 'send',
     'userio.messenger.propose': 'send',
     'userio.messenger.dion_admin.propose': 'send',
+    'userio.messenger.forum_topics.list': 'read',
+    'userio.messenger.forum_topics.create': 'send',
     'userio.messenger.telegram_admin.create': 'send',
     'userio.messenger.telegram_admin.propose': 'send',
     'userio.messenger.approve': 'send',

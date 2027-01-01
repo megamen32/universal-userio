@@ -1,0 +1,9 @@
+[
+  {"id":"replace","preview":"[image]","replacement":"actual fixture text 😀"},
+  {"id":"empty","preview":"[image]","replacement":""},
+  {"id":"cutoff","preview":"[image]","replacement":null},
+  {"id":"boundary","preview":"[image]","replacement":"boundary text"},
+  {"id":"whitespace","preview":"[image]","replacement":" [image] "},
+  {"id":"ordinary","preview":"ordinary first","replacement":null},
+  {"id":"missing","preview":"[image]","replacement":null}
+]

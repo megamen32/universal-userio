@@ -435,3 +435,9 @@ The step only writes JSON to its own job log, never job outputs. It adds no
 checkout/fetch, dependencies, selected test runs or new job and leaves the
 existing unconditional full pytest command and all other checks in place.
 Rollback is removal of that one logging step; selector tests remain offline.
+
+### CI-by-module item: duplicate trigger proof (2026-12-29)
+
+PR 160 was merged into the implementation branch before these changes. A pure workflow test now requires every workflow that has both `pull_request` and `push` to restrict `push` to `main`. The three remaining unrestricted workflows (`agentcall-archive-push.yml`, `matrix-provider-bridge.yml`, and `telegram-rust-connector.yml`) now use `branches: [main]`; main keeps its push checks while a feature-branch commit is checked once through the PR event. Existing concurrency cancellation from PR 160 remains in place.
+
+The selector was replayed against the last ten merged PRs (144, 146, 147, 148, 149, 150, 151, 153, 154 and 156) using each merge commit's first parent and exact merged tree. Every replay conservatively chose `full`, mostly due to unmapped paths, and some also hit shared/policy paths. This is not a completeness proof: the replay does not execute historical full suites, compare collected node IDs, or cover Rust/JS/native fixture dependencies and exact GitHub required-check contexts. Modular selection stays shadow-only until those gaps are measured and explained. No required checks were renamed or removed; branch protection would need an owner-approved change only after an equivalent aggregator/check context exists.

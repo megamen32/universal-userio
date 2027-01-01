@@ -17,18 +17,41 @@ WORKDIR /build
 COPY connectors/telegram-grammers /build
 RUN cargo build --release --locked --bin userio-telegram-grammers
 
+FROM rust:1.95-trixie AS mcp-facade-build
+WORKDIR /build
+COPY rust/userio-mcp-facade/Cargo.toml rust/userio-mcp-facade/Cargo.lock /build/
+COPY rust/userio-mcp-facade/src /build/src
+RUN cargo build --release --locked --bin userio-mcp-facade
+
 FROM rust:1.95-trixie AS archive-intake-build
 WORKDIR /build
 COPY tools/userio-archive-intake /build
 RUN cargo build --release --locked
-# One image-private ABI3 build; no Python or second compiler stage needed.
+# Build the same mandatory, locked ABI3 wheel as a source installation.
+# Both Python image layouts consume this one package, not an ambient .so.
+FROM rust:1.95-trixie AS native-core-wheel
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY pyproject.toml setup.cfg MANIFEST.in LICENSE /build/
+COPY src /build/src
 COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /build/rust/userio-core/
 COPY rust/userio-core/src /build/rust/userio-core/src
+COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0
 COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock /build/rust/userio-core-python/
 COPY rust/userio-core-python/src /build/rust/userio-core-python/src
-RUN PYO3_NO_PYTHON=1 PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release --locked --manifest-path /build/rust/userio-core-python/Cargo.toml
+RUN python3 -m venv /tmp/userio-wheel-venv \
+    && PYO3_BUILD_EXTENSION_MODULE=1 /tmp/userio-wheel-venv/bin/python -m pip wheel --no-deps --wheel-dir /out/userio-wheel .
 
 # Mail client with the exact version and features the running service uses.
+# Build the inactive standalone executable with its existing locked inputs.
+# The Python backend remains the selected entrypoint.
+FROM rust:1.95-trixie AS native-server-build
+WORKDIR /build
+COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /build/
+COPY rust/userio-native-server/src /build/src
+RUN cargo build --release --locked --bin userio-native-server
+
 FROM rust:1.95-trixie AS himalaya-build
 RUN cargo install himalaya --version 2.0.0 --locked --root /out
 
@@ -63,6 +86,12 @@ COPY --from=dion-call-build /out/userio-dion-call-helper /opt/userio-dion-call-h
 COPY --from=telegram-rust-build /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
 COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
+COPY --from=mcp-facade-build --chmod=0755 /build/target/release/userio-mcp-facade /usr/local/bin/userio-mcp-facade
+COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --chmod=0644 deploy/containers/check_userio_native_server.py /opt/universal-userio/native-core-source/check_userio_native_server.py
+RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/userio-requirements.txt
 # Release contexts may be extracted under umask 077. Set program modes on
@@ -70,24 +99,31 @@ RUN pip install --no-cache-dir -r /tmp/userio-requirements.txt
 COPY --chmod=0644 deploy/whatsapp-qr-connector/package*.json /opt/userio-whatsapp-qr/
 RUN cd /opt/userio-whatsapp-qr && npm ci --omit=dev --no-audit --no-fund \
     && mkdir -p /opt/userio-matrix-bridge /run/userio /opt/userio-migration-deps
-COPY --chmod=0644 pyproject.toml /opt/universal-userio/
+COPY --chmod=0644 pyproject.toml setup.cfg MANIFEST.in /opt/universal-userio/
 COPY --chmod=u=rwX,go=rX src /opt/universal-userio/src
-# Install just the locked release extension in the final interpreter's import
-# path. Retain its exact build inputs for the existing source-hash preflight.
-COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core-python/target/release/lib_userio_core.so /usr/local/lib/python3.12/site-packages/_userio_core.abi3.so
-COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core/Cargo.toml /build/rust/userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
-COPY --from=archive-intake-build --chmod=u=rwX,go=rX /build/rust/userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
-COPY --from=archive-intake-build --chmod=0644 /build/rust/userio-core-python/Cargo.toml /build/rust/userio-core-python/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core-python/
-COPY --from=archive-intake-build --chmod=u=rwX,go=rX /build/rust/userio-core-python/src /opt/universal-userio/native-core-source/rust/userio-core-python/src
+# Install the locked wheel (including the extension) through package metadata.
+# Retain its exact build inputs for the existing source-hash preflight.
+COPY --from=native-core-wheel /out/userio-wheel/ /tmp/userio-wheel/
+RUN pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl && rm -rf /tmp/userio-wheel
+COPY --from=native-core-wheel --chmod=0644 /build/rust/userio-core/Cargo.toml /build/rust/userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
+COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
+COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
+COPY --from=native-core-wheel --chmod=0644 /build/rust/userio-core-python/Cargo.toml /build/rust/userio-core-python/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core-python/
+COPY --from=native-core-wheel --chmod=u=rwX,go=rX /build/rust/userio-core-python/src /opt/universal-userio/native-core-source/rust/userio-core-python/src
 COPY --chmod=0644 deploy/containers/check_userio_core.py /opt/universal-userio/native-core-source/check_userio_core.py
-RUN python -I /opt/universal-userio/native-core-source/check_userio_core.py
+COPY --chmod=0644 scripts/check_installed_native_core.py /opt/universal-userio/native-core-source/check_installed_native_core.py
+RUN python -I /opt/universal-userio/native-core-source/check_userio_core.py \
+    && python -I /opt/universal-userio/native-core-source/check_installed_native_core.py
 COPY --chmod=u=rwX,go=rX deploy/whatsapp-qr-connector /opt/userio-whatsapp-qr
 COPY --chmod=0644 deploy/matrix-provider-bridge/bridge.py /opt/userio-matrix-bridge/bridge.py
 COPY --from=himalaya-build /out/bin/himalaya /opt/userio-migration-deps/himalaya
 COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
-# Site add-ons: a public clone has only the README of this directory and no
-# release.json. scripts/container_release.py puts them into its release context.
+# Optional installation add-ons stay outside the public source package.
 COPY --chmod=u=rwX,go=rX deploy/containers/external/ /opt/userio-migration-deps/
+# Keep the deployed standalone entry and its sibling modules together, including
+# direct public-clone image builds that do not use the release context helper.
+COPY --chmod=0755 scripts/userio_hermes_dispatcher.py /opt/userio-migration-deps/userio_hermes_dispatcher.py
+COPY --chmod=u=rwX,go=rX scripts/userio_hermes_dispatcher_lib/ /opt/userio-migration-deps/userio_hermes_dispatcher_lib/
 COPY --chmod=0644 deploy/containers/release.jso[n] /opt/universal-userio/.userio-release.json
 COPY deploy/universal-userio-gmail-password /usr/local/bin/universal-userio-gmail-password
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
@@ -95,8 +131,7 @@ RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs 
         /opt/userio-whatsapp-qr \
     && ln -sf /usr/local/bin/python3 /usr/bin/python3 \
     && ln -s /usr/local /opt/universal-userio/.venv
-RUN pip install --no-deps --no-cache-dir . \
-    && mkdir -p /home/roomhacker/.cargo/bin \
+RUN mkdir -p /home/roomhacker/.cargo/bin \
     && ln -s /opt/userio-migration-deps/himalaya /home/roomhacker/.cargo/bin/himalaya \
     && chmod 755 /usr/local/bin/universal-userio-gmail-password /opt/userio-dion-call-helper
 STOPSIGNAL SIGTERM
@@ -143,7 +178,7 @@ COPY deploy/containers/frontend.conf /etc/nginx/conf.d/default.conf
 RUN chmod -R a=rX /usr/share/nginx/html
 
 # Portable UserIO Voice: external STT/TTS/SDK endpoints, no host code mounts.
-FROM python:3.12-slim AS portable-voice
+FROM python:3.12-slim-trixie AS portable-voice
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/usr/local/lib/agentcall:/opt/universal-userio/src
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg espeak ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -156,16 +191,19 @@ RUN sed -i 's/^matrix-nio\[e2e\]==/matrix-nio==/' /tmp/requirements.txt \
 RUN pip freeze > /opt/userio-voice-dependencies.txt
 ARG USERIO_REVISION
 LABEL com.userio.portable-voice="1" org.opencontainers.image.revision=$USERIO_REVISION
-COPY pyproject.toml /opt/universal-userio/
+COPY pyproject.toml setup.cfg MANIFEST.in /opt/universal-userio/
 COPY src /opt/universal-userio/src
 COPY scripts /opt/universal-userio/scripts
+COPY --from=native-core-wheel /out/userio-wheel/ /tmp/userio-wheel/
+RUN pip install --no-deps --no-cache-dir /tmp/userio-wheel/*.whl \
+    && rm -rf /tmp/userio-wheel \
+    && python -I /opt/universal-userio/scripts/check_installed_native_core.py
 COPY --from=asterisk-client /out/ /opt/userio-migration-deps/
 # Optional external Secretary adapter; a public clone builds without it.
 COPY deploy/containers/external/ /usr/local/lib/agentcall/
 RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs exec /opt/userio-migration-deps/asterisk "$@"\n' > /usr/sbin/asterisk \
     && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk \
     && /usr/sbin/asterisk -V \
-    && pip install --no-deps --no-cache-dir . \
     && ln -s /usr/local /opt/universal-userio/.venv \
     && find /opt/universal-userio/src/universal_userio/voice -maxdepth 1 -name '*.py' \
         -exec ln -s '{}' /usr/local/lib/agentcall/ \; \

@@ -95,3 +95,20 @@ def test_adapter_library_imports_without_site_packages_or_daemons():
         capture_output=True, text=True, timeout=5)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == 'library-ready'
+
+def test_close_kills_sigterm_ignoring_edge_without_waiting_a_full_rollout_grace(tmp_path):
+    script = 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'
+    supervisor = runtime.Supervisor({'processes': []}, status=tmp_path / 'status.json')
+    supervisor.start({'name': 'edge', 'command': [sys.executable, '-c', script],
+                      'cwd': str(tmp_path), 'environment': {}})
+    time.sleep(.1)
+    started = time.monotonic()
+    try:
+        clean = supervisor.close()
+    finally:
+        if supervisor.children['edge'].poll() is None:
+            supervisor.children['edge'].kill()
+            supervisor.children['edge'].wait()
+    elapsed = time.monotonic() - started
+    assert not clean
+    assert elapsed < 7, f'edge shutdown took {elapsed:.1f}s'

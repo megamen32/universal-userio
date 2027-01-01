@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Sequence
 from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, decode_saved_limits, limits_from_sources
+from universal_userio.rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 CHUNK_CHARS = 1200
 CHUNKS_PER_REQUEST = 8
@@ -136,6 +137,7 @@ def resolve_settings(store: Any, *, user_id: str | None = None,
         limits=limits_from_sources(
             environment,
             decode_saved_limits(saved.get("limits_json")),
+            evaluator=store_read_evaluator(store),
         ),
     )
     return settings if settings.configured() else replace(settings, enabled=False)
@@ -167,11 +169,44 @@ def instruction_query(model: str, query: str) -> str:
     return f"Instruct: {QUERY_INSTRUCTION}\nQuery: {text}"
 
 
-def chunk_text(body: str, size: int = CHUNK_CHARS) -> list[str]:
+def chunk_text(body: str, size: int = CHUNK_CHARS, *, evaluator=None) -> list[str]:
     """Split on whitespace where possible; a long unbroken block is hard-cut."""
+    # Preserve Python's exact whitespace/coercion contract (also used by the
+    # existing body hash). Only normalized text crosses the pure ABI.
     text = " ".join(str(body or "").split())
+    if evaluator is not None:
+        if type(size) is not int or size <= 0:
+            raise CoreBindingError()
+        # A larger size cannot change an already fitting text. Keep the wire
+        # bounded even for callers passing arbitrary-size Python integers.
+        result = evaluate_result(evaluator, "semantic.chunk_text",
+                                 {"text":text,"size":min(size,max(1,len(text)))})
+        if type(result) is not dict or set(result) != {"chunks"} or type(result["chunks"]) is not list:
+            raise CoreBindingError()
+        chunks = result["chunks"]
+        cursor = 0
+        for chunk in chunks:
+            # Stable vector slots require the exact original cut, not just
+            # contiguous text. Check boundaries against the original string
+            # (no repeated suffix copies) before any embedding/upsert effect.
+            end = len(text)
+            if end - cursor > size:
+                end = text.rfind(" ", cursor, cursor + size)
+                if end < cursor + size // 2:
+                    end = cursor + size
+            if (type(chunk) is not str or not chunk or len(chunk) != end - cursor
+                    or not text.startswith(chunk,cursor)):
+                raise CoreBindingError()
+            cursor = end
+            if cursor < len(text) and text[cursor] == " ":
+                cursor += 1
+        if cursor != len(text):
+            raise CoreBindingError()
+        return chunks
     if not text:
         return []
+    # REMOVE_AFTER 2027-04-30: retire the duplicate Python chunk partition
+    # after compiled semantic worker parity, without changing indexed identities.
     chunks: list[str] = []
     while len(text) > size:
         cut = text.rfind(" ", 0, size)
@@ -505,12 +540,12 @@ def _status_from_db(store: Any, db: Any, uid: str, fingerprint: str,
 
 def _write_state(store: Any, uid: str, fingerprint: str, row: Any, chunks: int, digest: str, state: str,
                  error: str = "") -> None:
-    db = store._connection
+    from .store_reads import read_one, write
     rowid = int(row["rowid"])
-    current = db.execute(
+    current = read_one(store,
         "SELECT user_id,conversation_id,message_id,body_sha256,chunks,state,error "
         "FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? AND message_rowid=?",
-        (uid, fingerprint, rowid)).fetchone()
+        (uid, fingerprint, rowid))
     if (current is not None
             and str(current["user_id"]) == uid
             and str(current["conversation_id"]) == str(row["conversation_id"])
@@ -520,7 +555,7 @@ def _write_state(store: Any, uid: str, fingerprint: str, row: Any, chunks: int, 
             and str(current["state"]) == state
             and str(current["error"]) == error):
         return
-    db.execute(
+    write(store,
         "INSERT INTO search_vector_state_v2(message_rowid,user_id,fingerprint,conversation_id,message_id,"
         "body_sha256,chunks,state,error,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(user_id,fingerprint,message_rowid) DO UPDATE SET conversation_id=excluded.conversation_id,"
@@ -542,21 +577,22 @@ def index_rows(store: Any, settings: SemanticSettings, rows: Sequence[Any], *, u
     chunks are completely written, so an outage or a cancelled run resumes at
     the first unfinished row instead of skipping it forever.
     """
-    db = store._connection
+    from .store_reads import commit, read_one, write
     fingerprint = config_fingerprint(settings)
     hints: dict[int, int] = {}
     plan: list[tuple[Any, int, str, str, int]] = []
     already_written: dict[int, int] = {}
+    evaluator = store_read_evaluator(store)
     for row in rows:
-        chunks = chunk_text(row["body"])
+        chunks = chunk_text(row["body"], evaluator=evaluator)
         digest = body_hash(row["body"])
         total = len(chunks)
         if not total:
             continue
         rowid = int(row["rowid"])
-        hint = db.execute("SELECT revision FROM search_vector_queue_v2 WHERE user_id=? "
-                          "AND fingerprint=? AND message_rowid=? AND operation='upsert'",
-                          (uid, fingerprint, rowid)).fetchone()
+        hint = read_one(store, "SELECT revision FROM search_vector_queue_v2 WHERE user_id=? "
+                        "AND fingerprint=? AND message_rowid=? AND operation='upsert'",
+                        (uid, fingerprint, rowid))
         if hint is not None:
             hints[rowid] = int(hint["revision"])
         # A message that did not fit into an earlier slice keeps its place:
@@ -565,9 +601,9 @@ def index_rows(store: Any, settings: SemanticSettings, rows: Sequence[Any], *, u
         # from its first chunk on every slice. An edited body starts over,
         # because its stored digest no longer matches.
         already = 0
-        prior = db.execute(
-            "SELECT chunks, body_sha256, state FROM search_vector_state_v2 ""WHERE user_id=? AND fingerprint=? AND message_rowid=?",
-            (uid, fingerprint, rowid)).fetchone()
+        prior = read_one(store,
+            "SELECT chunks, body_sha256, state FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? AND message_rowid=?",
+            (uid, fingerprint, rowid))
         if (prior is not None and str(prior["state"]) == "partial"
                 and str(prior["body_sha256"] or "") == digest):
             already = max(0, min(int(prior["chunks"] or 0), total))
@@ -629,36 +665,36 @@ def index_rows(store: Any, settings: SemanticSettings, rows: Sequence[Any], *, u
         contiguous = scope_checkpoint(store, uid, fingerprint)
         for row in rows:
             rowid = int(row["rowid"])
-            indexed_row = db.execute("SELECT state,body_sha256 FROM search_vector_state_v2 "
-                                     "WHERE user_id=? AND fingerprint=? AND message_rowid=?",
-                                     (uid, fingerprint, rowid)).fetchone()
+            indexed_row = read_one(store, "SELECT state,body_sha256 FROM search_vector_state_v2 "
+                                   "WHERE user_id=? AND fingerprint=? AND message_rowid=?",
+                                   (uid, fingerprint, rowid))
             if indexed_row is None or indexed_row["state"] != "indexed" or indexed_row["body_sha256"] != body_hash(row["body"]):
                 break
             contiguous = max(contiguous, rowid)
-        db.execute("UPDATE search_vector_namespace_v2 SET checkpoint=max(checkpoint,?) "
-                   "WHERE user_id=? AND fingerprint=?", (contiguous, uid, fingerprint))
+        write(store, "UPDATE search_vector_namespace_v2 SET checkpoint=max(checkpoint,?) "
+              "WHERE user_id=? AND fingerprint=?", (contiguous, uid, fingerprint))
     # Consume only hints this write is newer than, so an edit that arrived while
     # we were embedding stays queued instead of being silently dropped.
     for row in rows:
         rowid = int(row["rowid"])
-        state = db.execute("SELECT state,body_sha256,conversation_id,message_id FROM search_vector_state_v2 WHERE user_id=? "
-                           "AND fingerprint=? AND message_rowid=?", (uid, fingerprint, rowid)).fetchone()
+        state = read_one(store, "SELECT state,body_sha256,conversation_id,message_id FROM search_vector_state_v2 WHERE user_id=? "
+                         "AND fingerprint=? AND message_rowid=?", (uid, fingerprint, rowid))
         if state is None or str(state["state"]) != "indexed":
             continue
         if rowid not in hints:
             continue
         # An edit can arrive while the embedding call is in flight. Consume
         # only the exact observed hint and still-matching live body.
-        live = db.execute("SELECT body,user_id,deleted_at,conversation_id,message_id FROM messages WHERE rowid=?", (rowid,)).fetchone()
+        live = read_one(store, "SELECT body,user_id,deleted_at,conversation_id,message_id FROM messages WHERE rowid=?", (rowid,))
         if (live is None or live["user_id"] != uid or live["deleted_at"] is not None
                 or body_hash(live["body"]) != state["body_sha256"]
                 or live["conversation_id"] != state["conversation_id"]
                 or live["message_id"] != state["message_id"]):
             continue
-        db.execute("DELETE FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
-                   "AND message_rowid=? AND operation='upsert' AND revision=?",
-                   (uid, fingerprint, rowid, hints[rowid]))
-    db.commit()
+        write(store, "DELETE FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
+              "AND message_rowid=? AND operation='upsert' AND revision=?",
+              (uid, fingerprint, rowid, hints[rowid]))
+    commit(store)
     return {"indexed": indexed, "chunks": chunk_count, "failed": len(failing), "partial": partial,
             "complete_through": highest_complete, "stopped": 1 if stopped else 0}
 
@@ -722,13 +758,13 @@ def drain_queue(store: Any, settings: SemanticSettings, *, user_id: str | None =
     """
     uid = store._user(user_id)
     fingerprint = ensure_namespace(store, uid, settings)
-    db = store._connection
-    pending = db.execute(
+    from .store_reads import commit, read_all, read_one, write
+    pending = read_all(store,
         "SELECT q.message_rowid AS rowid,q.operation,q.revision,m.rowid AS live_rowid,"
         "m.conversation_id,m.message_id,m.body,m.deleted_at"
         " FROM search_vector_queue_v2 q LEFT JOIN messages m ON m.rowid=q.message_rowid AND m.user_id=q.user_id"
         " WHERE q.user_id=? AND q.fingerprint=? ORDER BY q.created_at,q.message_rowid LIMIT ?",
-        (uid, fingerprint, max(1, min(int(limit), MAX_CHUNK_ROWS)))).fetchall()
+        (uid, fingerprint, max(1, min(int(limit), MAX_CHUNK_ROWS))))
     upserts = [row for row in pending if row["operation"] == "upsert"
                and row["live_rowid"] and row["deleted_at"] is None and row["body"]]
     result = index_rows(store, settings, upserts, uid=uid, deadline=deadline)
@@ -737,31 +773,32 @@ def drain_queue(store: Any, settings: SemanticSettings, *, user_id: str | None =
     for row in pending:
         rowid = int(row["rowid"])
         key = (uid, fingerprint, rowid)
-        hint = db.execute("SELECT revision FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
-                          "AND message_rowid=?", key).fetchone()
+        hint = read_one(store, "SELECT revision FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
+                        "AND message_rowid=?", key)
         if rowid in upsert_ids:
             if hint is None:
                 applied += 1
             elif int(hint["revision"]) == int(row["revision"]):
-                db.execute("UPDATE search_vector_queue_v2 SET created_at=0 WHERE user_id=? "
-                           "AND fingerprint=? AND message_rowid=? AND revision=?", (*key, row["revision"]))
+                write(store, "UPDATE search_vector_queue_v2 SET created_at=0 WHERE user_id=? "
+                      "AND fingerprint=? AND message_rowid=? AND revision=?", (*key, row["revision"]))
             continue
         if hint is None or int(hint["revision"]) != int(row["revision"]):
             continue
-        state = db.execute("SELECT chunks FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? "
-                           "AND message_rowid=?", key).fetchone()
+        state = read_one(store, "SELECT chunks FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? "
+                         "AND message_rowid=?", key)
         count = int(state["chunks"]) if state else 0
         if count:
             acknowledged, receipt = qdrant_request(settings, "POST",
                            f"/collections/{settings.qdrant_collection}/points/delete?wait=true",
                            {"points": [point_id(uid, rowid, index) for index in range(count)]}, timeout=60)
             confirm_vector_write(acknowledged, receipt)
-        db.execute("DELETE FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? "
-                   "AND message_rowid=?", key)
-        db.execute("DELETE FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
-                   "AND message_rowid=? AND revision=?", (*key, row["revision"]))
+        with store._lock:
+            store._connection.execute("DELETE FROM search_vector_state_v2 WHERE user_id=? AND fingerprint=? "
+                                      "AND message_rowid=?", key)
+            store._connection.execute("DELETE FROM search_vector_queue_v2 WHERE user_id=? AND fingerprint=? "
+                                      "AND message_rowid=? AND revision=?", (*key, row["revision"]))
         deleted += 1
-    db.commit()
+    commit(store)
     return {**result, "deleted": deleted, "deferred": len(upserts) - applied}
 
 
@@ -898,21 +935,21 @@ def enqueue_refresh(store: Any, uid: str, rowid: int) -> None:
 
 def check_namespace(store: Any, uid: str, settings: SemanticSettings) -> None:
     """Reject reusing the same collection name with different known settings."""
+    from .store_reads import read_one
     current = config_fingerprint(settings)
-    db = store._connection
-    same_collection = db.execute(
+    same_collection = read_one(store,
         "SELECT fingerprint FROM search_vector_namespace_v2 WHERE user_id=? AND collection=?",
-        (uid, settings.qdrant_collection)).fetchone()
+        (uid, settings.qdrant_collection))
     if same_collection is not None and same_collection["fingerprint"] != current:
         raise SemanticUnavailable("use a separate collection for a different embedding configuration")
     if same_collection is not None:
         return
-    count = db.execute("SELECT COUNT(*) FROM search_vector_namespace_v2 WHERE user_id=?", (uid,)).fetchone()[0]
+    count = read_one(store, "SELECT COUNT(*) FROM search_vector_namespace_v2 WHERE user_id=?", (uid,))[0]
     legacy = meta(store, f"fingerprint:{uid}", "")
     # Keep one slot available for an exact legacy namespace not yet imported.
-    reserved_legacy = bool(legacy and legacy != current and db.execute(
+    reserved_legacy = bool(legacy and legacy != current and read_one(store,
         "SELECT 1 FROM search_vector_namespace_v2 WHERE user_id=? AND fingerprint=?",
-        (uid, legacy)).fetchone() is None)
+        (uid, legacy)) is None)
     if count >= MAX_FINGERPRINTS_PER_OWNER - int(reserved_legacy):
         raise SemanticUnavailable("owner index namespace limit reached")
 

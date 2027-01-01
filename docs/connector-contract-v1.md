@@ -23,6 +23,36 @@ single-provider and multi-provider configurations; no per-provider MCP
 implementation, duplicated delivery journal or provider-name branch is
 permitted in the gateway. Keep the currently published UserIO HTTP/MCP
 schema stable until versioned replacement parity has been demonstrated.
+A first standalone implementation (stdio MCP, discovery, reads, text send with
+`reconcile` readback) is [rust/userio-mcp-facade](../rust/userio-mcp-facade/README.md);
+it is not deployed.
+
+## Interactive text and taps
+
+Opt-in operation `message.buttons` uses one authenticated, explicitly permitted
+account and chat binding. A grant for this operation permits sends, their status
+reads and tap polls for that binding; it is not implied by text reply or history
+permission. Current carrier: the
+[verified Telegram connector](../connectors/telegram-grammers/README.md#inline-helper-for-interactive-messages-opt-in).
+
+- `input: {"mode":"send","chat_id":"…","text":"…","buttons":[{"id":"done","text":"Done"}]}`
+  uses the envelope's stable `request_id`. IDs are unique within the message
+  and text/labels are plain text. A confirmed result has `status:"sent"`,
+  the original `request_id`, `chat_id`, `peer_ref`, and `message_ref`.
+  Reusing a committed request with different content is refused.
+- `input: {"mode":"status","chat_id":"…"}` uses the original send's envelope
+  `request_id` and never sends. The connector reads back the original message
+  and exact keyboard when a transport receipt is incomplete. A missing history
+  match after submission is not evidence that the message was never sent.
+- `input: {"mode":"poll","chat_id":"…","cursor":0}` reads a bounded page of
+  durable tap events and returns `next_cursor`. Events carry `event_id`,
+  the original send `request_id`, `message_ref`, `button_id` and `actor_ref`.
+  The chat identifies the **originating send**, not independent proof of where
+  the Telegram client tapped. A tap is stored once per provider query identity.
+  Retrying the same cursor may replay the same event ID: consumers should
+  commit their processing and cursor atomically or deduplicate by event ID.
+  Continue polling when `provider_pending` is true even if this page is empty;
+  null means provider progress was unavailable but stored events were returned.
 
 ## Discovery
 
@@ -120,6 +150,15 @@ them before the first provider call and answers the profile read back plus the
 never adds a photo to the profile twice. Advertise both or, for a read-only account, only
 `own_profile`.
 
+`own_showcase` (read, no peer) answers `{"showcase":{"birthday","stories","music"}}`: `birthday` is
+`{"day","month","year"}` or null, a story has `story_ref`, `date`, `expires`, `kept` and `caption`, a
+track has `music_ref`, `title`, `performer` and `seconds`. `set_showcase` (write) takes `request_id`
+and exactly one of `birthday`, `story` (`data_base64`, `sha256`, `mime_type`, `caption`, `keep`),
+`music` (`data_base64`, `sha256`, `mime_type`, `title`, `performer`, `seconds`), `remove_birthday`,
+`remove_story_ref` and `remove_music_ref`. It answers the `ref` of what was added and the showcase
+read back; `showcase` is null when the change is made but could not be read. A repeated `request_id`
+never publishes twice. An account link never offers `set_showcase`.
+
 ### Restrictions of an account
 
 `account_events` may carry `restrictions` beside `events`: the newest 20 refusals
@@ -162,7 +201,7 @@ The built-in adapter names are the factory keys in `src/universal_userio/connect
 
 The web client reads `web_upload_mode` from account capabilities. `messenger` requires both `file_upload` and `file` and binds the upload to the original source message through approval. `disabled` hides the picker; `null` preserves the existing draft upload controls. For registered Messenger actions, opaque message IDs are bounded to 256 non-whitespace characters; provider-specific ID checks still apply on Telegram, VK, MAX, Dion and Gmail.
 
-`media_send` and `schedule` use the draft envelope with ordered UserIO upload IDs for staged media. These operations require access to the account-bound upload store. `schedule` adds `schedule_date` (Unix seconds) and expects `status: scheduled`. A connector without shared storage can use the Messenger file envelope with inline bytes. A missing or ambiguous draft operation fails before submission and releases the claim. An uncertain result after dispatch keeps the claim.
+`media_send` and `schedule` use the draft envelope with ordered UserIO upload IDs for staged media. These operations require access to the account-bound upload store. `schedule` adds `schedule_date` (Unix seconds) and expects `status: scheduled`. A connector without shared storage advertises `media_inline` next to `media_send`: its attachments then have the inline shape of `reply` above and `entities` carries the styles of the caption; more than 16 MiB of files together is refused before submission. A connector without shared storage can use the Messenger file envelope with inline bytes. A missing or ambiguous draft operation fails before submission and releases the claim. An uncertain result after dispatch keeps the claim.
 Only the explicit `matrix-reply` binding advertises draft `reply` in addition to `channels.read`; existing `matrix` registrations remain read-only. Account send permission, user scope and approval still apply. Do not register both for the same account: overlapping reads fail closed. The binding uses the existing plain-text sender and rejects reply anchors, threads and attachments before submission rather than dropping them; encrypted rooms are also rejected by the sender. It does not expose edit, reactions, media or other Matrix provider capabilities. Encryption checks, account identity and Matrix transaction receipts remain those of the existing sender; an indeterminate outcome stays claimed for the existing read-only reconciliation path. Synthetic provider evidence covers matching transaction, sender, room and content, ambiguous matches and wrong scope; provider history that lacks a transaction ID cannot confirm delivery. No new Matrix provider session is created.
 
 This is operator-controlled service configuration, not user input. The token file is administrator-owned and read on each request. Each registration has its own token. Register only trusted endpoints, and use TLS where the network is not trusted. Unregistered accounts retain their existing local read path without network traffic. Registered reads require an existing locally owned conversation, enabled account read permission, UserIO read capability and applicable token/chat grant before discovery or dispatch. A configured connector must advertise the operation; conflicting eligible registrations, unauthorized targets and unsupported operations fail closed. For an in-process test or application registration, construct `HttpConnector(url, token=token)` or `HttpConnector(url, token_file=path)` and register it with `ConnectorRegistry({(user_id, account_ref): [connector]})`.

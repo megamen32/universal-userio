@@ -11,7 +11,9 @@ import time
 import uuid
 import wave
 from . import meeting_url
+from ..telemost_recorder_config import recorder_mode
 from ..contracts import InboxMessage
+from ..rust_core_binding import configured_read_evaluator, evaluate_result
 
 ROOT=Path('/var/lib/universal-userio/telemost')
 REMOTE='/home/roomhacker/.local/share/userio-telemost'
@@ -34,11 +36,12 @@ class Meetings:
         return data.getvalue()
 
     def _command(self):
-        if os.environ.get('USERIO_TELEMOST_LOCAL')=='1':
+        mode=recorder_mode(os.environ)
+        if mode is None:raise RuntimeError('Telemost recorder not configured')
+        if mode=='local':
             import sys
             return [sys.executable,'-m','universal_userio.telemost.client']
-        host=os.environ.get('USERIO_TELEMOST_SSH_HOST','')
-        if host not in {'192.168.2.5','192.168.2.75'}:raise RuntimeError('Telemost recorder not configured')
+        host=os.environ['USERIO_TELEMOST_SSH_HOST']
         return ['runuser','-u','roomhacker','--','ssh','-o','BatchMode=yes','-o','ConnectTimeout=5',
                 'roomhacker@'+host,'env','PYTHONPATH='+REMOTE+'/source',REMOTE+'/venv/bin/python',
                 '-m','universal_userio.telemost.client']
@@ -74,7 +77,21 @@ class Meetings:
         for path in self.root.glob('*/meeting.json'):
             record=json.loads(path.read_text())
             if record['owner']==owner:records.append(record)
-        return sorted(records,key=lambda r:r['started_at'],reverse=True)[:50]
+        # The existing loader/owner boundary above remains authoritative.
+        # Only the admitted numeric ordering keys cross the pure core ABI;
+        # original records (including all opaque fields) remain in Python.
+        evaluator=configured_read_evaluator()
+        if evaluator is None:
+            return sorted(records,key=lambda r:r['started_at'],reverse=True)[:50]
+        result=evaluate_result(evaluator,'telemost.order_metadata_times',
+                               {'started_at':[r['started_at'] for r in records]})
+        indices=result.get('indices') if type(result) is dict else None
+        if (type(result) is not dict or set(result)!={'indices'} or type(indices) is not list
+                or len(indices)!=min(len(records),50)
+                or any(type(i) is not int or i<0 or i>=len(records) for i in indices)
+                or len(set(indices))!=len(indices)):
+            raise ValueError('invalid_core_response')
+        return [records[i] for i in indices]
 
     @staticmethod
     def _match(record, expected):

@@ -354,6 +354,7 @@ impl PreparedClient {
         let batch=e::Updates::Updates(t::Updates { updates:vec![e::Update::NewMessage(t::UpdateNewMessage {message,pts:if mode=="guarded-recover" {14} else if mode=="guarded-failed" {13} else if mode=="guarded-replay" {12} else {11},pts_count:1})],users:vec![],chats:vec![],date:101,seq:if mode=="guarded-failed" {4} else if mode=="guarded-recover" || mode=="guarded-replay" {3} else {2} });
         updates_tx.send(grammers_session::updates::UpdatesLike::Updates(batch)).await.map_err(|_| "intake closed")?;
         consumer_received.await.map_err(|_| "missing fixture batch")?;
+        if mode=="guarded-handover" { println!("child_received=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?; }
         if mode=="guarded-stop" || mode=="guarded-cancel" {
             let mut bytes=Vec::new(); 0x7600b9d3u32.serialize(&mut bytes); 0i32.serialize(&mut bytes); 0i32.serialize(&mut bytes);
             (if mode=="guarded-cancel" {61i32} else {51i32}).serialize(&mut bytes); e::Peer::User(t::PeerUser { user_id:1 }).serialize(&mut bytes);
@@ -371,6 +372,10 @@ impl PreparedClient {
             println!("consumer_exited=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
             return Ok(());
         }
+        }
+        if mode=="guarded-handover" {
+            let input=tokio::task::spawn_blocking(|| { use std::io::BufRead; let mut line=String::new(); std::io::stdin().read_line(&mut line).map(|_| line) }).await.map_err(|_| "control failed")?.map_err(|_| "control failed")?;
+            if input.trim()!="stop" { return Err("control invalid"); }
         }
         println!("stop_requested=true"); std::io::stdout().flush().map_err(|_| "output unavailable")?;
         let (reply,stopped)=tokio::sync::oneshot::channel();
@@ -556,11 +561,17 @@ pub struct RunningClient {
 }
 impl RunningClient {
     pub(crate) fn actor_finished(&self)->bool { self.requests.is_closed() || self.task.as_ref().is_some_and(|task|task.is_finished()) }
-    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64)->Result<String,&'static str> {
-        crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random).await
+    pub async fn draft_stored(&self,db:&std::path::Path,user:&str,account:&str,chat:&str,text:&str,random:i64,anchor:serde_json::Value)->Result<String,&'static str> {
+        crate::lifecycle::request_draft(&self.requests,db,user,account,chat,text,random,anchor).await
     }
     pub async fn react_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,emoji:&str)->Result<(),&'static str> {
         crate::lifecycle::request_react(&self.requests,db,user,account,id,emoji).await
+    }
+    pub async fn button_prepare_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str)->Result<Vec<u8>,&'static str> {
+        crate::lifecycle::request_button_prepare(&self.requests,db,user,account,id,row,column,text).await
+    }
+    pub async fn button_click_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,row:u32,column:u32,text:&str,data:Vec<u8>)->Result<String,&'static str> {
+        crate::lifecycle::request_button_click(&self.requests,db,user,account,id,row,column,text,data).await
     }
     pub async fn download_stored(&self,db:&std::path::Path,user:&str,account:&str,id:&str,index:usize)->Result<serde_json::Value,&'static str> {
         crate::lifecycle::request_download_stored(&self.requests,db,user,account,id,index).await

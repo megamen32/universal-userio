@@ -272,3 +272,41 @@ Settled owner relay API on30192, existing protected bearer:
 `POST .../<id>/close` after worker teardown, no implicit discard. Caller is pinned
 to the existing client generation; recovery never moves an active call to a new
 client. This is the agreed seam, not evidence of its installation.
+
+## Notice Place binding after the Telegram session migration
+
+The native connector now owns the Secretary's Telegram session. The old
+messaging-relay registration was removed; the call manager formerly looked
+there and rejected even an enabled Telegram account. The installed native
+connector does not expose the private call relay API described above. A
+reachable messaging service or an enrolled account is not call readiness.
+
+To activate the call-only binding, the connector that owns the existing
+session must expose the private call relay API. Do not start a second Telegram
+client or copy a session. Configure the UserIO core with:
+
+- \`USERIO_TELEGRAM_CALL_RELAY_URL\`: relay origin (HTTPS, or HTTP on literal
+  loopback via a private transport).
+- \`USERIO_TELEGRAM_CALL_RELAY_TOKEN_FILE\`: absolute path to the existing relay
+  bearer in a protected regular file owned by root or the backend UID with
+  no group/other access. Not a Telegram session credential.
+- \`USERIO_TELEGRAM_NOTICE_ACCOUNT\` and \`USERIO_TELEGRAM_NOTICE_TARGET\`: exact
+  enrolled sender and the receiver permitted by the relay. The old
+  messaging-relay target is not a substitute.
+- \`USERIO_TELEGRAM_CALL_CONTROL_SOCKET\`: absolute path to the approved voice
+  gateway's mounted control socket (defaults to the historical local path).
+  Verify Telegram worker support on that gateway; a socket file alone is
+  not proof that the worker is installed or healthy.
+
+Before activation, use the relay's authenticated, read-only
+\`GET /userio/telegram/calls/capabilities\` to confirm HTTP 200,
+\`configured: true\`, exact \`account_id\`, exact \`recipient_id\`, and all five
+methods. Log only status and match booleans. Do not POST to check readiness;
+live voice testing is Matrix-only, in an isolated test room. The application
+rechecks capabilities before every new admission; it does not resume or
+reissue old calls when a relay becomes available.
+
+Rollback: remove the two \`USERIO_TELEGRAM_CALL_RELAY_*\` environment entries
+via the normal backend rollout after draining in-flight admissions. Preserve
+the UserIO and relay claim ledgers; no restoration to an earlier snapshot,
+redial, Telegram session move, or change to messaging is required.
