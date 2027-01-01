@@ -6,6 +6,7 @@ import time
 from universal_userio.contracts import InboxMessage
 from universal_userio.service import UserIOService
 from universal_userio.store import SQLiteUserIOStore
+from read_bench_fixture import complete_db_fixture
 
 
 def build(path):
@@ -58,6 +59,7 @@ def build(path):
             "INSERT INTO attachment_search_text(user_id,source,message_id,idx,text) VALUES(?,?,?,0,'synthetic attachment searchable')",
             rows,
         )
+    complete_db_fixture(store, service)
     print("counts", store._connection.execute("SELECT count(*) FROM conversations").fetchone()[0],
           store._connection.execute("SELECT count(*) FROM messages").fetchone()[0], flush=True)
     store.close()

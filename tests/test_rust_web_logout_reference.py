@@ -41,10 +41,10 @@ def handler(connection, auto, secure):
     compile_nodes([digest, method(store_tree, "oauth_session_user")], store_ns)
     connection.executescript("""
         CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL);
-        CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+        CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL,source_token_id TEXT);
         INSERT INTO users VALUES ('fictional-user','fictional-name','user');
     """)
-    connection.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0)",
+    connection.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0,NULL)",
                        (store_ns["_token_hash"](FICTIONAL),))
     connection.commit()
     # The reference read store is genuinely read-only after fixture setup.

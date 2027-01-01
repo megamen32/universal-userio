@@ -62,29 +62,45 @@ def test_actual_fictional_scoped_and_expiring_token_metadata():
                 {"conversation_id":"fictional-chat","access":"read_only"}],"telegram_admin":False}]
             # The fixture records exercise only the existing read verifier.
             # No real grants are issued and no authorization action follows.
+            store._connection.execute("INSERT INTO oauth_connections(id,user_id,client_id,created_at,legacy)"
+                                      " VALUES ('fixture-family',?,'fictional-client',0,0)", (owner.user_id,))
+            store._connection.execute("INSERT INTO oauth_connections(id,user_id,client_id,created_at,legacy)"
+                                      " VALUES ('fixture-foreign-family','fictional-foreign-owner','fictional-client',0,0)")
             cases=[
                 ("fixture-actions","personal","access","messenger_actions",["fictional-account"],None),
                 ("fixture-legacy","personal","access","telegram_admin",["fictional-account"],None),
                 ("fixture-scoped","personal","access","scoped_messenger",grants,None),
                 ("fixture-oauth","oauth","access","userio",None,20.0),
+                ("fixture-orphan","oauth","access","userio",None,20.0),
+                ("fixture-foreign","oauth","access","userio",None,20.0),
+                ("fixture-other-client","oauth","access","userio",None,20.0),
                 ("fixture-refresh","oauth","refresh","userio",None,None),
                 ("fixture-mandate","task_mandate","access",None,None,None),
             ]
             for name,kind,token_type,scope,refs,expiry in cases:
                 digest=hashlib.sha256(name.encode()).digest()
+                client = ("other-fixture-client" if name == "fixture-other-client" else "fictional-client") if kind == "oauth" else None
+                family = ({"fixture-orphan": None, "fixture-foreign": "fixture-foreign-family"}.get(name, "fixture-family")
+                          if kind == "oauth" else None)
                 store._connection.execute(
-                    "INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope,account_refs,expires_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)",
-                    ("id-"+name,owner.user_id,digest,0,kind,token_type,scope,None if refs is None else json.dumps(refs),expiry),
+                    "INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope,account_refs,expires_at,"
+                    "oauth_client_id,oauth_connection_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    ("id-"+name,owner.user_id,digest,0,kind,token_type,scope,None if refs is None else json.dumps(refs),
+                     expiry,client,family),
                 )
                 with patch("universal_userio.store.time.time",return_value=10.0):
                     principal=store.authenticate_token(name)
                 row=store._connection.execute(query("MATCH_DIGEST"),(digest,10)).fetchone()
-                if token_type!="access" or kind=="task_mandate":
+                if token_type!="access" or kind=="task_mandate" or name in {
+                    "fixture-orphan", "fixture-foreign", "fixture-other-client"
+                }:
                     assert principal is None and row is None
                 else:
                     assert principal is not None and row is not None
                     assert tuple(row)[:6]==(owner.user_id,owner.username,owner.role,"id-"+name,kind,scope)
+                    if kind == "oauth":
+                        assert principal.oauth_connection_id == family and principal.oauth_client_id == client
+                        assert tuple(row)[8:10] == (client, family)
                     if scope in {"telegram_admin","messenger_actions","scoped_messenger"}:
                         assert principal.messenger_accounts==("fictional-account",)
                     if scope=="scoped_messenger":
@@ -97,6 +113,34 @@ def test_actual_fictional_scoped_and_expiring_token_metadata():
                     assert store._connection.execute(query("MATCH_DIGEST"),(digest,expiry)).fetchone() is None
         finally:
             store.close()
+
+def test_effective_visibility_uses_current_family_or_legacy_token_policy():
+    with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python", "USERIO_INBOUND_CONNECTORS": "[]",
+                                 "USERIO_AUTO_ACCOUNT_HOSTS": ""}, clear=True):
+        store = SQLiteUserIOStore(":memory:")
+        try:
+            owner = store.owner()
+            digest = store._token_hash("fictional-family-bearer")
+            store._connection.execute("INSERT INTO oauth_connections(id,user_id,client_id,created_at,legacy,hidden_chats)"
+                                      " VALUES ('fixture-family',?,'fictional-client',0,0,?)",
+                                      (owner.user_id, json.dumps(["fictional-family-hidden"])))
+            store._connection.execute("INSERT INTO api_tokens(id,user_id,token_hash,created_at,kind,token_type,scope,"
+                                      "oauth_client_id,oauth_connection_id,hidden_chats)"
+                                      " VALUES ('fixture-token',?,?,0,'oauth','access','userio','fictional-client',"
+                                      "'fixture-family',?)", (owner.user_id, digest, json.dumps(["fictional-legacy-hidden"])))
+            for legacy, expected in ((0, "fictional-family-hidden"), (1, "fictional-legacy-hidden")):
+                store._connection.execute("UPDATE oauth_connections SET legacy=?", (legacy,))
+                principal = store.authenticate_token("fictional-family-bearer")
+                assert principal.hidden_chats == (expected,)
+                match = store._connection.execute(query("MATCH_DIGEST"), (digest, 10)).fetchone()
+                recheck = store._connection.execute(query("RECHECK_ID"), ("fixture-token", 10, digest)).fetchone()
+                assert tuple(match) == tuple(recheck)
+                assert json.loads(match[10]) == [expected]
+            # This SQL is metadata-only; the native verifier must refuse a
+            # hidden/malformed policy rather than return an unrestricted scope.
+        finally:
+            store.close()
+
 
 def test_recheck_requires_previous_digest_and_current_user_row():
     with patch.dict(os.environ, {"USERIO_CORE_READ_VALIDATION": "python",

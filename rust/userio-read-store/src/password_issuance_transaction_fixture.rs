@@ -30,10 +30,11 @@ fn disposable() -> FixturePasswordLookup {
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, digest BLOB UNIQUE NOT NULL,
             created_at REAL NOT NULL, revoked_at REAL,
             kind TEXT NOT NULL DEFAULT 'personal', token_type TEXT NOT NULL DEFAULT 'access',
-            expires_at REAL, oauth_client_id TEXT, scope TEXT, account_refs TEXT, mandate_id TEXT,
-            hidden_chats TEXT);
+            expires_at REAL, oauth_client_id TEXT, scope TEXT, name TEXT NOT NULL DEFAULT '',
+            account_refs TEXT, mandate_id TEXT,
+            hidden_chats TEXT, oauth_connection_id TEXT);
         CREATE TABLE fixture_session (
-            digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+            digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL, source_token_id TEXT);
         CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
         CREATE TABLE fixture_child (
             parent_id INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED);
@@ -96,18 +97,20 @@ fn read_record(connection: &Connection, plan: &Plan) -> Result<Record, ()> {
     match &plan.record {
         Record::PersonalAccess { token_id, .. } => {
             let row = connection.query_row(
-                "SELECT id,user_id,digest,created_at,revoked_at,expires_at,scope,kind,token_type,oauth_client_id,account_refs,mandate_id
+                "SELECT id,user_id,digest,created_at,revoked_at,expires_at,scope,kind,token_type,oauth_client_id,account_refs,mandate_id,hidden_chats,oauth_connection_id,name
                  FROM main.fixture_access WHERE id=?1", [token_id], |r| {
                     Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?,
                         r.get::<_,f64>(3)?,r.get::<_,Option<f64>>(4)?,r.get::<_,Option<f64>>(5)?,
                         r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,
                         r.get::<_,Option<String>>(9)?,r.get::<_,Option<String>>(10)?,
-                        r.get::<_,Option<String>>(11)?))
+                        r.get::<_,Option<String>>(11)?,r.get::<_,Option<String>>(12)?,r.get::<_,Option<String>>(13)?,
+                        r.get::<_,String>(14)?))
                 }).map_err(|_| ())?;
-            // These additional current-schema fields default NULL in the
-            // actual legacy login insert; no client/mandate/account grant.
+            // Additional current-schema fields default NULL (or empty for
+            // name) in a login insert; no delegation or client/mandate/account grant.
             if row.7!="personal" || row.8!="access" || row.9.is_some()
-                || row.10.is_some() || row.11.is_some() { return Err(()); }
+                || row.10.is_some() || row.11.is_some() || row.12.is_some() || row.13.is_some()
+                || !row.14.is_empty() { return Err(()); }
             Ok(Record::PersonalAccess {
                 token_id:row.0, owner_id:row.1, digest:row.2.try_into().map_err(|_| ())?,
                 created_at_bits:row.3.to_bits(), revoked_at:row.4.map(f64::to_bits),
@@ -116,10 +119,11 @@ fn read_record(connection: &Connection, plan: &Plan) -> Result<Record, ()> {
             })
         }
         Record::OAuthSession { digest, .. } => {
-            let (owner_id, observed, expires) = connection.query_row(
-                "SELECT user_id,digest,expires_at FROM main.fixture_session WHERE digest=?1",
+            let (owner_id, observed, expires, source_token_id) = connection.query_row(
+                "SELECT user_id,digest,expires_at,source_token_id FROM main.fixture_session WHERE digest=?1",
                 [digest.as_slice()], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,
-                                             r.get::<_,f64>(2)?))).map_err(|_| ())?;
+                                             r.get::<_,f64>(2)?,r.get::<_,Option<String>>(3)?))).map_err(|_| ())?;
+            if source_token_id.is_some() { return Err(()); }
             Ok(Record::OAuthSession {owner_id, digest:observed.try_into().map_err(|_| ())?,
                                       expires_at_bits:expires.to_bits()})
         }
@@ -225,14 +229,18 @@ fn deferred_commit_failure_rolls_back_metadata_and_never_returns_success() {
 
 #[test]
 fn altered_metadata_or_nonisolated_store_cannot_commit() {
-    let mut store=disposable();
-    store.connection.execute_batch("
-        CREATE TRIGGER fixture_alter AFTER INSERT ON fixture_access
-        BEGIN UPDATE fixture_access SET account_refs='fictional-mismatch'; END;
-    ").unwrap();
-    assert_eq!(attempt(&mut store,"fictional-person",FICTIONAL,FixtureOperation::Access),Err(()));
-    assert!(store.connection.is_autocommit());
-    assert_eq!(counts(&store),(0,0,0));
+    // A login receipt cannot accept any added delegated metadata, including
+    // a name that now distinguishes delegated personal tokens from logins.
+    for field in ["account_refs", "name"] {
+        let mut store=disposable();
+        store.connection.execute_batch(&format!(
+            "CREATE TRIGGER fixture_alter AFTER INSERT ON fixture_access
+             BEGIN UPDATE fixture_access SET {field}='fictional-mismatch'; END;"
+        )).unwrap();
+        assert_eq!(attempt(&mut store,"fictional-person",FICTIONAL,FixtureOperation::Access),Err(()));
+        assert!(store.connection.is_autocommit());
+        assert_eq!(counts(&store),(0,0,0));
+    }
 
     let mut attached=disposable();
     attached.connection.execute_batch("ATTACH DATABASE ':memory:' AS other;").unwrap();

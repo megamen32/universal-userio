@@ -29,8 +29,8 @@ def fixture(audience=AUDIENCE, challenge=CHALLENGE, expiry=20.0):
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE web_session_tickets (ticket_hash BLOB PRIMARY KEY,"
-               "user_id TEXT,audience TEXT,code_challenge TEXT,expires_at REAL)")
-    db.execute("INSERT INTO web_session_tickets VALUES (?,?,?,?,?)", (
+               "user_id TEXT,audience TEXT,code_challenge TEXT,expires_at REAL,source_token_id TEXT)")
+    db.execute("INSERT INTO web_session_tickets VALUES (?,?,?,?,?,NULL)", (
         SQLiteUserIOStore._token_hash(TICKET), "fictional-user", audience, challenge, expiry
     ))
     db.commit()
@@ -45,7 +45,8 @@ def legacy_rollback():
              and n.name == "redeem_web_session_ticket"]
     block = node.body[-1]
     assert isinstance(block, ast.With)
-    assert "DELETE FROM web_session_tickets" in ast.unparse(block.body[-2])
+    index, = [i for i, stmt in enumerate(block.body) if "DELETE FROM web_session_tickets" in ast.unparse(stmt)]
+    assert isinstance(block.body[index], ast.If) and index < len(block.body)-1
     assert isinstance(block.body[-1], ast.Return)
     block.body[-1] = ast.parse("raise RollbackFixture()").body[0]
     scope = {"hashlib": hashlib, "hmac": hmac, "re": re, "time": SimpleNamespace(time=lambda: 10.0),
@@ -72,7 +73,7 @@ def test_actual_legacy_ticket_delete_and_rollback_on_disposable_store():
             assert SQLiteUserIOStore.redeem_web_session_ticket(store, **args) is None
         assert count() == 1
         with patch("universal_userio.store.time.time", return_value=10.0):
-            assert SQLiteUserIOStore.redeem_web_session_ticket(store, **args) == "fictional-user"
+            assert SQLiteUserIOStore.redeem_web_session_ticket(store, **args) == ("fictional-user", None)
             assert count() == 0
             assert SQLiteUserIOStore.redeem_web_session_ticket(store, **args) is None
     finally:
@@ -108,6 +109,11 @@ def test_exact_fixture_cas_sql_requires_current_plan_row_and_real_commit():
             assert db.execute(delete, (digest, AUDIENCE, "other-fixture", *args[3:])).rowcount == 0
             assert db.execute(delete, (*args[:3], "w" * 43, *args[4:])).rowcount == 0
         assert count() == 1
+        with db:
+            db.execute("UPDATE web_session_tickets SET source_token_id='fixture-source'")
+            assert db.execute(delete, args).rowcount == 0
+            assert count() == 1
+            db.execute("UPDATE web_session_tickets SET source_token_id=NULL")
         with pytest.raises(RollbackFixture):
             with db:
                 assert db.execute(delete, args).rowcount == 1

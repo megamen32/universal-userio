@@ -446,7 +446,7 @@ def handler(
                 return None, None
             principal = service._store.oauth_session_user(session.value)
             if (principal is None or principal.service_account
-                    or principal.read_only or principal.role != "owner"):
+                    or principal.read_only or principal.derived_session or principal.role != "owner"):
                 return None, None
             return principal, session.value
 
@@ -461,7 +461,9 @@ def handler(
         def _oauth_session(self) -> UserPrincipal | None:
             # Use the account currently selected in the cabinet, including
             # after switching users; a short-lived prior consent is fallback.
-            return self._cookie_principal("userio_web_session") or self._cookie_principal("userio_oauth_session")
+            principal = self._cookie_principal("userio_web_session") or self._cookie_principal("userio_oauth_session")
+            # A bridge session is not interactive consent for a new grant.
+            return None if principal and principal.derived_session else principal
 
         def _basic_client(self) -> tuple[str, str] | None:
             value = self.headers.get("Authorization", "")
@@ -575,6 +577,11 @@ def handler(
             if restricted is not None and restricted.hidden_chats and path != "/mcp":
                 self.close_connection = True
                 self._reply(403, {"error": "connection_read_scope_only"})
+                return
+            if restricted is not None and not restricted.read_only and (restricted.delegated_credential or restricted.derived_session) and (
+                    path == "/v1/personal-tokens" or path.startswith("/v1/personal-tokens/")
+                    or path in {"/v1/users", "/v1/webhooks/incoming"}):
+                self._reply(403, {"error": "personal_login_required"})
                 return
             if path == "/v1/questions/operation":
                 # The existing service token plus saved dot account binding
@@ -727,7 +734,7 @@ def handler(
                     if audience != "https://userio.dmo.airlockrun.ru":
                         self._reply(403, {"error": "web_session_audience_not_allowed"})
                         return
-                    user_id = service._store.redeem_web_session_ticket(
+                    redeemed = service._store.redeem_web_session_ticket(
                         ticket=str(payload.get("ticket") or ""),
                         code_verifier=str(payload.get("code_verifier") or ""),
                         audience=audience,
@@ -735,11 +742,12 @@ def handler(
                 except (ValueError, TypeError, json.JSONDecodeError, AttributeError):
                     self._reply(400, {"error": "invalid_request"})
                     return
-                if user_id is None:
+                if redeemed is None or redeemed[1] is None:
                     self._reply(401, {"error": "invalid_or_expired_ticket"})
                     return
+                user_id, source_token_id = redeemed
                 session = service._store.create_oauth_session(
-                    user_id, lifetime=_DASHBOARD_SESSION_LIFETIME
+                    user_id, lifetime=_DASHBOARD_SESSION_LIFETIME, source_token_id=source_token_id
                 )
                 self._reply(200, {"ok": True}, {
                     "Set-Cookie": self._session_cookie(
@@ -1123,6 +1131,18 @@ def handler(
                     except (ValueError, OSError, RuntimeError):
                         self._reply(502, {"error": "Проверочный webhook не доставлен. Проверьте адрес и повторите."}); return
                     self._reply(200, {"ok": True, "message": "Проверочное событие доставлено."}, {"Cache-Control": "no-store"})
+                    return
+                if path.startswith("/v1/oauth-connections/") and path.endswith("/hidden-chats"):
+                    from .oauth_connections import can_manage, update_hidden_chats
+                    if not can_manage(principal) or (not principal.token_id and
+                            self._cookie_principal("userio_web_session") is None):
+                        self._reply(403, {"error": "personal_login_required"}); return
+                    connection_id = unquote(path.removeprefix("/v1/oauth-connections/").removesuffix("/hidden-chats"))
+                    payload = self._json()
+                    if not isinstance(payload, dict) or set(payload) != {"hidden_chats"}:
+                        raise ValueError("hidden_chats list required")
+                    self._reply(200, update_hidden_chats(service._store, user_id, connection_id, payload["hidden_chats"]),
+                                {"Cache-Control": "no-store"})
                     return
                 if path.startswith("/v1/personal-tokens/") and path.endswith("/hidden-chats"):
                     if principal.service_account or principal.read_only or principal.messenger_accounts is not None:
@@ -2653,8 +2673,16 @@ def handler(
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                 return
+            if path == "/v1/oauth-connections":
+                from .oauth_connections import can_manage, list_connections
+                if not can_manage(principal) or (not principal.token_id and
+                        self._cookie_principal("userio_web_session") is None):
+                    self._reply(403, {"error": "personal_login_required"}); return
+                self._reply(200, {"connections": list_connections(service._store, user_id)},
+                            {"Cache-Control": "no-store"})
+                return
             if path == "/v1/personal-tokens":
-                if principal.service_account:
+                if principal.service_account or principal.oauth_connection_id or principal.derived_session:
                     self._reply(403, {"error": "personal login required"})
                     return
                 self._reply(200, {"tokens": personal_tokens.list(user_id)},
@@ -3257,7 +3285,7 @@ def handler(
                 self._reply(401, {"error": "unauthorized"})
                 return
             if path.startswith("/v1/personal-tokens/"):
-                if principal.service_account:
+                if principal.service_account or principal.delegated_credential or principal.derived_session:
                     self._reply(403, {"error": "personal login required"})
                     return
                 token_id = unquote(path.removeprefix("/v1/personal-tokens/"))
