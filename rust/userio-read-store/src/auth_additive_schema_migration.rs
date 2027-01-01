@@ -84,6 +84,14 @@ const COLUMNS: &[Column] = &[
         default: None,
         ddl: "ALTER TABLE main.api_tokens ADD COLUMN mandate_id TEXT",
     },
+    Column {
+        table: "api_tokens",
+        name: "hidden_chats",
+        kind: "TEXT",
+        not_null: 0,
+        default: None,
+        ddl: "ALTER TABLE main.api_tokens ADD COLUMN hidden_chats TEXT",
+    },
 ];
 const MANDATE_INDEX:Object=Object{
     name:"api_tokens_task_mandate_idx",kind:"index",table:"api_tokens",
