@@ -314,6 +314,14 @@ class SQLiteUserIOStore:
                 "CREATE INDEX IF NOT EXISTS messages_unread_conversation_idx "
                 "ON messages(user_id,conversation_id,deleted_at,seen_at)"
             )
+            # Count nonblank live text without reading every message body. The
+            # existing conversation/time and UNIQUE document-rowid indexes already
+            # support the other measured lookup plans.
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS messages_text_coverage_idx "
+                "ON messages(user_id) WHERE deleted_at IS NULL "
+                "AND length(trim(coalesce(body,''))) > 0"
+            )
             self._connection.execute("""CREATE TABLE IF NOT EXISTS telegram_read_state (
                 user_id TEXT NOT NULL, account_ref TEXT NOT NULL, peer_id TEXT NOT NULL,
                 inbox_max INTEGER NOT NULL DEFAULT 0, outbox_max INTEGER NOT NULL DEFAULT 0,
