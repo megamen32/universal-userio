@@ -7,6 +7,7 @@ import hashlib
 from typing import Any
 
 from .adapters import AdapterNotSupported, UnifiedChannels
+from .connection_visibility import canonical_chat_ids
 from .contracts import DeliveryNotSubmittedError, InboxMessage, UserPrincipal
 from .delivery_receipt import delivery_fields
 from .rust_core_binding import store_read_evaluator
@@ -60,6 +61,9 @@ class UserIOToolDispatcher:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
                             call=lambda child, args: self.dispatch(child, args, principal=principal))
+        if principal.hidden_chats:
+            from .connection_visibility import dispatch
+            return dispatch(self._store, self._service, principal, name, arguments)
         from .account_links import LINK_TOOLS, linked_principal, scoped_accounts
         if name in LINK_TOOLS:
             principal = linked_principal(self._store, principal, name.removeprefix('userio.messenger.'), arguments)
@@ -137,7 +141,7 @@ class UserIOToolDispatcher:
                     "error": f"{required_capability}_capability_disabled",
                 }
             if name == "userio.channels.search":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 from .search_surface import search_tool_response
                 return search_tool_response(
                     self._store, arguments, user_id=user_id,
@@ -162,7 +166,7 @@ class UserIOToolDispatcher:
                     result["content"] = markdown
                 return result
             if name == "userio.channels.list":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 query = str(arguments.get("search") or "").strip()
                 if query:
                     from .search_surface import search_response
@@ -181,7 +185,7 @@ class UserIOToolDispatcher:
                     ],
                 }
             if name == "userio.channels.read":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 adapter = channels.adapter(self._optional(arguments, "channel"))
                 before_id = arguments.get("before_id")
                 history_limit = arguments.get("history_limit")
@@ -215,7 +219,7 @@ class UserIOToolDispatcher:
                 conversation_id = str(
                     record.get("id") or record.get("conversation_id") or ""
                 )
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     raise KeyError("chat not found")
                 if conversation_id:
                     self._attach_task_reply_associations(
@@ -460,7 +464,7 @@ class UserIOToolDispatcher:
                     "token_returned_once": True,
                 }
             if name == "userio.inbox.list_new":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 channel = self._optional(arguments, "channel")
                 messages = self._store.new_messages(
                     source=channel, limit=int(arguments.get("limit", 50)), user_id=user_id
@@ -476,9 +480,9 @@ class UserIOToolDispatcher:
                     )
                 return {"ok": True, "messages": messages}
             if name == "userio.conversation.get":
-                ignored_chats = self._ignored_chats(arguments)
+                ignored_chats = canonical_chat_ids(self._store, user_id, self._ignored_chats(arguments))
                 conversation_id = self._required(arguments, "conversation_id")
-                if conversation_id in ignored_chats:
+                if ignored_chats and self._store.resolve_conversation_id(conversation_id, user_id=user_id) in ignored_chats:
                     return {"ok": True, "conversation": None}
                 conversation = self._store.conversation(
                     conversation_id, user_id=user_id,

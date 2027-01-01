@@ -229,7 +229,13 @@ def observed_mcp_dispatch(request, *, read_only=False, meeting=False, messenger=
         assert read_only_http_allowed("POST","/mcp")
     if meeting:
         assert meeting_recorder_http_allowed("POST","/mcp")
-    store = SimpleNamespace(capability_enabled=lambda capability, **kw: read if capability == "read" else False)
+    def resolve_conversation_id(cid, *, user_id):
+        assert user_id == principal.user_id
+        return cid  # This synthetic transport has no conversation aliases.
+    store = SimpleNamespace(
+        capability_enabled=lambda capability, **kw: read if capability == "read" else False,
+        resolve_conversation_id=resolve_conversation_id,
+    )
     surface = UserIOMcpSurface(store, SimpleNamespace(), principal=principal)
     observed = []
     def next_gate(_store, arguments, *, user_id, source, ignored):

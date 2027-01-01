@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator
 from itertools import chain
 from typing import Any, Mapping, Sequence
 
+from .connection_visibility import chat_grants_sql
 from .semantic_index import body_hash
 from urllib.parse import quote
 from functools import lru_cache
@@ -356,6 +357,42 @@ def conversation_filter(conversation_ids: Sequence[str]) -> tuple[str, list[obje
     return 'c.id IN (%s)' % ','.join('?' * len(ids)), ids
 
 
+def _chat_conditions(*, conversation_ids=(), excluded_chats=(), chat_grants=None):
+    if conversation_ids:
+        yield conversation_filter(conversation_ids)
+    if excluded_chats:
+        yield "c.id NOT IN (SELECT value FROM json_each(?))", [json.dumps(sorted(excluded_chats))]
+    if chat_grants is not None:
+        clause, payload = chat_grants_sql(chat_grants)
+        yield clause, [payload]
+
+
+def _apply_chat_scope(where, args, **scope):
+    for clause, bindings in _chat_conditions(**scope):
+        if clause:
+            where.append(clause)
+            args.extend(bindings)
+
+
+def _scoped_semantic_ids(store, uid, source, account_ref, **scope):
+    where = ["c.user_id=?", "NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
+             " WHERE a.user_id=c.user_id AND a.old_id=c.id)"]
+    args = [uid]
+    if source:
+        clause = source_clause(source)
+        where.append(clause)
+        if clause == 'c.source=?':
+            args.append(source)
+    if account_ref:
+        where.append('c.account_ref=?')
+        args.append(account_ref)
+    _apply_chat_scope(where, args, **scope)
+    with store._read_connection() as db:
+        return [row[0] for row in db.execute(
+            "SELECT c.id FROM conversations c WHERE " + " AND ".join(where), args
+        )]
+
+
 def deep_link(conversation_id: str, message_id: str = '', base_url: str = '') -> str:
     """Working link to the exact source message inside UserIO."""
     link = f"{(base_url or 'https://msg.bezrabotnyi.com').rstrip('/')}/app/chat/{quote(str(conversation_id))}"
@@ -461,7 +498,7 @@ def _hit(store: Any, uid: str, row: Mapping[str, Any], *, kind: str, score: floa
 
 
 def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref: str | None,
-                   conversation_ids: Sequence[str]) -> tuple[list[str], list[object]]:
+                   conversation_ids: Sequence[str], excluded_chats=(), chat_grants=None) -> tuple[list[str], list[object]]:
     where = ['d.user_id=?', 'm.user_id=?', "d.kind='message'", 'm.deleted_at IS NULL',
              'm.conversation_id=c.id',
              "NOT EXISTS (SELECT 1 FROM phone_conversation_aliases a"
@@ -474,10 +511,8 @@ def _message_scope(store: Any, *, user_id: str, source: str | None, account_ref:
     if account_ref:
         where.append('c.account_ref=?')
         args.append(account_ref)
-    clause, clause_args = conversation_filter(conversation_ids)
-    if clause:
-        where.append(clause)
-        args += clause_args
+    _apply_chat_scope(where, args, conversation_ids=conversation_ids,
+                      excluded_chats=excluded_chats, chat_grants=chat_grants)
     return where, args
 
 
@@ -690,7 +725,7 @@ def text_coverage(store: Any, *, user_id: str) -> dict[str, Any]:
 def search_messages(store: Any, query: str, *, source: str | None = None, account_ref: str | None = None,
                     limit: int = 50, user_id: str | None = None, match_type: str = 'all',
                     offset: int = 0, conversation_ids: Sequence[str] = (), mode: str = 'text',
-                    base_url: str = '') -> dict[str, Any]:
+                    base_url: str = '', excluded_chats=(), chat_grants=None) -> dict[str, Any]:
     """Message-level search over the whole retained history.
 
     One hit per matching message, so no conversation grouping can hide a match.
@@ -705,14 +740,15 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
     uid = store._user(user_id)
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
-    # Every answer carries its own completeness, so a caller can never read a
-    # 59k-message text count as a finished semantic index.
-    coverage = search_coverage_payload(store, user_id=uid, conversation_ids=conversation_ids)
+    # Coverage counts are owner-wide; do not report them for a restricted view.
+    restricted = chat_grants is not None or bool(excluded_chats)
+    coverage = {} if restricted else search_coverage_payload(store, user_id=uid, conversation_ids=conversation_ids)
     if not tokens or len(text) < 2:
         return {'results': [], 'coverage': coverage, 'mode_used': 'none', 'semantic': {'available': False}}
 
     where, args = _message_scope(store, user_id=uid, source=source, account_ref=account_ref,
-                                 conversation_ids=conversation_ids)
+                                 conversation_ids=conversation_ids, excluded_chats=excluded_chats,
+                                 chat_grants=chat_grants)
     selected: list[tuple[dict[str, Any], str, float]] = []
     seen: set[int] = set()
     if mode in {'text', 'hybrid'}:
@@ -735,8 +771,13 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
         semantic = {'available': False, 'reason': 'not_configured'}
         if settings.enabled and settings.configured():
             try:
-                candidates = semantic_index.search(
-                    store, settings, query, user_id=uid, conversation_ids=conversation_ids,
+                eligible = _scoped_semantic_ids(
+                    store, uid, source, account_ref, conversation_ids=conversation_ids,
+                    excluded_chats=excluded_chats, chat_grants=chat_grants,
+                ) if restricted else conversation_ids
+                eligible_ids = set(eligible) if restricted else set()
+                candidates = [] if restricted and not eligible else semantic_index.search(
+                    store, settings, query, user_id=uid, conversation_ids=eligible,
                     limit=min(200, (offset + limit) * 3))
                 # Paging applies to the merged, ranked answer, so a deep page
                 # must not repeat the candidates the caller already saw.
@@ -744,7 +785,10 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
                          if int(candidate['message_rowid']) not in seen]
                 for candidate in fresh[offset:offset + limit]:
                     row = _live_message(store, uid, int(candidate['message_rowid']), account_ref,
-                                        expect_hash=str(candidate.get('body_sha256') or ''))
+                                        expect_hash=str(candidate.get('body_sha256') or ''),
+                                        excluded_chats=excluded_chats, chat_grants=chat_grants)
+                    if restricted and row is not None and row['conversation_id'] not in eligible_ids:
+                        continue
                     if row is None:
                         continue
                     rowid = int(row['message_rowid'])
@@ -765,7 +809,7 @@ def search_messages(store: Any, query: str, *, source: str | None = None, accoun
 
 
 def _live_message(store: Any, uid: str, message_rowid: int, account_ref: str | None, *,
-                  expect_hash: str = '') -> dict[str, Any] | None:
+                  expect_hash: str = '', excluded_chats=(), chat_grants=None) -> dict[str, Any] | None:
     """Re-read one candidate under the permissions that apply right now.
 
     The index contributes identity only. A candidate is emitted only when the
@@ -774,11 +818,15 @@ def _live_message(store: Any, uid: str, message_rowid: int, account_ref: str | N
     for reading. Anything else is dropped and, when the text moved on, queued
     for re-indexing.
     """
+    where = ['m.rowid=?', 'm.user_id=?', 'm.deleted_at IS NULL']
+    args = [message_rowid, uid]
+    if account_ref:
+        where.append('c.account_ref=?')
+        args.append(account_ref)
+    _apply_chat_scope(where, args, excluded_chats=excluded_chats, chat_grants=chat_grants)
     with store._lock:
         row = store._connection.execute(
-            MESSAGE_SELECT + ' WHERE m.rowid=? AND m.user_id=? AND m.deleted_at IS NULL'
-            + (' AND c.account_ref=?' if account_ref else ''),
-            [message_rowid, uid, account_ref] if account_ref else [message_rowid, uid]).fetchone()
+            MESSAGE_SELECT + ' WHERE ' + ' AND '.join(where), args).fetchone()
     if row is None:
         return None
     if expect_hash and body_hash(str(row['body'] or '')) != expect_hash:
@@ -971,7 +1019,8 @@ def _found_cte_prefix(sqlite_version: tuple[int, int, int]) -> str:
 
 def search_conversations(store: Any, query: str, *, source: str|None=None, account_ref: str|None=None,
                          limit: int=100, user_id: str|None=None,
-                         match_type: str='all', offset: int=0) -> list[dict[str,object]]:
+                         match_type: str='all', offset: int=0, conversation_ids: Sequence[str]=(),
+                         excluded_chats=(), chat_grants=None) -> list[dict[str,object]]:
     """Conversation-collapsed search for the chat list. Message-level callers use
     :func:`search_messages`, which has no scan ceiling and no conversation grouping."""
     text=normalize(query)[:256]; tokens=text.split()
@@ -986,6 +1035,8 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
         elif source=='matrix': where.append("(c.source='matrix' OR c.source LIKE 'matrix:%')")
         else: where.append('c.source=?'); args.append(source)
     if account_ref: where.append('c.account_ref=?'); args.append(account_ref)
+    _apply_chat_scope(where, args, conversation_ids=conversation_ids,
+                      excluded_chats=excluded_chats, chat_grants=chat_grants)
     base='''SELECT d.*,c.source,c.sender,c.identity_id,c.account_ref,c.updated_at,
       m.message_id,m.body,m.received_at,
       COALESCE(NULLIF((SELECT name FROM contact_names x WHERE x.user_id=c.user_id
@@ -1133,7 +1184,8 @@ MESSAGE_LOOKUP_SELECT = '''SELECT m.message_id,m.body,m.received_at,m.direction,
 
 
 def lookup_conversation(store: Any, conversation_id: str, *, user_id: str | None = None,
-                         source: str | None = None, account_ref: str | None = None) -> dict[str, Any] | None:
+                         source: str | None = None, account_ref: str | None = None,
+                         excluded_chats=(), chat_grants=None) -> dict[str, Any] | None:
     """Exact conversation lookup by id, in the same row shape as a search hit.
 
     The search index only holds text, so an identifier is resolved against the
@@ -1151,6 +1203,10 @@ def lookup_conversation(store: Any, conversation_id: str, *, user_id: str | None
     if account_ref:
         clause += ' AND c.account_ref=?'
         args.append(account_ref)
+    for predicate, bindings in _chat_conditions(excluded_chats=excluded_chats, chat_grants=chat_grants):
+        if predicate:
+            clause += " AND " + predicate
+            args.extend(bindings)
     with store._read_connection() as db:
         row = db.execute(
             CONVERSATION_LOOKUP_SELECT + clause, args).fetchone()
@@ -1170,7 +1226,8 @@ def lookup_conversation(store: Any, conversation_id: str, *, user_id: str | None
 
 def lookup_message(store: Any, message_id: str, *, source: str | None = None,
                    account_ref: str | None = None, user_id: str | None = None,
-                   base_url: str = '') -> dict[str, Any] | None:
+                   base_url: str = '', conversation_ids: Sequence[str] = (),
+                   excluded_chats=(), chat_grants=None) -> dict[str, Any] | None:
     """Exact message lookup by id, in the same row shape as a search hit."""
     uid = store._user(user_id)
     args: list[object] = [uid, str(message_id)]
@@ -1182,6 +1239,10 @@ def lookup_message(store: Any, message_id: str, *, source: str | None = None,
     if account_ref:
         clause += ' AND c.account_ref=?'
         args.append(account_ref)
+    for predicate, bindings in _chat_conditions(conversation_ids=conversation_ids, excluded_chats=excluded_chats, chat_grants=chat_grants):
+        if predicate:
+            clause += " AND " + predicate
+            args.extend(bindings)
     with store._lock:
         rows = store._connection.execute(
             MESSAGE_LOOKUP_SELECT + clause + ' ORDER BY m.received_at DESC', args).fetchall()

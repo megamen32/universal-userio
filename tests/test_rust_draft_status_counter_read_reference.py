@@ -48,7 +48,7 @@ def store():
 
 def principal(**kwargs):
     return SimpleNamespace(**{**dict(user_id=OWNER,read_only=False,meeting_recorder=False,
-        messenger_grants=None,messenger_accounts=None),**kwargs})
+        messenger_grants=None,messenger_accounts=None,hidden_chats=()),**kwargs})
 
 
 def http(store,query,p):

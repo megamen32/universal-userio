@@ -114,6 +114,8 @@ class UserPrincipal:
     messenger_accounts: tuple[str, ...] | None = None
     meeting_recorder: bool = False
     messenger_grants: tuple[dict[str, Any], ...] | None = None
+    # Conversation ids hidden only from this authenticated connection.
+    hidden_chats: tuple[str, ...] = ()
     token_id: str | None = None
 
 

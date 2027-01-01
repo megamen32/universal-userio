@@ -18,15 +18,17 @@ def old_params():
     source = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
     fn = next(n for n in ast.walk(source) if isinstance(n, ast.FunctionDef) and n.name == "do_GET")
     branch = next(n for n in fn.body if isinstance(n, ast.If) and ast.unparse(n.test) == "path == '/v1/search'")
-    dispatch = next(i for i, n in enumerate(branch.body)
+    assert ast.unparse(branch.body[0]) == "self._search_http(query, user_id)"
+    helper = next(n for n in ast.walk(source) if isinstance(n, ast.FunctionDef) and n.name == "_search_http")
+    dispatch = next(i for i, n in enumerate(helper.body)
                     if isinstance(n, ast.If) and ast.unparse(n.test) == "scope == 'message'")
-    assert "capability_enabled" in ast.unparse(branch.body[0])
-    call = next(n for n in ast.walk(branch.body[dispatch]) if isinstance(n, ast.Call)
+    assert "capability_enabled" in ast.unparse(helper.body[1])
+    call = next(n for n in ast.walk(helper.body[dispatch]) if isinstance(n, ast.Call)
                 and isinstance(n.func, ast.Name) and n.func.id == "search_messages")
     message_limit = next(k.value for k in call.keywords if k.arg == "limit")
     assert ast.unparse(message_limit) == "min(limit, 200)"
     output = ast.parse("return dict(text=text, source=source, account_ref=account_ref, limit=min(limit, 200) if scope == 'message' else limit, match_type=match_type, offset=offset, conversation_ids=raw_ids, scope=scope, mode=mode)").body[0]
-    fn.body = branch.body[:dispatch] + [output]
+    fn.body = helper.body[:dispatch] + [output]
     fn.name = "params"
     fn.decorator_list = []
     return compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), "<existing search params>", "exec")
@@ -36,7 +38,8 @@ def reference(pairs, read):
     replies = []
     request = SimpleNamespace(_reply=lambda status, body: replies.append({"status":status, **body}))
     store = SimpleNamespace(capability_enabled=lambda name, *, user_id: read if name == "read" and user_id == "fixture-owner" else False)
-    ns = {"query":parse_qs(urlencode(pairs)), "user_id":"fixture-owner", "service":SimpleNamespace(_store=store)}
+    ns = {"query":parse_qs(urlencode(pairs)), "user_id":"fixture-owner",
+          "service":SimpleNamespace(_store=store), "principal":None}
     exec(old_params(), ns)
     got = ns["params"](request)
     return replies[0] if replies else got

@@ -30,7 +30,8 @@ fn disposable() -> FixturePasswordLookup {
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, digest BLOB UNIQUE NOT NULL,
             created_at REAL NOT NULL, revoked_at REAL,
             kind TEXT NOT NULL DEFAULT 'personal', token_type TEXT NOT NULL DEFAULT 'access',
-            expires_at REAL, oauth_client_id TEXT, scope TEXT, account_refs TEXT, mandate_id TEXT);
+            expires_at REAL, oauth_client_id TEXT, scope TEXT, account_refs TEXT, mandate_id TEXT,
+            hidden_chats TEXT);
         CREATE TABLE fixture_session (
             digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
         CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
