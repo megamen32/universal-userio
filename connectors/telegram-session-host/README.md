@@ -1,7 +1,8 @@
 # Telegram through the session host
 
 One process per trusted UserIO account binding; people's own accounts share one more
-process, see [Linked accounts](#linked-accounts). No Telegram session, Python SDK,
+process, see [Linked accounts](#linked-accounts), and so do the accounts the broker assigned,
+see [Assigned accounts](#assigned-accounts). No Telegram session, Python SDK,
 handshake, or provider connection. Register the loopback listener (`PORT`) with
 `CONNECTOR_TOKEN_FILE` for discovery and execute. Set `ACCOUNT_REF` to the UserIO
 account and `HOST_ACCOUNT` to the corresponding broker account id. Configure
@@ -82,6 +83,46 @@ confirms it. The QR text and the password pass through memory only.
 
 `deploy/links.yaml` runs it next to the session host. Run one such process. Offline CI: build with `cargo build`, then run `cargo test`,
 `node --test page.test.mjs` and `python -m pytest -q .` with UserIO installed. Only synthetic loopback servers and temporary stores are used.
+
+## Assigned accounts
+
+With `BROKER_CONSUMER` set the same binary serves, in one process, every Telegram account the
+account broker assigned to that consumer (`accounts.consumer` of the broker). It refuses to start
+together with `ACCOUNT_REF`, `HOST_ACCOUNT` or `LINK_SECRET_FILE`: the operator's own accounts and
+people's links keep their own processes and settings. Nothing is done per account by hand: the
+broker's order going `preparing` → `ready` is the whole step.
+
+| Setting | Value |
+| --- | --- |
+| `PORT`, `HOST_URL`, `HOST_TOKEN_FILE`, `USERIO_URL` | as above; the host token must be of a consumer that the session host admits for these accounts (`TG_SESSION_HOST_ASSIGNED_CONSUMERS`, or the allowlist file) |
+| `CLAIMS` | a private persistent **directory**: one file per account with its claims, feed and drafts, and `index.sqlite` with the claims that keep two processes off one account |
+| `BROKER_URL`, `BROKER_TOKEN_FILE`, `BROKER_CONSUMER` | the broker's origin, a token allowed `GET /v1/accounts`, and the consumer whose accounts this process serves |
+| `ASSIGNED_SECRET_FILE` | the same value as `USERIO_ASSIGNED_SECRET` of UserIO |
+
+UserIO needs three settings. **Without `USERIO_ASSIGNED_KEYS` no key gets an assigned account**: the
+right is given key by key, and is off by default.
+
+| UserIO setting | Value |
+| --- | --- |
+| `USERIO_ASSIGNED_SECRET` | shared with this process, see `ASSIGNED_SECRET_FILE` |
+| `USERIO_ASSIGNED_CONNECTOR_URL` | the address of this process inside the cluster |
+| `USERIO_ASSIGNED_KEYS` | JSON, which API key stands for which consumer: `{"<id of the API key>": {"consumer": "autogram"}}` |
+
+Every five seconds the process reads `GET /v1/accounts?platform=telegram&status=active&consumer=<BROKER_CONSUMER>`
+and asks the host who each account is that it does not serve yet (`get_me`, under a grant that goes
+back at once). UserIO registers the account under a profile of its own and answers two credentials
+per account, derived from the shared secret; its connector address is `/assigned/<broker account id>`.
+Only a key named in `USERIO_ASSIGNED_KEYS` for that consumer sees it; another key has no way to it.
+An account that is somebody's at UserIO (the owner's own, or a person's link) is refused and asked
+again later: in five seconds, doubling, at most a minute. An account comes and goes without a
+restart and has a reader, a cursor, a store and two tokens of its own; when the broker or UserIO
+does not answer, the accounts go on as they are. The claims in `CLAIMS` keep two processes from
+reading one account. `set_profile` and `set_showcase` are never offered for an assigned account,
+as for a linked one.
+
+`deploy/assigned.yaml` runs it next to the session host. Run one such process per consumer. Publish
+nothing of it: `/assigned/` and UserIO's `/v1/assigned-accounts/internal/` are for these two
+processes alone.
 
 ### Операции аккаунта
 

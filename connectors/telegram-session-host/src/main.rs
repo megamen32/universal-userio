@@ -20,16 +20,11 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 
 mod account;
-#[allow(dead_code)]
 mod accounts;
-#[allow(dead_code)]
+mod assigned;
 mod claim;
-#[allow(dead_code)]
-mod discovery;
 mod events;
 mod format;
-#[allow(dead_code)]
-mod lifecycle;
 mod links;
 mod login;
 mod media;
@@ -38,8 +33,6 @@ mod page;
 mod profile;
 mod settings;
 mod showcase;
-#[allow(dead_code)]
-mod visibility;
 
 struct AccountApp {
     client: Client,
@@ -459,10 +452,16 @@ fn http_client() -> Result<Client> {
 fn main() -> Result<()> {
     let server = Server::http(("127.0.0.1", var("PORT")?.parse::<u16>()?))
         .map_err(|_| anyhow::anyhow!("bind"))?;
+    // One of three ways: people's links, the broker's assigned accounts, or the one account
+    // named by the settings. The settings of two ways at once are refused.
+    let broker = settings::broker()?;
     if var("LINK_SECRET_FILE").is_ok() {
+        ensure!(broker.is_none(), "one mode at a time");
         return links::run(server);
     }
-    let _broker = settings::broker()?;
+    if let Some(broker) = broker {
+        return assigned::run(server, broker);
+    }
     let (db, notices) = database(Path::new(&var("CLAIMS")?))?;
     let account_app = Arc::new(AccountApp {
         client: http_client()?,

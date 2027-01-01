@@ -39,7 +39,8 @@ def configure(self, store, max_user_id, max_client):
     }
     self.connector_registry = ConnectorRegistry.from_environment(factories)
     from .account_links import link_connector
-    self.connector_registry.linked = lambda user, account: link_connector(store, user, account)
+    from .assigned_accounts import connector as assigned_connector
+    self.connector_registry.linked = lambda user, account: link_connector(store, user, account) or assigned_connector(store, user, account)
     # Search helpers and Messenger receive this same store, including scoped
     # HTTP/MCP paths. Reuse the registry's one startup-selected pure evaluator;
     # no per-request environment lookup and no new DB field.
