@@ -7,16 +7,12 @@ on:
       - 'src/universal_userio/**'
       - 'tests/test_dion_history_connector.py'
       - '.github/workflows/dion-live-history.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_dion_history_connector.py'
-      - '.github/workflows/dion-live-history.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "dion-live-history-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:

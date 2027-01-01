@@ -136,7 +136,11 @@ def prepare(service, draft, conversation, user_id, expected_snapshot=None):
         if (not isinstance(result, dict) or result.get('status') != ('scheduled' if when else 'sent')
                 or result.get('peer_ref') != peer or not isinstance(result.get('message_ref'), str)
                 or not result['message_ref'].strip()):
-            raise ValueError('connector_receipt_unknown')
+            # The provider may have accepted the send; the claim stays "sending",
+            # so the caller must not be told to try again.
+            from .service import DeliveryUnavailableError
+            raise DeliveryUnavailableError('Результат отправки неизвестен. Повтор заблокирован.',
+                                           code='delivery_outcome_unknown')
         return f"scheduled:{when}:{result['message_ref']}" if when else result['message_ref']
 
     return send

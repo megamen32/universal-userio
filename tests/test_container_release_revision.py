@@ -231,15 +231,12 @@ def test_failed_candidate_persists_bind_observation_after_removal(tmp_path, monk
     release, state, holder, _, _ = _replacement_fixture(tmp_path, monkeypatch, busy=False)
     event = json.dumps({'event': 'userio_whatsapp_bind_failure', 'port': 18096,
                         'timestamp': '2026-12-15T14:55:00.000Z'})
-    health = 0
     def run(argv, **kwargs):
-        nonlocal health
         if argv[:2] == ['docker', 'logs']:
             return SimpleNamespace(stdout=event, stderr='', returncode=0)
         if argv[0] == 'ss':
             return SimpleNamespace(stdout='', stderr='', returncode=0)
-        health += 1
-        return SimpleNamespace(returncode=1 if 2 <= health <= 31 else 0)
+        return SimpleNamespace(returncode=int(state['container']['Config']['Image'] == 'new'))
     monkeypatch.setattr(subprocess, 'run', run)
     try:
         with pytest.raises(RuntimeError, match='backend supervisor readiness failed'):
@@ -259,17 +256,14 @@ def test_final_capture_uses_exact_candidate_and_preserves_failure(tmp_path, monk
     from types import SimpleNamespace
     release, state, holder, _, _ = _replacement_fixture(tmp_path, monkeypatch, busy=False)
     seen = []
-    health_calls = 0
     def run(argv, **kwargs):
-        nonlocal health_calls
         if argv[:2] == ['docker', 'logs']:
             seen.append(argv[-1])
             assert ('DELETE', 'containers/userio-backend') in state['operations']
             return SimpleNamespace(stdout=json.dumps({'event':'userio_whatsapp_bind_failure','port':18096,'timestamp':'2026-12-15T14:55:00.000Z'}), stderr='', returncode=0)
         if argv[0] == 'ss':
             return SimpleNamespace(stdout='', stderr='', returncode=0)
-        health_calls += 1
-        return SimpleNamespace(stdout='', stderr='', returncode=0 if health_calls == 1 or health_calls > 31 else 1)
+        return SimpleNamespace(stdout='', stderr='', returncode=int(state['container']['Config']['Image'] == 'new'))
     monkeypatch.setattr(subprocess, 'run', run)
     try:
         with pytest.raises(RuntimeError):

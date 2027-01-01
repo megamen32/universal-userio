@@ -12,21 +12,12 @@ on:
       - 'tests/test_semantic_write_hotspot.py'
       - 'tests/test_remove_after.py'
       - '.github/workflows/history-routing-completion.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_custom_history_binding.py'
-      - 'tests/test_history_search.py'
-      - 'tests/test_semantic_fingerprint.py'
-      - 'tests/test_semantic_response_identity.py'
-      - 'tests/test_semantic_write_hotspot.py'
-      - 'tests/test_remove_after.py'
-      - '.github/workflows/history-routing-completion.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "history-routing-completion-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:

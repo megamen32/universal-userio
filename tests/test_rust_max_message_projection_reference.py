@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from universal_userio.adapters import MaxChannelAdapter
+from universal_userio.connection_visibility import canonical_chat_ids
 from universal_userio.mcp_dispatch import UserIOToolDispatcher
 from universal_userio.service import UserIOService
 from test_rust_max_task_reply_reference import reference
@@ -30,7 +31,7 @@ def stored_projection(store,db,scope,*,augment=None,finalize=None):
     db.execute("BEGIN")
     service=SimpleNamespace(_store=store)
     service.task_reply_association_for_message=UserIOService.task_reply_association_for_message.__get__(service)
-    dispatcher=SimpleNamespace(_service=service,_optional=UserIOToolDispatcher._optional,
+    dispatcher=SimpleNamespace(_service=service,_store=store,_optional=UserIOToolDispatcher._optional,
                                _ignored_chats=UserIOToolDispatcher._ignored_chats)
     dispatcher._attach_task_reply_association=UserIOToolDispatcher._attach_task_reply_association.__get__(dispatcher)
     dispatcher._attach_task_reply_associations=UserIOToolDispatcher._attach_task_reply_associations.__get__(dispatcher)
@@ -41,7 +42,8 @@ def stored_projection(store,db,scope,*,augment=None,finalize=None):
     wrapper=ast.FunctionDef(name="route",args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],
         kw_defaults=[],defaults=[]),body=[branch],decorator_list=[])
     context=dict(self=dispatcher,channels=channels,name="userio.channels.read",
-                 arguments=dict(channel="max",message_id=scope["message_id"]),user_id=scope["user_id"])
+                 arguments=dict(channel="max",message_id=scope["message_id"]),user_id=scope["user_id"],
+                 canonical_chat_ids=canonical_chat_ids)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[wrapper],type_ignores=[])), "<existing MAX fallback>", "exec"),context)
     result=context["route"]()
     if finalize is not None:

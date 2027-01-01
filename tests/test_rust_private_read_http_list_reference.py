@@ -31,9 +31,12 @@ def compile_existing_list_branch():
     assert len(branches) == 1
     route = ast.parse("def admitted_list(self, service, user_id, query):\n    pass\n").body[0]
     route.body = branches[0].body
+    helper = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                  and node.name == "_conversation_list_http")
     namespace = {"parse_qs": parse_qs, "urlparse": urlparse}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[route], type_ignores=[])), "<existing admitted list GET>", "exec"), namespace)
-    return namespace["admitted_list"]
+    module = ast.Module(body=[helper, route], type_ignores=[])
+    exec(compile(ast.fix_missing_locations(module), "<existing admitted list GET>", "exec"), namespace)
+    return namespace["admitted_list"], namespace["_conversation_list_http"], namespace
 
 
 def reference(owner, raw_query):
@@ -45,7 +48,11 @@ def reference(owner, raw_query):
         store._connection.executescript((FIXTURES / "private_read_http_list.sql").read_text())
         target = ROUTE + ("?" + raw_query if raw_query else "")
         replies = []
-        compile_existing_list_branch()(SimpleNamespace(path=target, _reply=lambda status, body: replies.append((status, body))), SimpleNamespace(_store=store), owner, parse_qs(urlparse(target).query))
+        route, helper, namespace = compile_existing_list_branch()
+        namespace["service"] = service = SimpleNamespace(_store=store)
+        request = SimpleNamespace(path=target, _reply=lambda status, body, headers=None: replies.append((status, body)))
+        request._conversation_list_http = helper.__get__(request)
+        route(request, service, owner, parse_qs(urlparse(target).query))
         assert len(replies) == 1
         return {"status": replies[0][0], "body": replies[0][1]}
     finally:

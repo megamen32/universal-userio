@@ -16,6 +16,7 @@ import os
 import pwd
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shutil
 import socket
 import sqlite3
@@ -886,14 +887,36 @@ def _require_published_tip(revision: str) -> None:
         raise RuntimeError('origin/main moved while the release context was generated')
 
 
-def _dispatcher_input():
-    """The current published standalone dispatcher, as a pinned input."""
-    foreign = Path('/home/roomhacker/agents-projects/hermes-unified-inbox')
-    script = 'scripts/userio_hermes_dispatcher.py'
-    payload = subprocess.check_output(repo_git_argv(foreign, 'show', 'HEAD:' + script))
-    if payload != (foreign / script).read_bytes():
-        raise RuntimeError('dispatcher has uncommitted changes; its owner must supply a published input')
-    return payload, output(repo_git_argv(foreign, 'rev-parse', 'HEAD'))
+DISPATCHER_FILES = (
+    'userio_hermes_dispatcher.py',
+    'userio_hermes_dispatcher_lib/__init__.py',
+    'userio_hermes_dispatcher_lib/agent.py',
+    'userio_hermes_dispatcher_lib/common.py',
+    'userio_hermes_dispatcher_lib/dispatcher.py',
+    'userio_hermes_dispatcher_lib/pending.py',
+    'userio_hermes_dispatcher_lib/secretary.py',
+    'userio_hermes_dispatcher_lib/userio.py',
+)
+
+
+def _dispatcher_input(archive: bytes, revision: str):
+    """Use only the authorized public package in the already pinned Git archive."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source:
+        members = {member.name: member for member in source}
+        present = [name for name in DISPATCHER_FILES if 'scripts/' + name in members]
+        if not present:
+            # Older revisions never had this optional public package. No foreign fallback.
+            return {}, None
+        if len(present) != len(DISPATCHER_FILES):
+            raise RuntimeError('incomplete public dispatcher source package')
+        additions = {}
+        for name in DISPATCHER_FILES:
+            member = members['scripts/' + name]
+            target = 'deploy/containers/external/' + name
+            if not member.isfile() or target in members:
+                raise RuntimeError('invalid public dispatcher source package')
+            additions[target] = source.extractfile(member).read()
+        return additions, revision
 
 
 def build_context(destination: Path, *, portable_voice=False, revision=None):
@@ -905,8 +928,8 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
             _require_published_tip(revision)
         portable_context(ROOT, revision, archive, destination)
         return
-    # Preserve the current published standalone dispatcher as a pinned input.
-    payload, dispatcher_commit = _dispatcher_input()
+    # The public dispatcher and its sibling modules come from this same pinned tree.
+    additions, dispatcher_commit = _dispatcher_input(archive, revision)
     sys.path.insert(0, str(ROOT / 'scripts'))
     from runtime_release import build_manifest, native_core_source, native_server_source
     # The manifest describes the very same committed tree the archive carries.
@@ -917,25 +940,32 @@ def build_context(destination: Path, *, portable_voice=False, revision=None):
     manifest = (build_manifest(ROOT, revision=revision, container_native=native_core) if pinned
                 else build_manifest(ROOT, container_native=native_core))
     identity = {key: manifest[key] for key in ('schema_version', 'commit', 'manifest_sha256')}
-    additions = {'deploy/containers/external/userio_hermes_dispatcher.py': payload,
-                 'deploy/containers/release.json': json.dumps(identity).encode()}
+    additions['deploy/containers/release.json'] = json.dumps(identity).encode()
     if pinned:
         _require_published_tip(revision)
     mode = 'w:gz' if destination.suffix == '.gz' else 'w'
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as source, tarfile.open(destination, mode) as target:
         for member in source:
-            if member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/', 'tools/dion-call-helper/', 'tools/userio-archive-intake/', 'connectors/telegram-grammers/')) or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'Dockerfile', '.dockerignore') or (native_core and native_core_source(member.name)) or (native_server and native_server_source(member.name)):
+            if (member.name.startswith(('src/', 'deploy/', 'scripts/', 'tools/userio-ocr/',
+                                        'tools/dion-call-helper/', 'tools/userio-archive-intake/',
+                                        'connectors/telegram-grammers/', 'rust/userio-mcp-facade/src/'))
+                    or member.name in ('pyproject.toml', 'setup.cfg', 'MANIFEST.in', 'LICENSE', 'Dockerfile', '.dockerignore',
+                                       'rust/userio-mcp-facade/Cargo.toml', 'rust/userio-mcp-facade/Cargo.lock')
+                    or (native_core and native_core_source(member.name))
+                    or (native_server and native_server_source(member.name))):
                 target.addfile(member, source.extractfile(member) if member.isfile() else None)
         for name, data in additions.items():
-            info = tarfile.TarInfo(name); info.size = len(data); info.mode = 0o644
+            info = tarfile.TarInfo(name); info.size = len(data)
+            info.mode = 0o755 if name == 'deploy/containers/external/userio_hermes_dispatcher.py' else 0o644
             target.addfile(info, io.BytesIO(data))
     print(json.dumps({'context': str(destination), 'commit': revision,
         'dispatcher_commit': dispatcher_commit,
         'context_sha256': hashlib.sha256(destination.read_bytes()).hexdigest()}))
 
 
-def compose(*args):
-    return command(['docker', 'compose', '-f', ROOT / 'compose.yaml', '-f', CONFIG / 'compose.host.json', *args])
+def compose(*args, env=None):
+    options = {} if env is None else {'env': env}
+    return command(['docker', 'compose', '-f', ROOT / 'compose.yaml', '-f', CONFIG / 'compose.host.json', *args], **options)
 
 
 def backup_sqlite(path: Path):
@@ -947,10 +977,51 @@ def backup_sqlite(path: Path):
         backup.close(); original.close()
 
 
+# Allow one health probe and the next Compose health interval after
+# the primary's readiness window. Overrides must also fit the external
+# orchestrator's startup and healthcheck grace periods.
+RELEASE_HEALTH_MARGIN_SECONDS = 45
+
+
+def validated_readiness_seconds(*configs: dict) -> tuple[int, ...]:
+    # The release helper is also run directly from a checkout on the host,
+    # where the installed package can be the previous release. Load the
+    # authoritative validator from this reviewed source, not site-packages.
+    validator = runpy.run_path(str(ROOT / 'src/universal_userio/container_runtime.py'))['readiness_timeout']
+    return tuple(validator(config) for config in configs)
+
+
+def release_readiness_budget(config: dict) -> int:
+    return validated_readiness_seconds(config)[0] + RELEASE_HEALTH_MARGIN_SECONDS
+
+
+def wait_backend_health(wait_timeout, is_running, failure):
+    deadline = time.monotonic() + wait_timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m',
+                                     'universal_userio.container_runtime', '--health'],
+                                    capture_output=True, timeout=min(25, remaining))
+            healthy = result.returncode == 0
+        except subprocess.TimeoutExpired:
+            healthy = False
+        if not is_running():
+            break
+        if healthy and time.monotonic() <= deadline:
+            return
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
+    raise RuntimeError(failure)
+
+
 def cutover():
     baseline = json.loads((CONFIG / 'baseline.json').read_text())
     if not baseline.get('voice_units'):
         raise RuntimeError('prepare all three roles before cutover')
+    backend_seconds, voice_seconds = validated_readiness_seconds(
+        json.loads((CONFIG / 'processes.json').read_text()), json.loads((CONFIG / 'voice.json').read_text()))
+    wait_timeout = max(backend_seconds, voice_seconds) + RELEASE_HEALTH_MARGIN_SECONDS
+    compose_env = dict(os.environ, USERIO_BACKEND_HEALTH_START_PERIOD=f'{backend_seconds}s',
+                       USERIO_VOICE_HEALTH_START_PERIOD=f'{voice_seconds}s')
     assert_idle()
     if (CONFIG / 'cutover.json').exists():
         raise RuntimeError('cutover was already attempted; inspect receipt before any further action')
@@ -984,7 +1055,7 @@ def cutover():
         marker = Path('/opt/universal-userio/.userio-containerized')
         marker.write_text('UserIO backend/frontend/voice are managed by Docker Compose.\n')
         marker.chmod(0o644)
-        compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '120')
+        compose('up', '-d', '--no-build', '--wait', '--wait-timeout', str(wait_timeout), env=compose_env)
         text = proxy.read_text()
         old = '    location / {\n        proxy_pass http://127.0.0.1:18093;'
         new = '    location / {\n        proxy_pass http://127.0.0.1:18094;'
@@ -2129,7 +2200,9 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
                 raise RuntimeError('rollback candidate changed after idle check')
             if (current.get('HostConfig', {}).get('RestartPolicy') or {}).get('Name', 'no') != 'no':
                 raise RuntimeError('rollback preserved candidate may restart')
-        processes = json.loads((CONFIG / 'processes.json').read_text())['processes']
+        process_config = json.loads((CONFIG / 'processes.json').read_text())
+        wait_timeout = release_readiness_budget(process_config)
+        processes = process_config['processes']
         ports = []
         for item in processes:
             environment = item.get('environment', item.get('env', {}))
@@ -2197,13 +2270,10 @@ def rollback_completed_backend(*, receipt_directory, outcome_directory, expected
             command(['docker', 'start', new_id], capture_output=True)
         elif status != 'running':
             raise RuntimeError('rollback restored state unknown')
-        for _ in range(30):
-            health = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m', 'universal_userio.container_runtime', '--health'], capture_output=True, timeout=25)
-            if health.returncode == 0:
-                break
-            time.sleep(2)
-        else:
-            raise RuntimeError('rollback health unavailable; reconcile intent')
+        def restored_running():
+            observed = _rollback_current_container()
+            return bool(observed and observed.get('Id') == new_id and observed.get('State', {}).get('Running'))
+        wait_backend_health(wait_timeout, restored_running, 'rollback health unavailable; reconcile intent')
         telegram = next(p for p in processes if p['name'] == 'telegram')
         environment = telegram.get('environment', telegram.get('env', {}))
         request = urllib.request.Request('http://127.0.0.1:18093/v1/accounts', headers={'Authorization': 'Bearer ' + environment['USERIO_API_TOKEN']})
@@ -2361,18 +2431,9 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def health(candidate=False):
-        for _ in range(30):
-            try:
-                result = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m',
-                                         'universal_userio.container_runtime', '--health'],
-                                        capture_output=True, timeout=25)
-                if result.returncode == 0:
-                    return
-            except subprocess.TimeoutExpired:
-                pass
-            time.sleep(2)
-        raise RuntimeError('backend supervisor readiness failed')
+    def health():
+        wait_backend_health(wait_timeout, lambda: inspect('userio-backend')['State']['Running'],
+                            'backend supervisor readiness failed')
 
     def accounts():
         processes = json.loads((CONFIG / 'processes.json').read_text())['processes']
@@ -2387,6 +2448,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
     if os.getuid() != 0:
         raise RuntimeError('replace-backend requires root')
+    wait_timeout = release_readiness_budget(json.loads((CONFIG / 'processes.json').read_text()))
     full_revision = output(repo_git_argv(ROOT, 'rev-parse', revision))
     command(repo_git_argv(ROOT, 'merge-base', '--is-ancestor', full_revision, 'origin/main'))
     image_id = api('GET', 'images/' + urllib.parse.quote(image, safe='') + '/json')['Id']
@@ -2483,7 +2545,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         if now['Config'] != expected_config:
             raise RuntimeError('replacement Config/Env changed')
         api('POST', 'containers/userio-backend/start')
-        health(candidate=True)
+        health()
         if accounts() != account_ids:
             raise RuntimeError('backend account identities changed')
         for name, baseline in others.items():

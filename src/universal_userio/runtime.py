@@ -340,6 +340,8 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     # and the shared GramJS session owner. A second provider must not silently
     # replace an account's direct session with an HTTP relay.
     service.telegram_call_relays = telegram_call_relays_from_env(environment, store.default_user_id)
+    # The HTTP runtime owns the retry worker. Service construction also
+    # serves stdio and other read paths, which must not start a consumer.
     return service
 
 
@@ -382,6 +384,9 @@ def main() -> None:
     )
 
     inflight = InFlight()
+    from .inbound_connector import _voice_retry_queue
+    voice_retries = _voice_retry_queue(service)
+    voice_retries.start_background()
 
     class UserIOHTTPServer(ThreadingHTTPServer):
         # The socketserver default listen backlog is 5. Under a burst of
@@ -434,7 +439,7 @@ def main() -> None:
     )
     telegram_delivery_reconciliation.start()
     # Owner question calls: off unless enabled; drains waiting attempts once.
-    if voice_plan.question_phone:
+    if voice_plan.question_phone_drain:
         from .question_phone_gateway import install as install_question_phone
         install_question_phone(service, environment)
     from .webhooks import WebhookDeliveryWorker
@@ -462,6 +467,7 @@ def main() -> None:
             logging.getLogger(__name__).warning(
                 "userio stop: %d request(s) still running after drain; sends stay unknown", abandoned)
         database_warmup.close()
+        voice_retries.close()
         webhook_delivery.close()
         telegram_delivery_reconciliation.close()
         connected_poller.stop.set()
