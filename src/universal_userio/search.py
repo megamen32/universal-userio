@@ -51,10 +51,7 @@ _SEARCH_INIT_OBJECTS = frozenset(
         "search_profiles", "search_index_state", "search_documents", "search_fts",
         "attachment_search_text", "attachment_search_revision", "attachment_search_fts",
     )}
-    | {("index", name) for name in (
-        "search_documents_chat", "search_documents_contact",
-        "search_documents_message_rowid",
-    )}
+    | {("index", name) for name in ("search_documents_chat", "search_documents_contact")}
     | {("trigger", f"search_{family}_{event}")
        for family in ("doc", "chat", "contact_names", "search_profiles", "message")
        for event in ("insert", "update", "delete")}
@@ -153,12 +150,6 @@ def _initialize_search(store: Any) -> None:
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
     db.execute("INSERT OR IGNORE INTO search_index_state(key,value) VALUES ('text_backfill_complete','0')")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_documents'").fetchone():
-        # Existing installations need this new lookup index too; keep the
-        # migration outside the first-create branch so startup installs it once.
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS search_documents_message_rowid "
-            "ON search_documents(message_rowid)"
-        )
         return
     _execute_schema(db, '''
         CREATE TABLE search_documents (
@@ -166,7 +157,6 @@ def _initialize_search(store: Any) -> None:
             kind TEXT NOT NULL,message_rowid INTEGER UNIQUE,text TEXT NOT NULL);
         CREATE INDEX search_documents_chat ON search_documents(user_id,conversation_id,kind);
         CREATE UNIQUE INDEX search_documents_contact ON search_documents(user_id,conversation_id) WHERE kind='contact';
-        CREATE INDEX search_documents_message_rowid ON search_documents(message_rowid);
         CREATE VIRTUAL TABLE search_fts USING fts5(text,content='search_documents',content_rowid='id',tokenize='trigram');
         CREATE TRIGGER search_doc_insert AFTER INSERT ON search_documents BEGIN
           INSERT INTO search_fts(rowid,text) VALUES(new.id,new.text); END;

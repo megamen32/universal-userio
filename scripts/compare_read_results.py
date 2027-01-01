@@ -18,6 +18,7 @@ import universal_userio
 from universal_userio.http_api import handler
 from universal_userio.runtime import build_service
 from run_read_bench import base_arguments
+from read_bench_fixture import require_synthetic
 
 
 TOOLS = (
@@ -61,12 +62,13 @@ def comparable(value):
 
 
 def endpoint(db: str):
+    require_synthetic(db)
     service = build_service({"USERIO_DB_PATH": db, "USERIO_AI_ENDPOINT": "http://127.0.0.1:4000/v1",
                              "USERIO_AI_TOKEN": "synthetic", "USERIO_AI_MODEL": "synthetic"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="bench-token"))
     Thread(target=server.serve_forever, daemon=True).start()
-    old = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at ASC LIMIT 1").fetchone()
-    new = service._store._connection.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1").fetchone()
+    old = service._store._connection.execute("SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at ASC LIMIT 1").fetchone()
+    new = service._store._connection.execute("SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at DESC LIMIT 1").fetchone()
     return service, server, f"http://127.0.0.1:{server.server_port}/mcp", base_arguments(
         service._store, str(old[0]), str(new[0]))
 

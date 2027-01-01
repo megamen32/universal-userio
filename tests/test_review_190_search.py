@@ -115,7 +115,12 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch,
     monkeypatch.setattr(run_read_bench, "ThreadingHTTPServer", lambda *_: SimpleNamespace(
         server_port=0, serve_forever=noop, shutdown=noop, server_close=noop,
     ))
-    monkeypatch.setattr(run_read_bench, "PROVEN_READ_TOOLS", names)
+    from read_bench_fixture import MARKER
+    with store._connection as db:
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (MARKER, "1"))
+    monkeypatch.setattr(run_read_bench, "discover_tools", lambda _: [
+        {"name": name, "annotations": {"readOnlyHint": True}} for name in names
+    ])
     monkeypatch.setattr(run_read_bench, "call_http", call_http)
     monkeypatch.setattr(run_read_bench, "search_split", lambda _: {})
     run_read_bench.main()
