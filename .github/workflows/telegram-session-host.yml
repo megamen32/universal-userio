@@ -1,18 +1,13 @@
 name: Telegram session host connector
 on:
-  pull_request:
-    paths:
-      - 'connectors/telegram-session-host/**'
-      - 'src/universal_userio/inbound_connector.py'
-      - 'src/universal_userio/account_links.py'
-      - '.github/workflows/telegram-session-host.yml'
+  workflow_call:
   push:
     branches: [main]
     paths: ['connectors/telegram-session-host/**']
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "telegram-session-host-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:
@@ -35,7 +30,7 @@ jobs:
 
   # Built where the tests ran, so that nobody compiles it on a cluster node.
   release-binary:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: offline
     runs-on: ubuntu-latest
     timeout-minutes: 30

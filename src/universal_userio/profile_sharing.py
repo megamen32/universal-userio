@@ -81,6 +81,8 @@ class ProfileSharing:
 
     def create(self, actor, grantee_id, account_ref, folder_id, peers):
         _full(actor)
+        if actor.delegated_credential or actor.derived_session:
+            raise PermissionError("personal_login_required")
         if (not isinstance(grantee_id, str) or grantee_id == actor.user_id or
             not isinstance(account_ref, str) or not account_ref.startswith('telegram:') or
             type(folder_id) is not int or folder_id < 2 or not isinstance(peers, list) or

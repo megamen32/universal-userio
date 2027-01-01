@@ -11,7 +11,7 @@ from .contracts import UserPrincipal
 from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
 from .mcp_annotations import tool_annotations
-from .error_formatting import format_tool_error, validate_tool_arguments
+from .error_formatting import format_tool_error, result_validation_fault, validate_tool_arguments
 
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_MODERN_PROTOCOL_VERSIONS = [MODERN_PROTOCOL_VERSION]
@@ -110,7 +110,9 @@ def json_rpc_response(
             # server/discover plus per-request _meta, so never claim it here.
             protocol = "2024-11-05"
             can_read = principal is None or surface._store.capability_enabled("read", user_id=principal.user_id)
-            can_subscribe = principal is None or (can_read and surface._store.capability_enabled("subscribe", user_id=principal.user_id))
+            can_subscribe = principal is None or (
+                can_read and not principal.hidden_chats
+                and surface._store.capability_enabled("subscribe", user_id=principal.user_id))
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
@@ -139,16 +141,20 @@ def json_rpc_response(
                         )
                         params = {**params, "arguments": normalized}
                     except ValueError as error:
-                        return _finish(request_id, method, _tool_call_result(format_tool_error(error, tool_arguments)), modern, principal)
+                        return _finish(request_id, method, _tool_call_result(format_tool_error(error)), modern, principal)
             result = surface.dispatch(method, params, principal=principal)
             if method == "tools/call" and ignored_fields and isinstance(result, dict):
-                known = ", ".join(spec.input_schema.get("properties", {})) if spec is not None else ""
+                known = ", ".join(spec.input_schema.get("properties", {})) or "none"
                 result["warnings"] = [
-                    f"field {field} is unknown and was ignored; known: {known}"
-                    for field in ignored_fields
+                    f"field arguments: ignored unexpected fields; allowed: {known}",
                 ]
             if method == "tools/call":
                 result = dict(result)
+                if spec is not None:
+                    fault = result_validation_fault(result, spec.input_schema)
+                    if fault is not None:
+                        result.setdefault("code", result["error"])
+                        result["error"] = format_tool_error(fault)
                 media_blocks = result.pop("_mcp_content_blocks", [])
                 if compact:
                     result = compact_tool_result(params.get("name"), result)
@@ -184,6 +190,8 @@ def json_rpc_response(
                 return _error(request_id, -32603, "subscriptions unavailable")
             if not surface._store.capability_enabled("read", user_id=principal.user_id):
                 return _error(request_id, -32003, "read capability disabled")
+            if principal.hidden_chats:
+                return _error(request_id, -32003, "connection_read_scope_only")
             if not surface._store.capability_enabled("subscribe", user_id=principal.user_id):
                 return _error(request_id, -32003, "subscribe capability disabled")
             if method == "resources/subscribe":

@@ -1,20 +1,11 @@
 name: Isolated Matrix media QA
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/isolated-matrix-media.yml'
-      - 'tests/manual/isolated_matrix_media/**'
-      - 'tests/test_isolated_matrix_media.py'
-      - 'deploy/containers/requirements.txt'
-      - 'src/universal_userio/matrix_calls.py'
-      - 'src/universal_userio/matrix_call_worker.py'
-      - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
-      - 'src/universal_userio/mcp_dispatch.py'
+  workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "isolated-matrix-media-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   matrix-media:
@@ -43,8 +34,7 @@ jobs:
           mkdir -m 0700 "$RUNNER_TEMP/matrix-qa-image"
           source="$(git rev-parse HEAD)"
           tree="$(git rev-parse HEAD^{tree})"
-          docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$source" \
-            -f tests/manual/isolated_matrix_media/Dockerfile -t userio-matrix-media-qa:local .
+          bash tests/manual/isolated_matrix_media/build_image.sh
           image="$(docker image inspect --format '{{.Id}}' userio-matrix-media-qa:local)"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$source"

@@ -86,6 +86,21 @@ class NewFileLimitsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('existing.txt', result.stdout)
 
+    def test_integration_push_uses_main_instead_of_previous_batch(self):
+        self.write('batch-only.txt', 601)
+        self.write('previous-batch-only.txt', 1)
+        previous_batch = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.git('update-ref', 'refs/remotes/origin/main', self.base)
+        self.write('batch-only.txt', 601)
+        head = self.commit()
+        for before in ('0' * 40, previous_batch):
+            with self.subTest(before=before):
+                result = self.check({'ref': 'refs/heads/integration', 'before': before, 'after': head})
+                self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+                self.assertIn('batch-only.txt', result.stdout)
+                self.assertNotIn('existing.txt', result.stdout)
+
     def test_modified_existing_file_is_not_checked(self):
         self.write('existing.txt', 900)
         head = self.commit()
