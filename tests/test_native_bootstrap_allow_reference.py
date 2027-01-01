@@ -56,3 +56,39 @@ def test_allow_not_added_to_non_405_responses():
         assert checked_response(path, status, None, payload, method="GET") == payload
         with pytest.raises(AssertionError, match="Allow"):
             checked_response(path, status, "GET", payload, method="GET")
+
+
+def test_configured_native_catalog_keeps_exact_owner_read_manifest():
+    """Existing reviewed diagnostic read is present only with the read gate."""
+    names = [
+        "userio.workspace.poll", "userio.workspace.claim_log",
+        "userio.workspace.exclusions.list", "userio.workspace.policy.get",
+        "userio.workspace.policy.chats.list", "userio.workspace.policy.evaluate",
+        "userio.workspace.triage.get", "userio.diagnostic.get",
+    ]
+
+    def predicate(read_enabled):
+        checks = []
+
+        def observe(port, method, path, status, expected, **kwargs):
+            if kwargs.get("payload", {}).get("method") == "tools/list":
+                assert (method, path, status) == ("POST", "/mcp", 200)
+                checks.append(expected)
+
+        with patch.object(acceptance, "request", side_effect=observe):
+            acceptance.configured_requests(0, read_enabled=read_enabled)
+        assert len(checks) == 1
+        return checks[0]
+
+    def response(tools):
+        return {"jsonrpc": "2.0", "id": 9,
+                "result": {"tools": [{"name": name} for name in tools]}}
+
+    enabled = predicate(True)
+    assert enabled(response(names))
+    assert not enabled(response(names[:-1]))
+    assert not enabled(response(names + ["userio.profile_share.list"]))
+    assert not enabled(response(names + [names[-1]]))
+    disabled = predicate(False)
+    assert disabled(response([]))
+    assert not disabled(response(["userio.diagnostic.get"]))

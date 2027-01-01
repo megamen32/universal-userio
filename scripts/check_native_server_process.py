@@ -186,7 +186,7 @@ def configured_requests(port, read_enabled=False):
     expected = {"userio.workspace.poll", "userio.workspace.claim_log",
                 "userio.workspace.exclusions.list", "userio.workspace.policy.get",
                 "userio.workspace.policy.chats.list", "userio.workspace.policy.evaluate",
-                "userio.workspace.triage.get"} if read_enabled else set()
+                "userio.workspace.triage.get", "userio.diagnostic.get"} if read_enabled else set()
 
     def catalog_ok(value):
         result = value.get("result", {})
