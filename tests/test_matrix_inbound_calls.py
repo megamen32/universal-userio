@@ -327,8 +327,8 @@ def test_the_reader_checks_our_own_live_device_membership():
     def runner(request, timeout):
         if request.full_url.endswith("/state"):
             return Response(state)
-        if request.full_url.endswith("/devices"):
-            return Response({"devices": [{"device_id": "D"}, {"device_id": "OTHER"}]})
+        if request.full_url.endswith("/account/whoami"):
+            return Response({"user_id": OWN, "device_id": "D"})
         return Response(payload)
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner)

@@ -161,23 +161,18 @@ class MatrixCallReader:
         return members
 
     def _resolve_own_device(self) -> str:
-        """Resolve and retain the Matrix device used by this reader and answer."""
+        """Resolve the token-authenticated Matrix device for this reader and answer."""
         if self.own_device:
             return self.own_device
         request = urllib.request.Request(
-            self.homeserver + "/_matrix/client/v3/devices",
+            self.homeserver + "/_matrix/client/v3/account/whoami",
             headers={"Authorization": "Bearer " + self.token})
         with self.runner(request, timeout=20) as response:
             data = json.loads(response.read())
-        devices = data.get("devices") if isinstance(data, dict) else None
-        if not isinstance(devices, list):
-            raise RuntimeError("invalid Matrix devices response")
-        self.own_device = next((str(device.get("device_id") or "").strip()
-                                for device in devices
-                                if isinstance(device, dict)
-                                and str(device.get("device_id") or "").strip()), "")
-        if not self.own_device:
-            raise RuntimeError("Matrix answer device is unknown")
+        device = str(data.get("device_id") or "").strip() if isinstance(data, dict) else ""
+        if not isinstance(data, dict) or data.get("user_id") != self.own_user_id or not device:
+            raise RuntimeError("Matrix authenticated answer device is unknown")
+        self.own_device = device
         return self.own_device
 
     def _own_device_in_call(self, room_id: str, room: Mapping[str, Any]) -> bool:
