@@ -20,6 +20,8 @@ import threading
 import time
 from urllib.parse import quote, urlencode
 
+from . import matrix_to_device_keys
+
 KEY_EVENT = "io.element.call.encryption_keys"
 MEMBER = "org.matrix.msc3401.call.member"
 # nio DefaultStore temporarily binds shared Peewee model classes to each
@@ -116,6 +118,7 @@ class AccountCrypto:
                                                       pickle_key=pickle_file.read_text(),
                                                       request_timeout=15, max_timeouts=1, max_limit_exceeded=1))
         client.restore_login(user, device, self.account["access_token"])
+        client.rtc_to_device = matrix_to_device_keys.capture(client.olm) if client.olm else []
         db = sqlite3.connect(folder / "stream.db")
         try:
             for algorithm, key in (client.olm.account.identity_keys.items() if client.olm else []):
@@ -179,6 +182,7 @@ class AccountCrypto:
         if not isinstance(response, SyncResponse):
             raise ValueError("invalid Matrix crypto sync payload")
         await client.receive_response(response)
+        matrix_to_device_keys.record(db, client.rtc_to_device)
         # Publish identity/one-time keys only after matching the private store.
         if client.should_upload_keys:
             result = await client.keys_upload()
@@ -297,6 +301,8 @@ class AccountCrypto:
                 ts = int(c.get("created_ts") or ev.get("origin_server_ts") or 0)
                 if c.get("application") == "m.call" and c.get("call_id") == "" and ts + int(c.get("expires") or 0) > now:
                     members[c["device_id"]] = (ts, c.get("membershipID", ""))
+            if key is not None and members:
+                await matrix_to_device_keys.send(client, room, peer, members, index, key, transaction_id)
             keys = []
             for sender, device, idx, material, ts, sender_key in db.execute(
                     "SELECT sender,device,idx,key,ts,sender_key FROM rtc_keys WHERE room=? AND sender=?", (room, peer)):

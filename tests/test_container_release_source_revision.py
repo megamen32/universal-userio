@@ -82,7 +82,6 @@ def _release_helper(tmp_path, monkeypatch, repository):
     """The release helper bound to a temporary published repository."""
     module = _release_module()
     monkeypatch.setattr(module, 'ROOT', repository)
-    monkeypatch.setattr(module, '_dispatcher_input', lambda: (b'dispatcher\n', 'dispatcher-sha'))
     scripts = str(PROJECT_ROOT / 'scripts')
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
@@ -138,11 +137,13 @@ def test_a_moving_origin_main_is_refused_before_the_context_is_written(tmp_path,
     module = _release_helper(tmp_path, monkeypatch, repository)
     revision = _git(repository, 'rev-parse', 'origin/main')
 
-    def advance_origin_main():
+    original_input = module._dispatcher_input
+
+    def advance_origin_main(archive, revision):
         # The published tip moves while the context is being generated.
         (repository / 'pyproject.toml').write_text('[project]\nname = "userio-moved"\n')
         _publish(repository, 'published while building')
-        return b'dispatcher\n', 'dispatcher-sha'
+        return original_input(archive, revision)
 
     monkeypatch.setattr(module, '_dispatcher_input', advance_origin_main)
     destination = tmp_path / 'context.tar'
@@ -170,3 +171,49 @@ def test_the_default_context_still_requires_the_published_checkout(tmp_path, mon
     _git(repository, 'commit', '-qm', 'unpublished local commit')
     with pytest.raises(RuntimeError):
         module.build_context(tmp_path / 'later.tar')
+
+
+def test_public_dispatcher_package_is_pinned_and_importable_in_backend_layout(tmp_path, monkeypatch):
+    repository = _published_repository(tmp_path)
+    module = _release_helper(tmp_path, monkeypatch, repository)
+    for name in module.DISPATCHER_FILES:
+        target = repository / 'scripts' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = 'from userio_hermes_dispatcher_lib import MARKER\nassert MARKER == "fixture"\n' if name.endswith('dispatcher.py') else ('MARKER = "fixture"\n' if name.endswith('__init__.py') else '# fixture\n')
+        target.write_text(content)
+    license_path = repository / 'LICENSE'
+    license_path.write_text('fixture license\n')
+    _publish(repository, 'public dispatcher package')
+    revision = _git(repository, 'rev-parse', 'origin/main')
+    (repository / 'scripts/userio_hermes_dispatcher_lib/__init__.py').write_text('UNCOMMITTED = True\n')
+    destination = tmp_path / 'context.tar'
+    module.build_context(destination, revision=revision)
+    install = tmp_path / 'image-layout'
+    install.mkdir()
+    with tarfile.open(destination) as archive:
+        assert archive.extractfile('LICENSE').read() == b'fixture license\n'
+        for name in module.DISPATCHER_FILES:
+            external = 'deploy/containers/external/' + name
+            public = 'scripts/' + name
+            assert archive.extractfile(external).read() == archive.extractfile(public).read()
+            if name == 'userio_hermes_dispatcher.py':
+                assert archive.getmember(external).mode == 0o755
+            path = install / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(archive.extractfile(external).read())
+    # Normal deployed invocation includes its script directory on sys.path.
+    subprocess.run([sys.executable, '-B', str(install / 'userio_hermes_dispatcher.py')], check=True, capture_output=True)
+    assert 'UNCOMMITTED' not in (install / 'userio_hermes_dispatcher_lib/__init__.py').read_text()
+
+
+def test_public_dispatcher_partial_package_fails_before_context_write(tmp_path, monkeypatch):
+    repository = _published_repository(tmp_path)
+    module = _release_helper(tmp_path, monkeypatch, repository)
+    path = repository / 'scripts/userio_hermes_dispatcher.py'
+    path.parent.mkdir()
+    path.write_text('# fixture\n')
+    _publish(repository, 'partial package')
+    destination = tmp_path / 'context.tar'
+    with pytest.raises(RuntimeError, match='incomplete public dispatcher'):
+        module.build_context(destination, revision=_git(repository, 'rev-parse', 'origin/main'))
+    assert not destination.exists()

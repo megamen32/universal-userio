@@ -253,7 +253,7 @@ def run():
     rows = []
     with synthetic_http() as (base, store):
         tools = rpc(base, "tools/list", {})["result"]["tools"]
-        bench = base_arguments(store, CHAT)
+        bench = base_arguments(store, CHAT, CHAT)["new"]
         for tool in sorted(tools, key=lambda tool: tool["name"]):
             for case, field, args in cases(tool, bench):
                 if args is None:

@@ -5,14 +5,20 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore:
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'docs/**/*.md'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   tests:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -212,6 +218,7 @@ jobs:
           retention-days: 3
 
   web:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -244,6 +251,7 @@ jobs:
           retention-days: 3
 
   changes:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.check.outputs.images }}
