@@ -10,6 +10,22 @@ from .agent import FastAgentTerminalError, SecretaryJobNotOwned
 from .common import JsonHttpError, _bounded_text, _single_line
 from .pending import SecretaryDeepJob
 
+
+def _deep_access_denied(error: PermissionError | JsonHttpError) -> bool:
+    if isinstance(error, PermissionError) or error.status == 403:
+        return True
+    if error.status != 409:
+        return False
+    # The existing /deep HTTP route maps PermissionError to 409. Only the
+    # exact policy-refusal body proves this state, not an arbitrary conflict.
+    try:
+        return json.loads(error.detail) == {
+            "error": "workspace policy no longer allows this chat",
+        }
+    except (TypeError, ValueError):
+        return False
+
+
 class SecretaryMixin:
     @staticmethod
     def _deep_event(result: dict[str, Any], event_seq: int) -> dict[str, Any]:
@@ -163,7 +179,7 @@ class SecretaryMixin:
                 state.event_seq, state.request_id, state.actor,
             )
         except (PermissionError, JsonHttpError) as error:
-            if isinstance(error, JsonHttpError) and error.status != 403:
+            if not _deep_access_denied(error):
                 raise
             access_denied = True
             if not state.session_id:
