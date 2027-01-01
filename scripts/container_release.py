@@ -16,6 +16,7 @@ import os
 import pwd
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shutil
 import socket
 import sqlite3
@@ -974,10 +975,25 @@ def backup_sqlite(path: Path):
         backup.close(); original.close()
 
 
+# Allow one health probe and the next Compose health interval after
+# the primary's readiness window. Overrides must also fit the external
+# orchestrator's startup and healthcheck grace periods.
+RELEASE_HEALTH_MARGIN_SECONDS = 45
+
+
+def release_readiness_budget(*configs: Path) -> int:
+    # The release helper is also run directly from a checkout on the host,
+    # where the installed package can be the previous release. Load the
+    # authoritative validator from this reviewed source, not site-packages.
+    validator = runpy.run_path(str(ROOT / 'src/universal_userio/container_runtime.py'))['readiness_timeout']
+    return max(validator(json.loads(path.read_text())) for path in configs) + RELEASE_HEALTH_MARGIN_SECONDS
+
+
 def cutover():
     baseline = json.loads((CONFIG / 'baseline.json').read_text())
     if not baseline.get('voice_units'):
         raise RuntimeError('prepare all three roles before cutover')
+    wait_timeout = release_readiness_budget(CONFIG / 'processes.json', CONFIG / 'voice.json')
     assert_idle()
     if (CONFIG / 'cutover.json').exists():
         raise RuntimeError('cutover was already attempted; inspect receipt before any further action')
@@ -1011,7 +1027,7 @@ def cutover():
         marker = Path('/opt/universal-userio/.userio-containerized')
         marker.write_text('UserIO backend/frontend/voice are managed by Docker Compose.\n')
         marker.chmod(0o644)
-        compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '120')
+        compose('up', '-d', '--no-build', '--wait', '--wait-timeout', str(wait_timeout))
         text = proxy.read_text()
         old = '    location / {\n        proxy_pass http://127.0.0.1:18093;'
         new = '    location / {\n        proxy_pass http://127.0.0.1:18094;'
@@ -2388,17 +2404,20 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def health(candidate=False):
-        for _ in range(30):
+    def health():
+        deadline = time.monotonic() + wait_timeout
+        while (remaining := deadline - time.monotonic()) > 0:
             try:
                 result = subprocess.run(['docker', 'exec', 'userio-backend', 'python', '-m',
                                          'universal_userio.container_runtime', '--health'],
-                                        capture_output=True, timeout=25)
-                if result.returncode == 0:
+                                        capture_output=True, timeout=min(25, remaining))
+                if result.returncode == 0 and time.monotonic() <= deadline:
                     return
             except subprocess.TimeoutExpired:
                 pass
-            time.sleep(2)
+            if not inspect('userio-backend')['State']['Running']:
+                break
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise RuntimeError('backend supervisor readiness failed')
 
     def accounts():
@@ -2414,6 +2433,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
 
     if os.getuid() != 0:
         raise RuntimeError('replace-backend requires root')
+    wait_timeout = release_readiness_budget(CONFIG / 'processes.json')
     full_revision = output(repo_git_argv(ROOT, 'rev-parse', revision))
     command(repo_git_argv(ROOT, 'merge-base', '--is-ancestor', full_revision, 'origin/main'))
     image_id = api('GET', 'images/' + urllib.parse.quote(image, safe='') + '/json')['Id']
@@ -2510,7 +2530,7 @@ def _replace_backend_locked(*, image: str, revision: str, expected_container: st
         if now['Config'] != expected_config:
             raise RuntimeError('replacement Config/Env changed')
         api('POST', 'containers/userio-backend/start')
-        health(candidate=True)
+        health()
         if accounts() != account_ids:
             raise RuntimeError('backend account identities changed')
         for name, baseline in others.items():
