@@ -1,5 +1,6 @@
 """External release readiness contract with synthetic Docker and clock."""
 import json
+from pathlib import Path
 
 from test_container_release_revision import _load_release_module, _replacement_fixture
 
@@ -83,16 +84,26 @@ def test_cutover_wait_uses_the_slowest_configured_primary_plus_health_margin(tmp
     monkeypatch.setattr(release, 'CONFIG', config)
     monkeypatch.setattr(release, 'BACKUP', tmp_path / 'backup')
     monkeypatch.setattr(release, 'assert_idle', lambda: None)
-    monkeypatch.setattr(release, 'command', lambda *args, **kwargs: None)
+    calls = []
+    def command(argv, **kwargs):
+        if argv[:2] == ['docker', 'compose']:
+            calls.append((argv, kwargs))
+    monkeypatch.setattr(release, 'command', command)
     monkeypatch.setattr(release, 'install_platform_helper', lambda: None)
     monkeypatch.setattr(release, 'private_json', lambda path, value: path.write_text(json.dumps(value)))
     monkeypatch.setattr(release, 'rollback', lambda: None)
-    compose = []
-    monkeypatch.setattr(release, 'compose', lambda *args: compose.append(args))
     release.cutover()
-    assert len(compose) == 1
-    timeout = int(compose[0][compose[0].index('--wait-timeout') + 1])
+    assert len(calls) == 1
+    argv, kwargs = calls[0]
+    timeout = int(argv[argv.index('--wait-timeout') + 1])
     assert 420 < timeout < 500
+    assert kwargs['env']['USERIO_BACKEND_HEALTH_START_PERIOD'] == '420s'
+    assert kwargs['env']['USERIO_VOICE_HEALTH_START_PERIOD'] == '330s'
+    template = (Path(__file__).resolve().parents[1] / 'compose.yaml').read_text()
+    backend = template.split('  backend:', 1)[1].split('  voice:', 1)[0]
+    voice = template.split('  voice:', 1)[1].split('  frontend:', 1)[0]
+    assert 'start_period: ${USERIO_BACKEND_HEALTH_START_PERIOD:-300s}' in backend
+    assert 'start_period: ${USERIO_VOICE_HEALTH_START_PERIOD:-300s}' in voice
     assert json.loads((config / 'cutover.json').read_text())['status'] == 'containers_running'
 
 
