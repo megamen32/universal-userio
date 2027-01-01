@@ -1,13 +1,30 @@
 //! Same-crate retained configured Telegram account and exact fixed registry
 //! process snapshot. No caller-selected entry, raw endpoint/token path,
 //! credential, connector handle, route, permission or dispatch is exposed.
-//! This is an ordinary metadata predecessor; actual registry capability
-//! discovery and protected credential/path binding remain absent.
+//! This is an ordinary metadata predecessor; private fixed consumers still
+//! establish actual capability discovery and protected credential/path custody.
 use super::{ConfiguredTelegramReadAccount, TelegramAccountReadError};
 
 #[path = "../../userio-core/src/registry_process_snapshot.rs"]
 mod snapshot;
 use snapshot::{SelectedRegistryProcessConfig, SelectionError, UniqueHttpEntryMetadata};
+
+// Exact fixed legacy local factory names used by both passive registration and voice read.
+pub(super) const LOCAL_ADAPTERS: &[&str] = &[
+    "matrix",
+    "matrix-reply",
+    "whatsapp",
+    "whatsapp-reply",
+    "max-reply",
+    "dion-history",
+    "vk-history",
+    "vk-reply",
+    "yandex-reply",
+    "gmail-reply",
+    "chatgpt-reply",
+    "sms-reply",
+    "dion-reply",
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RegistryEntryError {

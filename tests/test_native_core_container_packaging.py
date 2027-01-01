@@ -853,6 +853,9 @@ class CoreContainerPackaging(unittest.TestCase):
         additions = tuple("rust/userio-core/src/" + name + ".rs" for name in
                           ("archive_wav", "contact_projection", "scheduling", "limits")) + (
             "rust/userio-read-store/src/configured_telegram_voice_retry.rs",
+            "rust/userio-read-store/src/configured_telegram_voice_download.rs",
+            "rust/userio-read-store/src/configured_telegram_registry_voice_http.rs",
+            "rust/userio-read-store/src/private_path_writer_wal_staged_voice_download_tests.rs",
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"

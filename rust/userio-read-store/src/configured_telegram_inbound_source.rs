@@ -1,8 +1,8 @@
 //! Actual fixed configured Telegram passive inbound registration custody.
 //! The existing separate bearer is never a service/user/outbound credential.
 //! No route activation, linked-account fallback or generic principal is minted.
-use super::super::snapshot::{
-    select_current_process_registry_config, SelectedRegistryProcessConfig,
+use super::super::{
+    snapshot::{select_current_process_registry_config, SelectedRegistryProcessConfig}, LOCAL_ADAPTERS,
 };
 use super::{current_process, normalize_token, protected_path, protected_read};
 use crate::{
@@ -14,24 +14,6 @@ use std::collections::BTreeSet;
 use subtle::ConstantTimeEq;
 
 const INBOUND_NAME: &str = "USERIO_INBOUND_CONNECTORS";
-// Exact fixed legacy connector_bindings.py top-level registered local
-// factories. Their connector objects have no _token/_token_file fields;
-// the actual HttpConnector token_file entries below supply that collision set.
-const LOCAL_ADAPTERS: &[&str] = &[
-    "matrix",
-    "matrix-reply",
-    "whatsapp",
-    "whatsapp-reply",
-    "max-reply",
-    "dion-history",
-    "vk-history",
-    "vk-reply",
-    "yandex-reply",
-    "gmail-reply",
-    "chatgpt-reply",
-    "sms-reply",
-    "dion-reply",
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error {

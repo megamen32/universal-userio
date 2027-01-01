@@ -888,6 +888,9 @@ BACKEND_NATIVE_READ_STORE_HASH_PATHS = (
     'rust/userio-read-store/src/configured_telegram_passive_ingress.rs',
     'rust/userio-read-store/src/configured_telegram_passive_ingress_state.rs',
     'rust/userio-read-store/src/configured_telegram_voice_retry.rs',
+    'rust/userio-read-store/src/configured_telegram_voice_download.rs',
+    'rust/userio-read-store/src/configured_telegram_registry_voice_http.rs',
+    'rust/userio-read-store/src/private_path_writer_wal_staged_voice_download_tests.rs',
     'rust/userio-read-store/src/configured_telegram_passive_ingress_tests.rs',
     'rust/userio-read-store/src/native_raw_frontend.rs',
     'rust/userio-read-store/src/native_raw_workspace_claim.rs',
@@ -1450,6 +1453,9 @@ BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS = (
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
     'rust/userio-read-store/src/configured_telegram_voice_retry.rs',
+    'rust/userio-read-store/src/configured_telegram_voice_download.rs',
+    'rust/userio-read-store/src/configured_telegram_registry_voice_http.rs',
+    'rust/userio-read-store/src/private_path_writer_wal_staged_voice_download_tests.rs',
     'src/universal_userio/account_connections.py',
     'src/universal_userio/sms_ingress.py',
     'rust/userio-core/src/voice_incoming_receive.rs',
