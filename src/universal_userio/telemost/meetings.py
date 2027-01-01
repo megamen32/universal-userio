@@ -67,7 +67,11 @@ class Meetings:
 
     def get(self,identity,owner):
         identity=str(uuid.UUID(identity))
-        record=json.loads((self.root/identity/'meeting.json').read_text())
+        try:
+            record=json.loads((self.root/identity/'meeting.json').read_text())
+        except FileNotFoundError:
+            # An ID that was never issued is not a broken connection.
+            raise KeyError('meeting not found') from None
         if record['owner']!=owner:raise KeyError('meeting not found')
         return record
 

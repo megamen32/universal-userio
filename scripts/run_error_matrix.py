@@ -227,11 +227,16 @@ def classify(case, field, result, text):
         reason = str(payload.get("code", "")).lower()
         if any(refusal in f"{reason} {error}" for refusal in (
             "read_only_token", "scope_denied", "capability_disabled", "not authorized", "full_profile_required",
+            "personal_or_oauth_connection_required",
         )):
             return "marked: scope refusal"
-        if (f"field {field}:" in error or "field arguments:" in error) and (
-            "expected" in error or "allowed:" in error
-        ) and (case not in (*ALIASES, "unknown_extra") or "allowed:" in error):
+        # The whole answer counts, as it already does for a successful one: the
+        # correction may name another field than the case's, and a warning may
+        # carry the allowed fields.
+        answer = f"{error} {' '.join(map(str, payload.get('warnings', ()))).lower()}"
+        if re.search(r"field \w+: expected", error) and (
+            case not in (*ALIASES, "unknown_extra") or "allowed:" in answer
+        ):
             return "recoverable"
         return "marked: no correction"
     if case == "nonexistent_id":
@@ -310,9 +315,11 @@ def write_comparison(before, after, directory, baseline):
         "", "Marked = no usable correction, an internal detail, a scope refusal, or an absent ID not rejected.",
         "N/A = the schema has no eligible field; no artificial field was added to force a call.",
         "The benchmark uses loopback only, a disposable SQLite database, and no provider credentials.",
-        "Some tools are blocked by permissions, confirmation, or another input before checking the ID;",
-        "and some list/filter or idempotent operations keep their empty/no-change semantics. Those answers",
-        "remain marked rather than treated as evidence of actionable ID handling.",
+        "The audit reads the whole answer: an error may name another field than the case's, and a",
+        "warning may carry the allowed fields.",
+        "Some tools are blocked by permissions before checking the ID, and some list/filter or",
+        "idempotent operations keep their empty/no-change semantics. Those answers remain marked",
+        "rather than treated as evidence of actionable ID handling.",
         "", "Reproduce with the same version of `scripts/run_error_matrix.py` and `scripts/run_read_bench.py`:",
         "", "```sh",
         "PYTHONPATH=/path/to/baseline/src python scripts/run_error_matrix.py > before.json",

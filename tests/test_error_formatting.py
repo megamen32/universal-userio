@@ -13,6 +13,32 @@ def test_format_tool_error_does_not_echo_secret_value():
     text = format_tool_error(error)
     assert "super-secret-token" not in text
     assert text == "invalid arguments: invalid token"
+    assert "super-secret-token" not in format_tool_error(
+        ValueError("valid lease_token is required: super-secret-token")
+    )
+
+
+def test_legacy_faults_name_the_field_and_what_to_send():
+    assert format_tool_error(KeyError("draft source not found in this conversation")) == (
+        "field source: expected a channel name stored for a message in this conversation"
+    )
+    assert format_tool_error(ValueError("valid lease_token is required")) == (
+        "field lease_token: expected the lease token returned by userio.workspace.claim"
+    )
+    assert format_tool_error(ValueError("completed triage not found")) == (
+        "field event_seq: expected a completed triage sequence from userio.workspace.poll"
+    )
+
+
+def test_confirmation_refusal_names_confirm_only_when_the_schema_advertises_it():
+    from universal_userio.error_formatting import result_validation_fault
+
+    refusal = {"ok": False, "error": "exact_confirmation_required"}
+    advertised = {"properties": {"draft_id": {"type": "string"}, "confirm": {"type": "boolean"}}}
+    assert format_tool_error(result_validation_fault(refusal, advertised)) == (
+        "field confirm: expected the boolean true"
+    )
+    assert result_validation_fault(refusal, {"properties": {"draft_id": {"type": "string"}}}) is None
 
 
 def test_json_rpc_error_matrix_has_plain_text_next_step(tmp_path):
