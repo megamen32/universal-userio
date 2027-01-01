@@ -52,7 +52,7 @@ def test_discovery_isolates_readers_drafts_and_consumer_keys(tmp_path, monkeypat
                 failed.set()
                 return self.answer({'code': 'unavailable'}, 503)
             events = [] if ack[account] else [
-                dict(cursor=f'cursor-{account}', event_type='new_message', message=message(7))]
+                dict(cursor=account, event_type='new_message', message=message(7))]
             self.answer({'events': events})
 
         def do_POST(self):
@@ -128,7 +128,7 @@ def test_discovery_isolates_readers_drafts_and_consumer_keys(tmp_path, monkeypat
         until(lambda: failed.is_set() and ack['22'])
         assert listed(one) == {'telegram:1', 'telegram:11', 'telegram:22'}
         assert listed(two) == listed(owner) == {'telegram:1'}
-        assert ack == {'11': ['cursor-11'], '22': ['cursor-22']}
+        assert ack == {'11': ['11'], '22': ['22']}
 
         from universal_userio.account_links import linked_principal
         for account in ('11', '22'):
