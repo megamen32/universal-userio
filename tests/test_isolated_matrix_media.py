@@ -152,11 +152,21 @@ class HostedWorkflowTest(unittest.TestCase):
 
     def test_workflow_exports_only_pre_run_image_then_separate_sanitized_receipt(self):
         workflow = (ROOT.parents[2] / '.github/workflows/isolated-matrix-media.yml').read_text()
-        for required in ('workflow_dispatch:', 'pull_request:', 'contents: read',
+        for required in ('workflow_dispatch:', 'workflow_call:', 'contents: read',
                          'runs-on: ubuntu-latest', 'persist-credentials: false',
                          'docker save userio-matrix-media-qa:local | zstd',
                          'archive_sha256', 'source_tree', 'image_id'):
             self.assertIn(required, workflow)
+        # The standing wrapper owns PR routing; the called media job still
+        # rejects a fork, accepts its original own-PR rollback/manual routes,
+        # and checks the exact integration candidate without credentials.
+        self.assertNotIn('pull_request:', workflow)
+        self.assertIn(
+            "if: github.repository == 'megamen32/universal-userio' && "
+            "(github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository)", workflow
+        )
+        self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
         self.assertNotIn('pull_request_target:', workflow)
         self.assertNotIn('    secrets:', workflow)
         self.assertLess(workflow.index('Upload pre-run QA image only'),
