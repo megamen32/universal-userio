@@ -106,6 +106,7 @@ jobs:
               - 'src/universal_userio/matrix_calls.py'
               - 'src/universal_userio/matrix_call_worker.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/mcp_dispatch.py'
             local-history-bindings:
               - 'src/universal_userio/**'

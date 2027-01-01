@@ -119,9 +119,12 @@ def main():
         raise RuntimeError('published Exmanager adapter differs')
     gateway_python = _python_interpreter_for_service('agentcall-gatewayd.service')
     _check_voice_abi3('agentcall-gatewayd.service', gateway_python)
-    transcriber_python = _python_interpreter_for_service('agentcall-transcribe@.service', optional=True)
+    # systemd only resolves a template through a concrete instance. Show
+    # its metadata without starting or enabling that instance.
+    transcriber_unit = 'agentcall-transcribe@abi-preflight.service'
+    transcriber_python = _python_interpreter_for_service(transcriber_unit, optional=True)
     if transcriber_python is not None:
-        _check_voice_abi3('agentcall-transcribe@.service', transcriber_python)
+        _check_voice_abi3(transcriber_unit, transcriber_python)
     legacy=Path('/usr/local/lib/agentcall')
     backup=receipt.with_suffix('.rollback');backup.mkdir(mode=0o700,parents=True,exist_ok=False)
     targets={p.name:p for p in files};targets['agentcall_secretary_voice.py']=adapter

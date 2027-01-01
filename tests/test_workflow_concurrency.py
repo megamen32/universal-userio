@@ -26,7 +26,7 @@ def _triggers(workflow):
     return [triggers] if isinstance(triggers, str) else triggers
 
 
-@pytest.mark.parametrize('lane', ['matrix-terminal-receipt', 'question-phone-route'])
+@pytest.mark.parametrize('lane', ['matrix-terminal-receipt', 'question-phone-route', 'isolated-matrix-media'])
 def test_standing_bridge_components_select_the_required_lane(lane):
     wrapper = yaml.safe_load((WORKFLOW_DIR / 'integration-ci.yml').read_text())
     paths_job = wrapper['jobs']['paths']
