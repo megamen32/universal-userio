@@ -33,7 +33,7 @@ fn disposable() -> FixturePasswordLookup {
             expires_at REAL, oauth_client_id TEXT, scope TEXT, account_refs TEXT, mandate_id TEXT,
             hidden_chats TEXT, oauth_connection_id TEXT);
         CREATE TABLE fixture_session (
-            digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+            digest BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL, source_token_id TEXT);
         CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
         CREATE TABLE fixture_child (
             parent_id INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED);
@@ -116,10 +116,11 @@ fn read_record(connection: &Connection, plan: &Plan) -> Result<Record, ()> {
             })
         }
         Record::OAuthSession { digest, .. } => {
-            let (owner_id, observed, expires) = connection.query_row(
-                "SELECT user_id,digest,expires_at FROM main.fixture_session WHERE digest=?1",
+            let (owner_id, observed, expires, source_token_id) = connection.query_row(
+                "SELECT user_id,digest,expires_at,source_token_id FROM main.fixture_session WHERE digest=?1",
                 [digest.as_slice()], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,
-                                             r.get::<_,f64>(2)?))).map_err(|_| ())?;
+                                             r.get::<_,f64>(2)?,r.get::<_,Option<String>>(3)?))).map_err(|_| ())?;
+            if source_token_id.is_some() { return Err(()); }
             Ok(Record::OAuthSession {owner_id, digest:observed.try_into().map_err(|_| ())?,
                                       expires_at_bits:expires.to_bits()})
         }

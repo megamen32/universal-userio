@@ -203,6 +203,7 @@ enum Scenario {
     MissingStoredTable,
     HiddenStored,
     MissingWebTable,
+    DerivedWeb,
     ExpiredWeb,
     OrphanWeb,
 }
@@ -224,7 +225,7 @@ fn database(scenario: Scenario) -> OwnedFixtureDatabase {
          INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner'),
                                  ('fictional-stored-user','fixture-stored','user'),
                                  ('fictional-session-user','fixture-session','owner');
-         CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+         CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL,source_token_id TEXT);
          INSERT INTO settings VALUES('service_owner_user_id','fictional-service-owner');"
     ).unwrap();
     // Two fictional restricted rows, one matches the configured value too.
@@ -238,7 +239,7 @@ fn database(scenario: Scenario) -> OwnedFixtureDatabase {
         .unwrap();
     }
     db.execute(
-        "INSERT INTO oauth_sessions VALUES(?1,'fictional-session-user',11.0)",
+        "INSERT INTO oauth_sessions VALUES(?1,'fictional-session-user',11.0,NULL)",
         params![credential_digest(&fictional_cookie()).as_slice()],
     ).unwrap();
     // Current role/username are deliberately changed before any verifier.
@@ -254,6 +255,7 @@ fn database(scenario: Scenario) -> OwnedFixtureDatabase {
             db.execute("UPDATE api_tokens SET hidden_chats=?1 WHERE id='fixture-stored'",
                        [r#"["fictional-hidden"]"#]).unwrap();
         }
+        Scenario::DerivedWeb => { db.execute("UPDATE oauth_sessions SET source_token_id='fixture-source'", []).unwrap(); }
         Scenario::MissingWebTable => { db.execute_batch("DROP TABLE oauth_sessions").unwrap(); }
         Scenario::ExpiredWeb => { db.execute("UPDATE oauth_sessions SET expires_at=10.0", []).unwrap(); }
         Scenario::OrphanWeb => { db.execute("DELETE FROM users WHERE id='fictional-session-user'", []).unwrap(); }
@@ -514,4 +516,15 @@ fn only_actual_proxy_match_can_read_owner_and_proxy_errors_are_not_absence() {
         fallback:fallback("default empty config","non ASCII proxy comparison unavailable",Some(ProxyRouteEligibility::Allowed))};
     assert!(matches!(resolve_fallback(&mut malformed),Err(FixtureError::Comparison(_))));
     assert_eq!(malformed.called.last(),Some(&PrincipalOrigin::TrustedProxy));
+}
+
+#[test]
+fn actual_derived_cookie_refusal_does_not_fall_through() {
+    let db = database(Scenario::DerivedWeb);
+    let cookie = format!("userio_web_session={}", fictional_cookie());
+    let mut f = Fixture {
+        db:&db, credentials: fixture_credentials("Bearer fictional-absent", &[&cookie]), called:vec![], fallback:None,
+    };
+    assert!(matches!(resolve(&mut f,true),Err(FixtureError::WebSessionUnavailable)));
+    assert_eq!(f.called,[PrincipalOrigin::ConfiguredService,PrincipalOrigin::StoredBearer,PrincipalOrigin::WebSession]);
 }

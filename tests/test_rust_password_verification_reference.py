@@ -190,7 +190,7 @@ def test_inert_issuance_metadata_sql_has_legacy_shape_and_real_rollback():
               fixture["now"], None, "personal", "access", None, None, None, None, None, None, None)),
             ("INSERT_SESSION", "fixture_session",
              (bytes(fixture["session_digest"]), fixture["identity"]["id"], fixture["now"]+43200),
-             (bytes(fixture["session_digest"]), fixture["identity"]["id"], fixture["now"]+43200)),
+             (bytes(fixture["session_digest"]), fixture["identity"]["id"], fixture["now"]+43200, None)),
         ]:
             sql = re.search(r'const '+const+r': &str =\s*"(.*?)";', source, re.S).group(1)
             db.execute(f"CREATE TRIGGER fixture_fail AFTER INSERT ON {table} "

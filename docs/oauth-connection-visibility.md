@@ -78,7 +78,10 @@ fails closed for any effective nonempty or malformed hidden list; its receipt
 is invalidated if the family or effective visibility changes. It remains
 unactivated: native refresh-family issuance and native hidden-chat route
 filtering are not qualified by these tests. This change does not qualify an
-alternative native authentication route. Do not roll back
+alternative native authentication route. The inert native web-session and ticket
+candidates also refuse linked credentials rather than infer an unrestricted
+browser principal. Their old unlinked-ticket fixture is not authorization for
+the HTTP bridge, which now requires recorded lineage. Do not roll back
 to a binary that lacks connection-policy enforcement while an affected
 connection is in use. Preserve the existing restrictions and obtain the owner's
 approval for any revocation/reconnection needed for recovery.

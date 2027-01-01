@@ -2358,10 +2358,6 @@ def handler(
             query = parse_qs(urlparse(self.path).query)
             requested_path = urlparse(self.path).path
             restricted = self._principal()
-            if restricted is not None and not restricted.read_only and (restricted.oauth_connection_id or restricted.derived_session) and (
-                    requested_path == "/v1/personal-tokens" or requested_path.startswith("/v1/personal-tokens/")):
-                self._reply(403, {"error": "personal_login_required"})
-                return
             if restricted is not None and restricted.hidden_chats:
                 self._connection_http_read(restricted, requested_path, query)
                 return
@@ -2686,7 +2682,7 @@ def handler(
                             {"Cache-Control": "no-store"})
                 return
             if path == "/v1/personal-tokens":
-                if principal.service_account:
+                if principal.service_account or principal.oauth_connection_id or principal.derived_session:
                     self._reply(403, {"error": "personal login required"})
                     return
                 self._reply(200, {"tokens": personal_tokens.list(user_id)},

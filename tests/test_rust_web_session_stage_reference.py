@@ -35,10 +35,10 @@ def setup(connection, scenario="normal"):
          namespace)
     connection.executescript("""
         CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL);
-        CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+        CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL,source_token_id TEXT);
         INSERT INTO users VALUES ('fictional-user','fictional-name','owner');
     """)
-    connection.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0)",
+    connection.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-user', 21.0,NULL)",
                        (namespace["_token_hash"](FICTIONAL),))
     if scenario == "changed":
         connection.execute("UPDATE users SET role='user',username='fictional-renamed'")
@@ -100,14 +100,15 @@ def test_same_readonly_fixture_connection_both_legacy_verifiers(tmp_path):
     with sqlite3.connect(path) as seed:
         seed.executescript("""
             CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL);
-            CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL);
+            CREATE TABLE oauth_sessions (session_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, expires_at REAL NOT NULL,source_token_id TEXT);
             CREATE TABLE api_tokens (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
                 revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,
-                    account_refs TEXT,hidden_chats TEXT);
+                    account_refs TEXT,hidden_chats TEXT,oauth_client_id TEXT,oauth_connection_id TEXT);
+            CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
             INSERT INTO users VALUES ('fictional-session-user','fixture-session','owner'),
                                      ('fictional-stored-user','fixture-stored','user');
         """)
-        seed.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-session-user',21.0)",
+        seed.execute("INSERT INTO oauth_sessions VALUES (?, 'fictional-session-user',21.0,NULL)",
                      (hashlib.sha256(FICTIONAL.encode()).digest(),))
         seed.execute("INSERT INTO api_tokens (id,user_id,token_hash,kind,token_type,expires_at,scope)"
                      " VALUES ('fictional-restricted','fictional-stored-user',?,'personal','access',21.0,'read_only')",
@@ -138,7 +139,7 @@ def test_same_readonly_fixture_connection_both_legacy_verifiers(tmp_path):
         assert session == UserPrincipal("fictional-session-user", "fixture-session", "owner")
         stored = store.authenticate_token("fictional-stored-only")
         assert stored == UserPrincipal("fictional-stored-user", "fixture-stored", "user",
-                                       read_only=True, token_id="fictional-restricted")
+                                       read_only=True, token_id="fictional-restricted", delegated_credential=True)
         assert store.authenticate_token("fictional-restricted") is None
         clock.time = lambda: 21.0
         assert observe_session() is None
@@ -180,8 +181,9 @@ def test_three_actual_legacy_stages_share_one_readonly_database_and_stop_lazily(
                 CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
                 CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
                     revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,
-                        account_refs TEXT,hidden_chats TEXT);
-                CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+                        account_refs TEXT,hidden_chats TEXT,oauth_client_id TEXT,oauth_connection_id TEXT);
+            CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
+                CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL,source_token_id TEXT);
                 INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner'),
                                         ('fictional-stored-user','fixture-stored','user'),
                                         ('fictional-session-user','fixture-session','owner');
@@ -192,7 +194,7 @@ def test_three_actual_legacy_stages_share_one_readonly_database_and_stop_lazily(
                 connection.execute("INSERT INTO api_tokens(id,user_id,token_hash,kind,token_type,scope)"
                                    " VALUES(?,'fictional-stored-user',?,'personal','access','read_only')",
                                    (ident, scope["_token_hash"](raw)))
-            connection.execute("INSERT INTO oauth_sessions VALUES(?,'fictional-session-user',11.0)",
+            connection.execute("INSERT INTO oauth_sessions VALUES(?,'fictional-session-user',11.0,NULL)",
                                (scope["_token_hash"](FICTIONAL),))
             alterations = {
                 "missing_owner": "DELETE FROM settings",
@@ -237,7 +239,7 @@ def test_three_actual_legacy_stages_share_one_readonly_database_and_stop_lazily(
                     "fictional-service-owner", "fixture-service", "owner", service_account=True)
                 assert calls == ["owner"]
                 assert observe("Bearer  "+stored_token+"  ") == UserPrincipal(
-                    "fictional-stored-user", "fixture-stored", "user", read_only=True, token_id="fixture-stored")
+                    "fictional-stored-user", "fixture-stored", "user", read_only=True, token_id="fixture-stored", delegated_credential=True)
                 assert calls == ["authenticate_token"]
                 assert observe("Bearer fictional-absent") == UserPrincipal(
                     "fictional-session-user", "fixture-session-current", "user")
@@ -312,10 +314,11 @@ def test_exact_legacy_disabled_visitor_can_reach_only_internal_proxy_gate():
         connection.executescript("""
             CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT NOT NULL,role TEXT NOT NULL);
-            CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL);
+            CREATE TABLE oauth_sessions(session_hash BLOB PRIMARY KEY,user_id TEXT NOT NULL,expires_at REAL NOT NULL,source_token_id TEXT);
             CREATE TABLE api_tokens(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash BLOB UNIQUE NOT NULL,
                 revoked_at REAL,kind TEXT NOT NULL,token_type TEXT NOT NULL,expires_at REAL,scope TEXT,
-                    account_refs TEXT,hidden_chats TEXT);
+                    account_refs TEXT,hidden_chats TEXT,oauth_client_id TEXT,oauth_connection_id TEXT);
+            CREATE TABLE oauth_connections(id TEXT PRIMARY KEY,user_id TEXT,client_id TEXT,legacy INTEGER,hidden_chats TEXT);
             INSERT INTO users VALUES('fictional-service-owner','fixture-service','owner');
             INSERT INTO settings VALUES('service_owner_user_id','fictional-service-owner');
         """)

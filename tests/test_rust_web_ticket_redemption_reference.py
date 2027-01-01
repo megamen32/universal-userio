@@ -56,7 +56,7 @@ def _redeem(connection, ticket=TICKET, verifier=VERIFIER, audience=AUDIENCE):
 
 
 def test_legacy_redeem_checks_shape_and_proof_before_consumption():
-    row = {"user_id": "fictional-user", "code_challenge": CHALLENGE}
+    row = {"user_id": "fictional-user", "code_challenge": CHALLENGE, "source_token_id": None}
     for ticket, verifier in [(TICKET[:-1], VERIFIER), (TICKET, VERIFIER[:-1]),
                              (TICKET + "!", VERIFIER), (TICKET, VERIFIER + "é")]:
         db = NoWriteConnection(row, 1)
@@ -73,10 +73,10 @@ def test_legacy_redeem_checks_shape_and_proof_before_consumption():
 
 
 def test_legacy_success_requires_exactly_one_consumption():
-    row = {"user_id": "fictional-user", "code_challenge": CHALLENGE}
+    row = {"user_id": "fictional-user", "code_challenge": CHALLENGE, "source_token_id": None}
     for count in (0, 1, 2):
         db = NoWriteConnection(row, count)
-        assert _redeem(db) == ("fictional-user" if count == 1 else None)
+        assert _redeem(db) == (("fictional-user", None) if count == 1 else None)
         assert len(db.calls) == 2
         digest = hashlib.sha256(TICKET.encode()).digest()
         assert db.calls[0][1] == (digest, AUDIENCE, 100.0)

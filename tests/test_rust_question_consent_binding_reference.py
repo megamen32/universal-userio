@@ -86,7 +86,7 @@ def test_actual_legacy_question_session_requires_interactive_owner_cookie():
     tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
     method, = [node for node in ast.walk(tree)
                if isinstance(node, ast.FunctionDef) and node.name == "_question_owner_session"]
-    principal = SimpleNamespace(service_account=False, read_only=False, role="owner")
+    principal = SimpleNamespace(service_account=False, read_only=False, role="owner", derived_session=False)
     lookup = SimpleNamespace(oauth_session_user=lambda value:
                              principal if value == "fictional-session" else None)
     scope = {"SimpleCookie": SimpleCookie, "CookieError": CookieError,
@@ -97,7 +97,7 @@ def test_actual_legacy_question_session_requires_interactive_owner_cookie():
     assert gate(req) == (principal, "fictional-session")
     assert gate(SimpleNamespace(headers={"Authorization": "Bearer fictional"})) == (None, None)
     assert gate(SimpleNamespace(headers={"Cookie": "userio_web_session=other-fictional"})) == (None, None)
-    for field, rejected in [("service_account", True), ("read_only", True), ("role", "user")]:
+    for field, rejected in [("service_account", True), ("read_only", True), ("role", "user"), ("derived_session", True)]:
         original = getattr(principal, field)
         setattr(principal, field, rejected)
         assert gate(req) == (None, None)

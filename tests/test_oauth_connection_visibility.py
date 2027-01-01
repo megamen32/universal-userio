@@ -439,6 +439,10 @@ def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path)
             assert api.mcp(token, "userio.users.create", {"username": "denied", "password": "synthetic-password"}) == {
                 "ok": False, "error": "personal_login_required"}
             assert api.call("POST", "/v1/webhooks/incoming", token, {})[0] == 403
+            assert api.mcp(token, "userio.profile_share.create", {
+                "grantee_id": other.user_id, "account_ref": "telegram:fixture",
+                "folder_id": 2, "peers": ["synthetic-peer"],
+            }) == {"ok": False, "error": "personal_login_required"}
             assert api.call("POST", "/v1/personal-tokens/" + direct[1]["id"] + "/hidden-chats",
                             token, {"hidden_chats": []})[0] == 403
             before, pending = redeem(ticket(token)), ticket(token)
@@ -448,6 +452,8 @@ def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path)
                 "ticket": old_ticket, "audience": issue["audience"], "code_verifier": verifier})[0] == 401
             unrelated = [redeem(ticket(control["access_token"])), redeem(ticket(foreign["access_token"]))]
             assert api.call("POST", "/v1/personal-tokens", cookie=before, body={"name": "escape"})[0] == 403
+            assert api.call("GET", "/v1/oauth-connections", cookie=before)[0] == 403
+            assert api.call("GET", "/v1/personal-tokens", cookie=before)[0] == 403
             assert api.call("POST", "/authorize", cookie=before, form=True, body={
                 "response_type": "code", "client_id": client,
                 "redirect_uri": "https://fixture.example.invalid/callback",
