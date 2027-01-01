@@ -10,12 +10,21 @@ NATIVE = ROOT / "rust/userio-read-store"
 FIXTURE = json.loads((NATIVE / "tests/fixtures/workspace_draft_requests.json").read_text())
 
 
-def legacy_block(path):
+def legacy_block(method, path):
     tree = ast.parse((ROOT / "src/universal_userio/http_api.py").read_text())
-    matches = [node for node in ast.walk(tree) if isinstance(node, ast.If)
+    handlers = [node for node in ast.walk(tree)
+                if isinstance(node, ast.ClassDef) and node.name == "UserIOHandler"]
+    assert len(handlers) == 1
+    methods = [node for node in handlers[0].body
+               if isinstance(node, ast.FunctionDef) and node.name == method]
+    assert len(methods) == 1
+    # The direct HTTP handler is the reference contract. Scoped connections
+    # have a separate dispatcher and must not substitute for the owner route.
+    matches = [node for node in ast.walk(methods[0]) if isinstance(node, ast.If)
                and isinstance(node.test, ast.Compare)
                and isinstance(node.test.left, ast.Name) and node.test.left.id == "path"
                and len(node.test.comparators) == 1
+               and isinstance(node.test.ops[0], ast.Eq)
                and isinstance(node.test.comparators[0], ast.Constant)
                and node.test.comparators[0].value == path]
     assert len(matches) == 1
@@ -27,7 +36,7 @@ def legacy_block(path):
 
 
 def test_actual_legacy_workspace_requests():
-    route = legacy_block("/v1/workspace/events")
+    route = legacy_block("do_GET", "/v1/workspace/events")
     for item in FIXTURE["workspace"]:
         replies = []
         calls = []
@@ -47,11 +56,26 @@ def test_actual_legacy_workspace_requests():
         else:
             assert replies[0][1] == {"error":item["error"]}
             assert calls == []
+    # Disabled read capability refuses the same owner without touching events.
+    replies = []
+    capability_checks = []
+    calls = []
+    def read_disabled(capability, *, user_id):
+        capability_checks.append((capability, user_id))
+        return False
+    service = SimpleNamespace(_store=SimpleNamespace(
+        capability_enabled=read_disabled,
+        workspace_events=lambda **kwargs: calls.append(kwargs)))
+    route(SimpleNamespace(_reply=lambda status, body: replies.append((status, body))),
+          service, "fictional-owner", {})
+    assert capability_checks == [("read", "fictional-owner")]
+    assert replies == [(403, {"error": "read_capability_disabled"})]
+    assert calls == []
     assert (NATIVE / "src/workspace_draft_request.rs").is_file()
 
 
 def test_actual_legacy_draft_payloads():
-    route = legacy_block("/v1/drafts/browser-notified")
+    route = legacy_block("do_POST", "/v1/drafts/browser-notified")
     for item in FIXTURE["draft"]:
         replies = []
         calls = []
