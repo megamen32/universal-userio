@@ -17,12 +17,15 @@ from universal_userio.store import SQLiteUserIOStore
 
 NOW=100.0
 CLIENT="fictional-client"
-ROW={"id":"fictional-refresh-record","user_id":"fictional-owner","oauth_client_id":CLIENT,"scope":"userio"}
+FAMILY="fictional-family"
+ROW={"id":"fictional-refresh-record","user_id":"fictional-owner","oauth_client_id":CLIENT,"scope":"userio","oauth_connection_id":FAMILY}
 
 
 class NoWriteConnection:
-    def __init__(self,row,revoked_rows=1,fail_commit=False):
+    def __init__(self,row,revoked_rows=1,fail_commit=False, family=None, restricted=False):
         self.row=row
+        self.family={"legacy":0} if family is None else family
+        self.restricted=restricted
         self.revoked_rows=revoked_rows
         self.fail_commit=fail_commit
         self.calls=[]
@@ -40,17 +43,23 @@ class NoWriteConnection:
         assert self.inside
         query=" ".join(query.split())
         self.calls.append((query,args))
-        if query.startswith("SELECT "):
+        if query.startswith("SELECT * FROM api_tokens"):
             return SimpleNamespace(fetchone=lambda:self.row)
+        if query == "SELECT legacy FROM oauth_connections WHERE id=? AND user_id=? AND client_id=?":
+            assert args == (FAMILY, "fictional-owner", CLIENT)
+            return SimpleNamespace(fetchone=lambda:self.family or None)
+        if query.startswith("SELECT 1 FROM api_tokens"):
+            assert args == (FAMILY,)
+            return SimpleNamespace(fetchone=lambda: (1,) if self.restricted else None)
         assert query=="UPDATE api_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL"
         return SimpleNamespace(rowcount=self.revoked_rows)
 
 
 def rotate(spy,client=CLIENT):
     replacements=[]
-    def record(_marker,owner,client_id,scope,token_type,expires_at):
+    def record(_marker,owner,client_id,scope,token_type,expires_at,connection_id):
         assert spy.inside
-        replacements.append((owner,client_id,scope,token_type,expires_at))
+        replacements.append((owner,client_id,scope,token_type,expires_at,connection_id))
     fixture=SimpleNamespace(_lock=nullcontext(),_connection=spy,
                             _token_hash=SQLiteUserIOStore._token_hash,_insert_oauth_token=record)
     with patch("universal_userio.store.time.time",return_value=NOW), \
@@ -64,16 +73,23 @@ def test_actual_refresh_rotation_requires_bound_client_and_successful_cas():
         spy=NoWriteConnection(row,cas)
         result,replacements=rotate(spy,client)
         assert result is None and replacements==[]
-        assert len(spy.calls)==(2 if row is ROW and client==CLIENT else 1)
+        assert len(spy.calls)==(3 if row is ROW and client==CLIENT else 1)
+    missing=NoWriteConnection(ROW, family={})
+    assert rotate(missing)==(None,[])
+    assert len(missing.calls)==2
+    restricted=NoWriteConnection(ROW, family={"legacy":1}, restricted=True)
+    assert rotate(restricted)==(None,[])
+    assert len(restricted.calls)==3
     spy=NoWriteConnection(ROW)
     result,replacements=rotate(spy)
     assert result is not None and result["scope"]=="userio" and result["expires_in"]==3600
     assert spy.committed and not spy.inside
     assert replacements==[
-        ("fictional-owner",CLIENT,"userio","access",NOW+3600),
-        ("fictional-owner",CLIENT,"userio","refresh",NOW+30*86400),
+        ("fictional-owner",CLIENT,"userio","access",NOW+3600,FAMILY),
+        ("fictional-owner",CLIENT,"userio","refresh",NOW+30*86400,FAMILY),
     ]
-    assert spy.calls[1][1]==(NOW,ROW["id"])
+    assert spy.calls[1][1]==(FAMILY,"fictional-owner",CLIENT)
+    assert spy.calls[2][1]==(NOW,ROW["id"])
     query,args=spy.calls[0]
     assert args==(hashlib.sha256(b"fictional-input-marker").digest(),NOW)
     # Execute exact legacy SELECT with a read-only synthetic CTE to confirm

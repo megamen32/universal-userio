@@ -13,6 +13,15 @@ TOOLS = frozenset({
     "userio.messenger.events", "userio.workspace.poll",
 })
 
+# Writes with a durable, existing-chat binding. Account-wide sends, contact
+# resolution, forwarding, sharing and other unbound operations remain denied.
+WRITE_TOOLS = frozenset({
+    "userio.messages.prepare", "userio.messages.send", "userio.messages.schedule",
+    "userio.messages.scheduled_list", "userio.messages.scheduled_edit",
+    "userio.messages.scheduled_cancel",
+    "userio.messenger.propose", "userio.messenger.approve", "userio.messenger.get",
+})
+
 
 def canonical_chat_ids(store, user_id, ids):
     return frozenset(store.resolve_conversation_id(cid.strip(), user_id=user_id) for cid in ids)
@@ -45,6 +54,76 @@ def read_grants(principal, accounts, *, stored_chats=False):
         # This is not a provider grant and never extends an explicit scope.
         owned.add("")
     return tuple({"account_ref": ref, "access": "read_only", "chats": None} for ref in sorted(owned))
+
+
+def can_write(principal):
+    return not principal.read_only and not principal.meeting_recorder and (
+        principal.messenger_grants is not None
+        and any(g["access"] == "read_write" for g in principal.messenger_grants)
+        or principal.messenger_accounts is None and principal.messenger_grants is None
+    )
+
+
+def allowed_tool(principal, name):
+    from .connection_calls import allowed_call
+    return name in TOOLS or can_write(principal) and name in WRITE_TOOLS or allowed_call(principal, name)
+
+
+def write_grants(principal, accounts):
+    # A full token keeps its existing reply rights only for owned, readable,
+    # reply-capable accounts; scoped tokens never gain new grants.
+    writable = {a["id"] for a in accounts if "reply" in a["capabilities"]}
+    return tuple(g for g in read_grants(principal, accounts) if g["account_ref"] in writable) if (
+        principal.messenger_grants is not None
+    ) else tuple({"account_ref": ref, "access": "read_write", "chats": None}
+                 for ref in sorted(writable))
+
+
+def _chat_write(store, service, principal, name, args):
+    from .scoped_permissions import dispatch_scoped
+
+    if not can_write(principal):
+        raise PermissionError(SCOPE_DENIED)
+    if name == "userio.messages.prepare" and (not args.get("conversation_id") or "identifier" in args):
+        raise PermissionError(SCOPE_DENIED)
+    if name == "userio.messenger.propose" and args.get("action") not in {"reply", "edit", "file", "sticker"}:
+        raise PermissionError(SCOPE_DENIED)
+    if name == "userio.messenger.propose":
+        # The provider must not be queried for a missing, hidden or
+        # differently-owned chat; return the same response for all.
+        cid = args.get("conversation_id")
+        if not isinstance(cid, str) or not cid:
+            raise PermissionError(CLOSED)
+        cid = store.resolve_conversation_id(cid, user_id=principal.user_id)
+        require_visible(principal, cid)
+        with store._lock:
+            row = store._connection.execute(
+                "SELECT account_ref FROM conversations WHERE user_id=? AND id=?",
+                (principal.user_id, cid),
+            ).fetchone()
+        if row is None or row["account_ref"] != args.get("account_ref"):
+            raise PermissionError(CLOSED)
+    if name in {"userio.messenger.approve", "userio.messenger.get"}:
+        with store._lock:
+            row = (store._connection.execute(
+                "SELECT envelope FROM messenger_actions WHERE user_id=? AND id=?",
+                (principal.user_id, args.get("action_id")),
+            ).fetchone() if store._table_exists("messenger_actions") else None)
+        if row is None:
+            raise PermissionError(CLOSED)
+        envelope = json.loads(row["envelope"])
+        cid = envelope.get("conversation_id")
+        if not isinstance(cid, str) or not cid or envelope.get("action") not in {"reply", "edit", "file", "sticker"}:
+            raise PermissionError(CLOSED)
+        require_visible(principal, store.resolve_conversation_id(cid, user_id=principal.user_id))
+    scoped = replace(principal, messenger_grants=write_grants(principal, read_accounts(store, principal)))
+    try:
+        # The existing scoped authorization checks the exact target before
+        # creating a draft or approving an independently supplied draft id.
+        return dispatch_scoped(store, service, scoped, name, args)
+    except KeyError:
+        # An absent draft/chat must not be distinguishable from a hidden one.
+        raise PermissionError(CLOSED) from None
 
 
 def chat_grants_sql(grants, *, alias="c"):
@@ -104,7 +183,7 @@ def dispatch(store, service, principal, name, args):
     from .scoped_permissions import _scoped_conversation, dispatch_scoped, enforce
 
     # Reuse account grants; reject paths without an auditable chat binding.
-    if name not in TOOLS or principal.meeting_recorder:
+    if not allowed_tool(principal, name) or principal.meeting_recorder:
         return {"ok": False, "error": SCOPE_DENIED}
     if (principal.messenger_accounts is not None and principal.messenger_grants is None
             and not name.startswith("userio.messenger.")):
@@ -118,6 +197,11 @@ def dispatch(store, service, principal, name, args):
             if value and name != "userio.channels.search":
                 cid = store.resolve_conversation_id(str(value).strip(), user_id=principal.user_id)
                 require_visible(principal, cid)
+        if name in WRITE_TOOLS:
+            return _chat_write(store, service, principal, name, args)
+        from .connection_calls import CALL_TOOLS, dispatch_voice_call
+        if name in CALL_TOOLS:
+            return dispatch_voice_call(store, service, principal, name, args)
         accounts = read_accounts(store, principal)
         grants = read_grants(principal, accounts, stored_chats=not name.startswith("userio.messenger."))
         scoped = replace(principal, messenger_grants=grants)

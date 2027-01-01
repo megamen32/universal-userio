@@ -391,7 +391,7 @@ class MatrixCalls:
 
     def start(self, *, user_id, account_ref, room_id, target, purpose, request_id,
               greeting='', max_seconds=120, confirm=False, agent_context=None,
-              participants=None, request_scope=None, _scope_authority=None, _fence_generation=None,
+              participants=None, require_direct_room=False, request_scope=None, _scope_authority=None, _fence_generation=None,
               _fence_proof=None):
         if ((request_scope is not None or _fence_generation is not None or _fence_proof is not None)
                 and _scope_authority is not _NOTICEPLACE_SCOPE_AUTHORITY):
@@ -417,6 +417,8 @@ class MatrixCalls:
         secret = ConnectorSecrets().load(account['credential_ref'], user_id=user_id, provider='matrix')
         identity = request_json(secret['homeserver']+'/_matrix/client/v3/account/whoami', secret['access_token'])
         if identity.get('user_id') != secret['matrix_user_id']: raise ValueError('Matrix identity changed')
+        if require_direct_room:
+            participants = [identity['user_id'], target]
         if participants is not None:
             if (not isinstance(participants,list) or len(participants)!=2 or len(set(participants))!=2
                     or set(participants)!={identity.get('user_id'),target}):

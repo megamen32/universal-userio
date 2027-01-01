@@ -57,6 +57,9 @@ class UserIOToolDispatcher:
     def dispatch(
         self, name: str, arguments: dict[str, Any], *, principal: UserPrincipal
     ) -> dict[str, Any]:
+        if name == "userio.connection.get":
+            from .oauth_connections import connection_identity
+            return connection_identity(principal)
         if name in {"search", "fetch"}:
             from .mcp_company_search import dispatch
             return dispatch(name, arguments, store=self._store, principal=principal,
@@ -241,17 +244,9 @@ class UserIOToolDispatcher:
                 elif name.endswith('.stop'):record=meetings.stop(self._required(arguments,'meeting_id'),user_id)
                 else:raise KeyError('unknown meeting operation')
                 return {'ok':True,'meeting':record}
-            if name.startswith('userio.calls.matrix.'):
-                from .matrix_calls import calls_for
-                calls = calls_for(self._service)
-                if name == 'userio.calls.matrix.start':
-                    call = calls.start(user_id=user_id, **arguments)
-                elif name == 'userio.calls.matrix.get':
-                    call = calls.get(self._required(arguments,'call_id'),user_id)
-                elif name == 'userio.calls.matrix.stop':
-                    call = calls.stop(self._required(arguments,'call_id'),user_id)
-                else: raise KeyError('unknown call operation')
-                return {'ok':True,'call':call}
+            if name.startswith(('userio.calls.matrix.', 'userio.calls.telegram.')):
+                from .connection_calls import dispatch_voice_call
+                return dispatch_voice_call(self._store, self._service, principal, name, arguments)
             if name.startswith('userio.calls.dion.'):
                 from .dion_calls import calls_for
                 calls = calls_for(self._service)
@@ -268,22 +263,6 @@ class UserIOToolDispatcher:
                     call = calls.stop(self._required(arguments,'call_id'),user_id)
                 else:
                     raise KeyError('unknown call operation')
-                return {'ok':True,'call':call}
-            if name.startswith('userio.calls.telegram.'):
-                from .telegram_calls import calls_for
-                calls = calls_for(self._service)
-                if principal.messenger_accounts is not None:
-                    account_ref=(arguments.get('account_ref') if name=='userio.calls.telegram.start'
-                        else calls.get(self._required(arguments,'call_id'),user_id)['account_ref'])
-                    if account_ref not in principal.messenger_accounts:
-                        raise PermissionError('account_scope_denied')
-                if name == 'userio.calls.telegram.start':
-                    call = calls.start(user_id=user_id, **arguments)
-                elif name == 'userio.calls.telegram.get':
-                    call = calls.get(self._required(arguments,'call_id'),user_id)
-                elif name == 'userio.calls.telegram.stop':
-                    call = calls.stop(self._required(arguments,'call_id'),user_id)
-                else: raise KeyError('unknown call operation')
                 return {'ok':True,'call':call}
             if name == "userio.channels.download":
                 file_ref=self._required(arguments,"file_ref")
@@ -447,6 +426,8 @@ class UserIOToolDispatcher:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.users.create":
+                if principal.delegated_credential or principal.derived_session:
+                    return {"ok": False, "error": "personal_login_required"}
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
                 user, token = self._store.create_user(

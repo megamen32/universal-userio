@@ -11,6 +11,7 @@ pub(crate) struct VerifiedWebSessionMatch<'a> {
     username: &'a str,
     current_role: &'a str,
     expires_at: f64,
+    source_token_id: Option<&'a str>,
 }
 
 pub(crate) enum WebSessionObservation<'a> {
@@ -73,7 +74,9 @@ pub(crate) fn project_web_session(
         NoMatch => return WebSessionProjection::NoMatch,
         Verified(row) => row,
     };
-    if !row.expires_at.is_finite() {
+    // A linked session requires the originating credential and live family policy.
+    // This candidate cannot resolve that policy; error, not fallback or owner.
+    if row.source_token_id.is_some() || !row.expires_at.is_finite() {
         return WebSessionProjection::Unavailable;
     }
     if row.expires_at <= observed_at {
@@ -96,6 +99,7 @@ mod tests {
             username: "Synthetic Display",
             current_role: role,
             expires_at,
+            source_token_id: None,
         })
     }
 

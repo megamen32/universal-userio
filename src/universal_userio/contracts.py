@@ -117,6 +117,12 @@ class UserPrincipal:
     # Conversation ids hidden only from this authenticated connection.
     hidden_chats: tuple[str, ...] = ()
     token_id: str | None = None
+    oauth_connection_id: str | None = None
+    oauth_client_id: str | None = None
+    # Browser bridge credentials are not independent interactive logins.
+    derived_session: bool = False
+    # Named personal tokens and OAuth grants may themselves be restricted.
+    delegated_credential: bool = False
 
 
 @dataclass(frozen=True, slots=True)
