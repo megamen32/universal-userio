@@ -16,6 +16,8 @@ use userio_core::telegram_passive_projection::{
 type Error = InboundWriteError;
 #[path = "configured_telegram_passive_ingress_state.rs"]
 mod state;
+#[path = "configured_telegram_voice_retry.rs"]
+mod voice_retry;
 use state::{
     check_room, create_room, display_label, observe_passive_profile, other_state,
     outgoing_provenance, policy, profile_requested, room, stage_outgoing_provenance,
@@ -36,6 +38,7 @@ struct StagedPassive {
     provenance: Option<OutgoingProvenance>,
     attachment_summary_invalidated: bool,
     profile_evidence: Option<PassiveProfileEvidence>,
+    voice_retry: Option<voice_retry::Receipt>,
 }
 impl StagedPassive {
     fn verify(&self, db: &Connection) -> Result<(), Error> {
@@ -67,6 +70,7 @@ impl StagedPassive {
                 return Err(Error::Readback);
             }
         }
+        if let Some(receipt) = &self.voice_retry { receipt.verify(db)?; }
         if self.stored_id != self.canonical
             && message(db, &self.user, "telegram", &self.canonical)?.is_some()
         {
@@ -182,7 +186,23 @@ fn stage_passive(
         return Err(Error::Scope);
     }
     let mut other = other_state(&phase, user, account, stored_id, &room.id)?;
+    if input.voice_retry_payload.is_some() && stored_id != input.message_id {
+        return Err(Error::Unsupported);
+    }
     if let Some(prior) = &prior {
+        if input.voice_retry_payload.is_some() && other.completed_voice(&prior.body) {
+            if prior.received_at != input.received_at { return Err(Error::Conflict); }
+            let staged = StagedPassive {
+                user: user.into(), account: account.into(), stored_id: stored_id.into(),
+                canonical: input.message_id.clone(), cursor: input.cursor.clone(), room,
+                message: prior.clone(), other, accepted: false, provenance: None,
+                attachment_summary_invalidated: false, profile_evidence: None,
+                voice_retry: voice_retry::stage(&phase,user,account,input,now,false,true)?,
+            };
+            guard(&phase)?; staged.verify(&phase)?; phase.commit()?;
+            return Ok(staged);
+        }
+        if input.voice_retry_payload.is_some() && prior.body != input.body { return Err(Error::Conflict); }
         if newer_edit_observed(
             prior.received_at,
             prior.edited_at,
@@ -212,6 +232,7 @@ fn stage_passive(
                 provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
                 attachment_summary_invalidated: false,
                 profile_evidence,
+                voice_retry: None,
             };
             guard(&phase)?;
             staged.verify(&phase)?;
@@ -315,6 +336,7 @@ fn stage_passive(
     let attachment_summary_invalidated =
         stage_passive_attachments(&phase, user, stored_id, &room.id, input, &mut other)?;
     let accepted = receipt.inserted == 1;
+    let voice_retry = voice_retry::stage(&phase,user,account,input,now,accepted,false)?;
     let next_time = if accepted || effect.body_changed {
         now
     } else {
@@ -338,6 +360,7 @@ fn stage_passive(
         provenance: stage_outgoing_provenance(&phase, user, account, input, now)?,
         attachment_summary_invalidated,
         profile_evidence,
+        voice_retry,
     };
     guard(&phase)?;
     staged.verify(&phase)?;

@@ -851,7 +851,9 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_linked_native_sources_recover_only_after_their_revision_addition(self):
         additions = tuple("rust/userio-core/src/" + name + ".rs" for name in
-                          ("archive_wav", "contact_projection", "scheduling", "limits"))
+                          ("archive_wav", "contact_projection", "scheduling", "limits")) + (
+            "rust/userio-read-store/src/configured_telegram_voice_retry.rs",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             root.mkdir()
@@ -870,7 +872,7 @@ class CoreContainerPackaging(unittest.TestCase):
 
             marker_only = commit((*CRATE_PATHS, MARKER), "original native package")
             partial = commit(additions[:1], "first linked source")
-            complete = commit(additions[1:], "remaining linked sources")
+            complete = commit((*additions[1:], container_release.NATIVE_READ_STORE_MARKER), "remaining linked sources")
             with patch.object(container_release, "ROOT", root):
                 old_paths = set(container_release.backend_recovery_hash_paths(marker_only, {}))
                 partial_paths = set(container_release.backend_recovery_hash_paths(partial, {}))

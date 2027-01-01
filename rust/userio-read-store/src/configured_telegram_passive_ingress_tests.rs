@@ -649,12 +649,12 @@ fn admitted_voice_message_and_retry_are_atomic_and_opaque() {
     tx.rollback().unwrap();
     assert_eq!(db.query_row("SELECT COUNT(*) FROM voice_transcription_retries",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     // A previous consumer may have completed the exact stored voice. Replay must not erase it or enqueue it again.
-    db.execute_batch("DELETE FROM voice_transcription_retries; UPDATE messages SET body='synthetic transcript'; UPDATE message_attachments SET transcript='synthetic transcript',transcription_status='completed'").unwrap();
+    db.execute_batch("DELETE FROM voice_transcription_retries; UPDATE messages SET body='[Voice message]' || char(10) || 'synthetic transcript'; UPDATE message_attachments SET transcript='synthetic transcript',transcription_status='completed'").unwrap();
     let mut tx=db.transaction().unwrap();
     let staged=stage_passive(&mut tx,"fixture-owner","telegram:fixture",&duplicate,1730000003.0, |_|Ok(())).unwrap();
     tx.commit().unwrap(); staged.verify(&db).unwrap();
     assert_eq!(staged.response()["accepted"],false);
-    assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"synthetic transcript");
+    assert_eq!(db.query_row("SELECT body FROM messages",[],|r|r.get::<_,String>(0)).unwrap(),"[Voice message]\nsynthetic transcript");
     assert_eq!(db.query_row("SELECT COUNT(*) FROM voice_transcription_retries",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 

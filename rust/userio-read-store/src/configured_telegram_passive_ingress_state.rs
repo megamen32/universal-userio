@@ -211,6 +211,13 @@ impl PassiveOtherState {
     pub(super) fn has_no_attachments(&self) -> bool {
         self.attachments.is_empty()
     }
+    pub(super) fn completed_voice(&self, body: &str) -> bool {
+        matches!(self.attachments.as_slice(), [row] if row.0 == 0 && row.1 == "voice"
+            && row.9.as_deref() == Some("completed")
+            && row.8.as_deref().is_some_and(|text| !text.is_empty()
+                && body.strip_prefix("[Voice message]\n").is_some_and(|actual| actual.starts_with(text))))
+    }
+
 }
 pub(super) fn other_state(
     db: &Connection,
@@ -287,7 +294,7 @@ pub(super) fn stage_passive_attachments(
             None,
             None,
             None,
-            None,
+            input.voice_retry_payload.as_ref().map(|_| "retryable".to_owned()),
             None,
             attachment.provider_media_id.clone(),
         );
@@ -299,6 +306,13 @@ pub(super) fn stage_passive_attachments(
             let prior = &other.attachments[position];
             if prior == &next {
                 continue;
+            }
+            // Legacy pending attachments may already hold the same opaque
+            // private reference. Keep that existing row; never write a new raw ref.
+            if let Some(payload) = &input.voice_retry_payload {
+                let mut legacy = next.clone();
+                legacy.7 = payload["event"]["message"]["media"]["media_handle"].as_str().map(str::to_owned);
+                if prior == &legacy { continue; }
             }
             if prior.5.is_some()
                 || prior.6.is_some()
