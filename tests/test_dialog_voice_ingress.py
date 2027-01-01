@@ -297,6 +297,53 @@ def test_voice_claim_releases_on_process_exit_before_effect(tmp_path):
         store._connection.close()
 
 
+def test_voice_claim_error_preserves_job_and_background_recovers(tmp_path, caplog):
+    import threading
+    import time
+    from universal_userio.store import SQLiteUserIOStore
+    from universal_userio.inbound_connector import VoiceRetryQueue
+
+    path = tmp_path / "restore.db"
+    sidecar = tmp_path / "restore.db.voice-retry.lock"
+    unrelated = tmp_path / "unrelated-fixture"
+    unrelated.write_text("unchanged")
+    sidecar.symlink_to(unrelated)
+    store = SQLiteUserIOStore(path)
+    seen, done = [], threading.Event()
+    record = {"entry": {"user_id": "u"}, "payload": {}}
+
+    def work(item):
+        seen.append(item)
+        done.set()
+        return True
+
+    queue = VoiceRetryQueue(store, work)
+    queue.add("saved-voice", lambda: False, record=record)
+    try:
+        # A bad lock must never permit the provider or discard the durable row.
+        assert queue.retry_once() is False
+        assert queue.retry_once() is False
+        assert queue.pending == 1
+        assert seen == []
+        queue.start_background()
+        assert not done.wait(0.6)
+        assert queue.pending == 1
+        assert unrelated.read_text() == "unchanged"
+        warnings = [r for r in caplog.records if "voice retry claim" in r.message]
+        assert len(warnings) == 1
+        assert str(tmp_path) not in warnings[0].message
+        sidecar.unlink()  # Remove only the test-created invalid symlink.
+        assert done.wait(2)
+        deadline = time.monotonic() + 2
+        while queue.pending and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert queue.pending == 0
+        assert seen == [record]
+    finally:
+        queue.close()
+        store.close()
+
+
 def test_runtime_serves_saved_retry_without_waiting_for_new_voice(tmp_path, monkeypatch):
     import threading
     from universal_userio.runtime import build_service
