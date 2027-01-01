@@ -26,23 +26,32 @@ def test_events_become_keys_and_the_digits_stay_here(tmp_path, monkeypatch, caps
         closed = asyncio.Event()
 
         async def phone(reader, writer):
-            writer.write(b"--------- beginning of main\nDTMF Event: 7 Volume: 0 Duration: 20 Endbit: 0\n"
-                         b"DTMF Event: 7 Volume: 0 Duration: 50 Endbit: 1\nDTMF Event: 11 Volume: 0 Duration: 50 Endbit: 1\n")
-            await reader.read()
+            try:
+                writer.write(b"--------- beginning of main\nDTMF Event: 7 Volume: 0 Duration: 20 Endbit: 0\n"
+                             b"DTMF Event: 7 Volume: 0 Duration: 50 Endbit: 1\nDTMF Event: 11 Volume: 0 Duration: 50 Endbit: 1\n")
+                await reader.read()
+            finally:
+                # EOF does not close the server half; asyncio waits for both halves.
+                writer.close()
+                await writer.wait_closed()
             closed.set()
 
         keys = []
         listener = phone_keys.PhoneKeys(keys.append)
         listener.start(str(tmp_path))
+        server = None
         try:
             await asyncio.sleep(0.4)  # the phone starts later than the call
-            async with await asyncio.start_server(phone, sock=reserved):
-                while len(keys) < 2:
-                    await asyncio.sleep(0.02)
-                listener.close()
-                await asyncio.wait_for(closed.wait(), 2)
+            server = await asyncio.start_server(phone, sock=reserved)
+            while len(keys) < 2:
+                await asyncio.sleep(0.02)
+            listener.close()
+            await asyncio.wait_for(closed.wait(), 2)
         finally:
             listener.close()
+            if server is not None:
+                server.close()
+                await server.wait_closed()
         return keys
 
     with socket.socket() as reserved:
@@ -104,22 +113,24 @@ def test_a_broken_link_is_made_again(tmp_path, monkeypatch, capsys):
 
         async def phone(reader, writer):
             calls.append(1)
-            if len(calls) == 1:
+            try:
+                if len(calls) > 1:
+                    writer.write(b"DTMF Event: 0 Volume: 0 Duration: 50 Endbit: 1\n")
+                    await reader.read()
+            finally:
                 writer.close()
-                return
-            writer.write(b"DTMF Event: 0 Volume: 0 Duration: 50 Endbit: 1\n")
-            await reader.read()
+                await writer.wait_closed()
 
-        server = await asyncio.start_server(phone, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        monkeypatch.setattr(phone_keys.random, "randint", lambda *_: port)
-        listener = phone_keys.PhoneKeys(keys.append)
-        listener.start(str(tmp_path))
-        while not keys:
-            await asyncio.sleep(0.02)
-        listener.close()
-        await asyncio.sleep(0.1)
-        server.close()
+        async with await asyncio.start_server(phone, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(phone_keys.random, "randint", lambda *_: port)
+            listener = phone_keys.PhoneKeys(keys.append)
+            listener.start(str(tmp_path))
+            try:
+                while not keys:
+                    await asyncio.sleep(0.02)
+            finally:
+                listener.close()
         return len(calls), keys
 
     assert asyncio.run(asyncio.wait_for(scenario(), 10)) == (2, ["0"])
