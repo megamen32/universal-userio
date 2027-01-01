@@ -6769,8 +6769,8 @@ class SQLiteUserIOStore:
             predicate, bindings = chat_grants_sql(chat_grants, alias="mc")
             activity_scope += " AND " + predicate
             activity_values.append(bindings)
-        # Restricted list rows share the same visible activity per source.
-        # Materialize it for the selected sources once, not once per chat.
+        # Group before projecting activity: SQLite 3.37 can materialize only
+        # the distinct source list and still run the scalar lookup for every chat.
         uid = self._user(user_id)
         activity_cte = ""
         activity_from = ""
@@ -6778,11 +6778,12 @@ class SQLiteUserIOStore:
         activity_params = []
         if hidden_chats or chat_grants is not None:
             activity_cte = f"""
-                WITH source_activity AS MATERIALIZED (
-                    SELECT s.source, (SELECT MAX(m.received_at) FROM messages m {activity_join}
-                        WHERE m.user_id=? AND m.source=s.source{activity_scope}) AS last_at
-                    FROM (SELECT DISTINCT c.source FROM conversations c
-                          WHERE c.user_id=? {source_sql}) s
+                WITH source_activity AS (
+                    SELECT c.source, (SELECT MAX(m.received_at) FROM messages m {activity_join}
+                        WHERE m.user_id=? AND m.source=c.source{activity_scope}) AS last_at
+                    FROM conversations c
+                    WHERE c.user_id=? {source_sql}
+                    GROUP BY c.source
                 )
             """
             activity_from = "LEFT JOIN source_activity sa ON sa.source=c.source"
