@@ -34,7 +34,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         import sys, types
         listener = phone_listener if phone_listener is not None else Mock()
         phone = types.SimpleNamespace(PhoneKeys=lambda: listener)
-        with patch.dict(sys.modules, {"agentcall_phone_keys": phone}), patch.object(control,'handle_call',side_effect=incoming_handle):
+        with patch.dict(sys.modules, {"agentcall_phone_keys": phone}), patch.object(fixtures.bridge,'handle_call',side_effect=incoming_handle):
             events,_,_=await fixture.scenario(incoming=True)
         return events,cli_answer,cli_hangup,answer,hangup,closed
 
