@@ -47,6 +47,17 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
         return {"type": inbound.RING, "event_id": event_id, "sender": CALLER,
                 "origin_server_ts": started + seconds * 1000, "content": content}
 
+    own_membership = {
+        "type": inbound.MEMBER, "event_id": "$own", "sender": CALLEE,
+        "state_key": f"_{CALLEE}_CALLEE_DEV_m.call",
+        "origin_server_ts": int(time.time() * 1000),
+        "content": {"application": "m.call", "call_id": "", "device_id": "CALLEE_DEV",
+                    "expires": 14_400_000,
+                    "foci_preferred": [{"type": "livekit",
+                                        "livekit_service_url": "https://rtc.example.invalid"}]},
+    }
+    own_active = [False]
+
     first = add_member("$first", 0, started_at=started)
     refresh = add_member("$refresh", 5, started_at=started, replaces="$first")
     end = add_member("$end", 10, replaces="$refresh", hangup=True)
@@ -61,6 +72,8 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
     def sync(cursor):
         nonlocal current
         timeline, current = next(batches)
+        if any(event.get("event_id") == "$end" for event in timeline):
+            own_active[0] = False
         return {"next_batch": "next", "rooms": {"join": {
             ROOM: {"timeline": {"events": timeline}},
         }}}
@@ -70,7 +83,7 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
         if path.endswith("/joined_members"):
             data = {"joined": {CALLEE: {}, CALLER: {}}}
         elif path.endswith("/state"):
-            data = [current]
+            data = [current] + ([own_membership] if own_active[0] else [])
         elif "/event/" in path:
             data = events[unquote(path.rsplit("/", 1)[-1])]
         else:
@@ -80,20 +93,22 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
     def reader(account, secret):
         # The worker creates a new reader on every poll.
         return inbound.MatrixCallReader("https://matrix.example.invalid", "fake", CALLEE,
-                                        runner=http, sync=sync)
+                                        runner=http, sync=sync, own_device="CALLEE_DEV")
 
     sent = []
 
     def answer(request):
         sent.append(request["call"])
+        own_active[0] = True
         return {"type": "receipt", "state": "answered", "text": "Fixture reply",
                 "callId": request["call"]["engine_call_id"], "turns": 1,
                 "cleanup_acknowledged": True, "local_speech_acknowledged": True}
 
-    secret = SimpleNamespace(load=lambda *args, **kwargs: {"matrix_user_id": CALLEE})
+    secret = SimpleNamespace(load=lambda *args, **kwargs: {
+        "matrix_user_id": CALLEE, "device_id": "CALLEE_DEV"})
     worker = inbound.MatrixInboundCallWorker(
         None, allowed_accounts=(CALLEE,), rtc_auth_url="https://rtc.example.invalid",
-        call_root=tmp_path, reader_factory=reader, answers=answer, vault=secret)
+        reader_factory=reader, answers=answer, vault=secret)
     monkeypatch.setattr(worker, "_accounts", lambda: [
         {"id": ACCOUNT, "user_id": "test", "credential_ref": "connector:test"},
     ])
@@ -102,10 +117,5 @@ def test_two_calls_with_the_same_device_membership_are_answered(tmp_path, caplog
     with caplog.at_level(logging.WARNING, logger=inbound.log.name):
         assert [worker.poll_once() for _ in range(6)] == [0, 1, 0, 0, 0, 1]
     assert len({call["engine_call_id"] for call in sent}) == 2
-    receipts = [json.loads(path.read_text()) for path in tmp_path.glob("*/call.json")]
-    assert len(receipts) == 2
-    assert {receipt["engine_call_id"] for receipt in receipts} == {
-        call["engine_call_id"] for call in sent
-    }
-    assert all(receipt["answered"] is True and receipt["status"] == "sent" for receipt in receipts)
-    assert sum("reason=existing_receipt" in record.message for record in caplog.records) == 2
+    assert not list(tmp_path.rglob("call.json"))
+    assert sum("reason=device_in_call" in record.message for record in caplog.records) == 2

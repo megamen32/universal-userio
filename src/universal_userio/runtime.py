@@ -430,7 +430,6 @@ def main() -> None:
             service,
             allowed_accounts=allowed_accounts,
             rtc_auth_url=environment.get("USERIO_MATRIX_RTC_AUTH_URL", ""),
-            call_root=environment.get("USERIO_MATRIX_INBOUND_CALL_ROOT", "/var/lib/universal-userio/matrix-calls"),
         )
         inbound_calls.start()
     telegram_delivery_reconciliation = TelegramDeliveryReconciliationWorker(

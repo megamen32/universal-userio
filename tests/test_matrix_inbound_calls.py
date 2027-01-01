@@ -64,15 +64,6 @@ def test_the_qa_pair_uses_the_same_handler_without_an_owner_identity():
     assert module.admit_call(qa, own_user_id=QA_CALLEE, allowed_accounts=(QA_CALLEE,)) is None
 
 
-def test_a_repeated_ring_never_answers_the_same_call_twice(tmp_path):
-    module = load()
-    root = tmp_path / "calls"
-    receipt_id = call(module).receipt_id("matrix:1")
-    module.write_receipt(root, receipt_id, {"call_id": receipt_id, "status": "sent"})
-    assert module.load_receipt(root, receipt_id) is not None
-    assert module.load_receipt(root, str(__import__("uuid").uuid4())) is None
-
-
 def test_the_answer_request_carries_no_person_and_only_the_trusted_caller():
     module = load()
     request = module.build_answer_request(
@@ -112,10 +103,11 @@ def test_the_control_route_must_be_the_private_voice_route(tmp_path):
     "malformed_turns", "zero_turns", "cleanup_unknown", "legacy", "missing_receipt",
     "answer_exception", "pcm_unknown", "pcm_missing",
 ])
-def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tmp_path, variant):
+def test_the_worker_answers_an_admitted_call_and_keeps_no_guard_receipt(tmp_path, variant):
     module = load()
     root = tmp_path / "calls"
     sent = []
+    live = [False]
 
     class Store:
         class _Connection:
@@ -136,7 +128,7 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
             self.account = account
 
         def poll(self, cursor, limit=50):
-            return [call(module)], "next"
+            return [call(module, device_in_call=live[0])], "next"
 
     def answers(request):
         sent.append(request)
@@ -174,24 +166,32 @@ def test_the_worker_answers_an_admitted_call_once_and_keeps_a_durable_receipt(tm
             return {"homeserver": "https://matrix.example", "access_token": "t",
                     "matrix_user_id": OWN, "device_id": "D"}
 
+    projected = []
     worker = module.MatrixInboundCallWorker(
         Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",
-        call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
+        reader_factory=lambda account, secret: Reader(account, secret),
         answers=answers, vault=Vault())
-    worker._reader = lambda account, secret: Reader(account, secret)
-    assert worker.poll_once() == (1 if variant == "exact" else 0)
+    worker._project_verified_history = lambda record, **kw: projected.append(record)
+    verified = variant == "exact"
+    assert worker.poll_once() == (1 if verified else 0)
     assert len(sent) == 1
     assert sent[0]["call"]["caller"] == CALLER
-    receipt_id = call(module).receipt_id("matrix:1")
-    stored = module.load_receipt(root, receipt_id)
-    assert stored["status"] == ("sent" if variant == "exact" else "unknown")
-    assert stored["answered"] is (variant == "exact")
-    # A keepalive or a repeated sync must not answer the same call again.
+    if verified:
+        assert len(projected) == 1
+        assert projected[0]["status"] == "sent" and projected[0]["answered"] is True
+        assert projected[0]["call_id"] == call(module).receipt_id("matrix:1")
+        assert projected[0]["engine_call_id"] == sent[0]["call"]["engine_call_id"]
+    else:
+        assert projected == []
+    assert not list(root.rglob("call.json"))
+    # A live own membership is the only reason not to answer the same call again.
+    live[0] = True
     assert worker.poll_once() == 0
     restarted = module.MatrixInboundCallWorker(
         Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",
-        call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
+        reader_factory=lambda account, secret: Reader(account, secret),
         answers=answers, vault=Vault())
+    restarted._project_verified_history = lambda record, **kw: projected.append(record)
     assert restarted.poll_once() == 0
     assert len(sent) == 1
 
@@ -296,52 +296,52 @@ def test_the_receipt_identity_follows_the_call_not_the_device():
     assert other.receipt_id("matrix:1") != first.receipt_id("matrix:1")
 
 
-def test_the_claim_is_written_before_the_external_answer(tmp_path):
+def test_the_reader_checks_our_own_live_device_membership():
     module = load()
-    root = tmp_path / "calls"
-    seen = []
+    payload = _sync_payload(ROOM, CALLER, OWN)
+    now_ms = int(time.time() * 1000)
+    live = {"application": "m.call", "call_id": "", "device_id": "D", "expires": 240000,
+            "foci_preferred": [{"type": "livekit",
+                                "livekit_service_url": "https://rtc.example/sfu/get"}]}
 
-    class Store:
-        class _Connection:
-            def execute(self, query):
-                class Rows(list):
-                    def __iter__(self):
-                        return iter([{"user_id": "u", "id": "matrix:1", "provider": "matrix",
-                                      "credential_ref": "connector:abc"}])
-                return Rows()
-        _lock = __import__("threading").RLock()
-        _connection = _Connection()
+    def own(content, *, ts=now_ms, device="D"):
+        return {"type": module.MEMBER, "event_id": "$own1",
+                "state_key": "_" + OWN + "_" + device + "_m.call", "sender": OWN,
+                "origin_server_ts": ts, "content": content}
 
-    class Service:
-        _store = Store()
+    state = [own(live)]
 
-    class Vault:
-        def load(self, credential_ref, *, user_id, provider):
-            return {"homeserver": "https://matrix.example", "access_token": "t",
-                    "matrix_user_id": OWN, "device_id": "D"}
+    class Response:
+        def __init__(self, value):
+            self.value = value
 
-    class Reader:
-        def __init__(self, account, secret):
-            pass
+        def __enter__(self):
+            return self
 
-        def poll(self, cursor, limit=50):
-            return [call(module)], "next"
+        def __exit__(self, *args):
+            return False
 
-    def answers(request):
-        # The claim must already be on disk while the answer is running.
-        receipt_id = call(module).receipt_id("matrix:1")
-        seen.append(module.load_receipt(root, receipt_id))
-        return {"type": "receipt", "state": "answered", "text": "Synthetic greeting",
-                "callId": request["call"]["engine_call_id"], "turns": 1,
-                "cleanup_acknowledged": True, "local_speech_acknowledged": True}
+        def read(self):
+            return json.dumps(self.value).encode()
 
-    worker = module.MatrixInboundCallWorker(
-        Service(), allowed_accounts=(OWN,), rtc_auth_url="https://rtc.example/sfu/get",
-        call_root=root, reader_factory=lambda account, secret: Reader(account, secret),
-        answers=answers, vault=Vault())
-    assert worker.poll_once() == 1
-    assert seen and seen[0] is not None
-    assert seen[0]["status"] == "accepted"
+    def runner(request, timeout):
+        if request.full_url.endswith("/state"):
+            return Response(state)
+        return Response(payload)
+
+    reader = module.MatrixCallReader("https://matrix.example", "t", OWN,
+                                     runner=runner, own_device="D")
+    calls, _ = reader.poll("s1")
+    assert len(calls) == 1 and calls[0].device_in_call is True
+    state[:] = [own({})]
+    calls, _ = reader.poll("s1")
+    assert len(calls) == 1 and calls[0].device_in_call is False
+    state[:] = [own(live, ts=now_ms - 300000)]
+    calls, _ = reader.poll("s1")
+    assert len(calls) == 1 and calls[0].device_in_call is False
+    state[:] = [own(live, device="OTHER")]
+    calls, _ = reader.poll("s1")
+    assert len(calls) == 1 and calls[0].device_in_call is False
 
 
 def test_the_reader_finds_the_call_membership_in_the_room_state():
