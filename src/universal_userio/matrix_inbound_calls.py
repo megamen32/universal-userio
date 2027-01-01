@@ -192,7 +192,8 @@ class MatrixCallReader:
         rooms = data.get("rooms", {}).get("join", {})
         if not isinstance(next_batch, str) or not isinstance(rooms, dict):
             raise RuntimeError("invalid Matrix sync response")
-        calls: list[InboundMatrixCall] = []
+        live: list[InboundMatrixCall] = []
+        historical: list[InboundMatrixCall] = []
         for room_id, room in rooms.items():
             if not isinstance(room, dict):
                 continue
@@ -204,84 +205,112 @@ class MatrixCallReader:
                 for event in room.get("timeline", {}).get("events", []))
             if not rings_for_us and not self._delta_members(room):
                 continue
-            current_members = self._call_members(room_id)
-            own_joined = any(
-                value.get("sender") == self.own_user_id
-                and (not self.own_device_id or _caller_device(key, self.own_user_id) == self.own_device_id)
-                and _membership_is_live(value)
-                for key, value in current_members.items())
-            joined = self._joined_members(room_id, room)
-            signalled: set[tuple[str, str]] = set()
-            for current in current_members.values():
-                caller = str(current.get("sender") or "")
-                if not caller or caller == self.own_user_id:
-                    continue
-                content = current.get("content") or {}
-                focus = next((item for item in content.get("foci_preferred", [])
-                              if isinstance(item, dict) and item.get("type") == "livekit"), None)
-                if focus is None:
-                    continue
-                # A membership must prove its lifetime; a ring timestamp cannot.
-                expires = content.get("expires")
-                origin = current.get("origin_server_ts")
-                if type(expires) is not int or expires <= 0 or type(origin) is not int or origin <= 0:
-                    continue
-                # Preserve the session identity used for stable receipts across
-                # edits of the same Matrix device membership.
-                session_member = self._session_member(room_id, current)
-                if session_member is None or not current.get("event_id"):
-                    continue
-                identity = _call_identity(session_member)
-                if (caller, identity) in signalled:
-                    continue
-                signalled.add((caller, identity))
-                calls.append(InboundMatrixCall(
-                    room_id=str(room_id),
-                    event_id=str(current["event_id"]),
-                    caller=caller,
-                    call_id=str(content.get("call_id") or ""),
-                    focus=focus,
-                    expires_ms=expires,
-                    origin_server_ts=origin,
-                    joined=joined,
-                    caller_device=_caller_device(str(current.get("state_key") or ""), caller),
-                    membership_id=str(content.get("membershipID") or ""),
-                    device_session=identity if _device_scoped_membership(current) else "",
-                    own_device_joined=own_joined,
-                ))
-                if len(calls) >= limit:
-                    break
-            if len(calls) >= limit:
+            for call in self._room_calls(str(room_id), room):
+                reason = admit_call(call, own_user_id=self.own_user_id, allowed_accounts=(self.own_user_id,))
+                if reason is None:
+                    live.append(call)
+                    if len(live) >= limit:
+                        break
+                elif len(historical) < limit:
+                    historical.append(call)
+            if len(live) >= limit:
                 break
-        return [call for call in calls if call.event_id and call.caller], next_batch
+        return live + historical[:max(0, limit - len(live))], next_batch
+
+    def _room_calls(self, room_id: str, room: Mapping[str, Any]):
+        """Project current room membership, prioritizing live forms of a session."""
+        current_members = self._call_members(room_id)
+        own_joined = any(
+            value.get("sender") == self.own_user_id
+            and (not self.own_device_id or _caller_device(key, self.own_user_id) == self.own_device_id)
+            and _membership_is_live(value)
+            for key, value in current_members.items())
+        joined = self._joined_members(room_id, room)
+        signalled: set[tuple[str, str]] = set()
+        for current in sorted(current_members.values(), key=lambda value: not _membership_is_live(value)):
+            caller = str(current.get("sender") or "")
+            if not caller or caller == self.own_user_id:
+                continue
+            content = _membership_content(current)
+            focus = _livekit_focus(content)
+            if focus is None:
+                continue
+            # A membership must prove its lifetime; a ring timestamp cannot.
+            expires = content.get("expires")
+            origin = _created_ts(current) or current.get("origin_server_ts")
+            if type(expires) is not int or expires <= 0 or type(origin) is not int or origin <= 0:
+                continue
+            # Preserve the session identity used for stable receipts across
+            # edits of the same Matrix device membership.
+            session_member = self._session_member(room_id, current)
+            if session_member is None or not current.get("event_id"):
+                continue
+            identity = _call_identity(session_member)
+            if (caller, identity) in signalled:
+                continue
+            signalled.add((caller, identity))
+            yield InboundMatrixCall(
+                room_id=str(room_id),
+                event_id=str(current["event_id"]),
+                caller=caller,
+                call_id=str(content.get("call_id") or ""),
+                focus=focus,
+                expires_ms=expires,
+                origin_server_ts=origin,
+                joined=joined,
+                caller_device=_caller_device(str(current.get("state_key") or ""), caller),
+                membership_id=str(content.get("membershipID") or ""),
+                device_session=identity if _device_scoped_membership(current) else "",
+                own_device_joined=own_joined,
+            )
+
+    def refresh(self, previous: InboundMatrixCall) -> InboundMatrixCall | None:
+        """Fresh room state plus joined members for the exact prior call session."""
+        for current in self._room_calls(previous.room_id, {}):
+            if (current.caller == previous.caller and current.call_id == previous.call_id
+                    and current.receipt_id("") == previous.receipt_id("")):
+                return current
+        return None
+
+
+def _membership_content(member: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = member.get("content")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _livekit_focus(content: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    foci = content.get("foci_preferred")
+    if not isinstance(foci, list):
+        return None
+    return next((focus for focus in foci if isinstance(focus, dict) and focus.get("type") == "livekit"), None)
 
 
 def _created_ts(member: Mapping[str, Any]) -> int:
-    stamp = (member.get("content") or {}).get("created_ts")
+    stamp = _membership_content(member).get("created_ts")
     return stamp if type(stamp) is int and stamp > 0 else 0
 
 
 def _device_scoped_membership(member: Mapping[str, Any]) -> bool:
-    content = member.get("content") or {}
+    content = _membership_content(member)
     sender = str(member.get("sender") or "")
     device = content.get("device_id") or _caller_device(str(member.get("state_key") or ""), sender)
     return bool(sender and device and content.get("membershipID") == f"{sender}:{device}")
 
 
 def _continues_membership(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    before = previous.get("content") or {}
-    after = current.get("content") or {}
-    start = int(previous.get("origin_server_ts") or 0)
-    gap = int(current.get("origin_server_ts") or 0) - start
-    return bool(before.get("foci_preferred")
+    before = _membership_content(previous)
+    after = _membership_content(current)
+    start, end, expires = previous.get("origin_server_ts"), current.get("origin_server_ts"), before.get("expires")
+    return bool(_livekit_focus(before) is not None
                 and before.get("membershipID") == after.get("membershipID")
                 and before.get("call_id") == after.get("call_id")
-                and start and 0 <= gap < int(before.get("expires") or 0))
+                and type(start) is int and start > 0 and type(end) is int
+                and type(expires) is int and 0 <= end - start < expires)
 
 
 def _call_identity(member: Mapping[str, Any]) -> str:
     """Identify a session from its membership, never from a ring timestamp."""
-    content = member.get("content") or {}
+    content = _membership_content(member)
     session = str(content.get("membershipID") or "")
     if _device_scoped_membership(member):
         started = _created_ts(member) or member.get("origin_server_ts") or member.get("event_id")
@@ -300,11 +329,10 @@ def _caller_device(state_key: str, caller: str) -> str:
 
 
 def _membership_is_live(member: Mapping[str, Any]) -> bool:
-    content = member.get("content") or {}
+    content = _membership_content(member)
     expires = content.get("expires")
-    origin = member.get("origin_server_ts")
-    return (any(isinstance(focus, dict) and focus.get("type") == "livekit"
-                for focus in content.get("foci_preferred", []))
+    origin = _created_ts(member) or member.get("origin_server_ts")
+    return (_livekit_focus(content) is not None
             and type(expires) is int and expires > 0
             and type(origin) is int and origin > 0
             and time.time() <= (origin + expires) / 1000)
@@ -489,6 +517,7 @@ class MatrixInboundCallWorker:
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         self._cursors: dict[str, str] = {}
+        self._pending_admission: dict[str, dict[str, InboundMatrixCall]] = {}
         # History-only recovery while this worker is alive, never an answer guard.
         # Each entry carries the exact previously admitted call and durable outcome.
         self._pending_history: dict[tuple[str, str], dict[str, tuple]] = {}
@@ -731,6 +760,7 @@ class MatrixInboundCallWorker:
         vault = self.vault or self._default_vault()
         answered = 0
         active_history_scopes = set()
+        active_admission_scopes = set()
         for account in self._accounts():
             if self.stop.is_set():
                 break
@@ -739,13 +769,19 @@ class MatrixInboundCallWorker:
                 own_user_id = str(secret.get("matrix_user_id") or "")
                 if own_user_id not in self.allowed_accounts:
                     continue
-                active_history_scopes.add((self.call_root, scope_name(account, own_user_id)))
+                scope = scope_name(account, own_user_id)
+                active_history_scopes.add((self.call_root, scope))
+                active_admission_scopes.add(scope)
                 self._retry_durable_history(account, own_user_id)
                 self._retry_verified_history(account, own_user_id)
                 reader = self.reader_factory(account, secret)
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
                 self._cursors[account["id"]] = nxt
-                for call in calls:
+                candidates = dict(self._pending_admission.get(scope, {}))
+                candidates.update((call.receipt_id(account["id"]), call) for call in calls)
+                retry: dict[str, InboundMatrixCall] = {}
+                self._pending_admission[scope] = retry
+                for call in candidates.values():
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
                     if reason not in (None, "call_expired", "already_joined"):
@@ -760,6 +796,22 @@ class MatrixInboundCallWorker:
                     if reason is not None:
                         log.warning("matrix inbound call skipped reason=%s", reason)
                         continue
+                    try:
+                        refreshed = reader.refresh(call)
+                    except Exception as error:
+                        # Only a failed read is retained; expiry and account scope
+                        # are checked again before the next attempt.
+                        retry[receipt_id] = call
+                        log.warning("matrix current call state read pending: %s", type(error).__name__)
+                        continue
+                    if refreshed is None:
+                        continue
+                    reason = admit_call(refreshed, own_user_id=own_user_id,
+                                       allowed_accounts=self.allowed_accounts)
+                    if reason is not None:
+                        log.warning("matrix inbound call skipped reason=%s", reason)
+                        continue
+                    call = refreshed
                     request = build_answer_request(
                         call,
                         account={"id": account["id"], "matrix_user_id": own_user_id},
@@ -811,5 +863,7 @@ class MatrixInboundCallWorker:
                              call.room_id, call.caller, verified)
             except Exception as error:
                 log.warning("matrix inbound call account %s failed: %s", account.get("id"), type(error).__name__)
+        self._pending_admission = {scope: calls for scope, calls in self._pending_admission.items()
+                                   if scope in active_admission_scopes and calls}
         self._durable_history.close_inactive(active_history_scopes)
         return answered

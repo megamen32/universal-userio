@@ -17,6 +17,7 @@ def scenario(tmp_path):
     fixture=call(module,caller=QA_CALLER,joined=(QA_CALLEE,QA_CALLER))
     calls=[]; valid=[True]
     class Reader:
+        def refresh(self,previous): return previous
         def poll(self,cursor):
             from dataclasses import replace
             # The reader observes the device in the ongoing call after its first answer.
@@ -68,6 +69,7 @@ def test_reanswer_does_not_duplicate_or_mutate_first_history(scenario):
     assert len(before)==1 and old["history_event_written"] is True
 
     class CurrentCallerWithoutOwnMembership:
+        def refresh(self,previous): return previous
         def poll(self,cursor): return [call_],"next"
 
     restarted=worker()
@@ -360,6 +362,7 @@ def test_restart_pending_history_work_is_bounded_per_poll(scenario,monkeypatch):
         raise RuntimeError("synthetic history database failure")
 
     class FixtureCalls:
+        def refresh(self,previous): return previous
         def poll(self,cursor):
             return [replace(call_,event_id=f"$fixture{i}",membership_id=f"fixture-{i}")
                     for i in range(18)],"next"

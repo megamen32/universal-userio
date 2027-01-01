@@ -132,6 +132,9 @@ def test_the_worker_admits_from_membership_and_keeps_a_history_receipt(tmp_path,
         _store = Store()
 
     class Reader:
+        def refresh(self, previous):
+            return previous  # Synthetic current-state observation.
+
         def __init__(self, account, secret):
             self.account = account
 
@@ -332,6 +335,9 @@ def test_no_claim_is_written_before_the_external_answer(tmp_path):
                     "matrix_user_id": OWN, "device_id": "D"}
 
     class Reader:
+        def refresh(self, previous):
+            return previous  # Synthetic current-state observation.
+
         def __init__(self, account, secret):
             pass
 
