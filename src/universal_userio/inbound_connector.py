@@ -3,6 +3,7 @@ import base64
 from collections import deque
 import hmac
 import json
+import logging
 import os
 import re
 import stat
@@ -94,6 +95,7 @@ class VoiceRetryQueue:
         self._lock = threading.Condition()
         self._execution_lock = threading.Lock()
         self._database_claim_path = None
+        self._claim_warning_at = None
         self._stop = threading.Event()
         self._worker = None
         if store is not None:
@@ -176,8 +178,6 @@ class VoiceRetryQueue:
             self._execution_lock.release()
 
     def _retry_shared_database_once(self):
-        import fcntl
-
         # Avoid touching the sidecar on idle ticks. This is only a hint: the
         # actual row is selected again under the cross-process claim.
         with self._store._lock:
@@ -187,19 +187,53 @@ class VoiceRetryQueue:
             ).fetchone()
         if due is None:
             return False
-        fd = os.open(self._database_claim_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = self._acquire_database_claim()
+        if fd is None:
+            return False
         try:
+            # Keep ownership through the existing effect and durable
+            # delete/backoff. Never unlink the shared lock inode.
+            return self._retry_claimed_once()
+        finally:
+            self._close_database_claim(fd)
+
+    def _claim_unavailable(self):
+        now = time.monotonic()
+        if self._claim_warning_at is None or now - self._claim_warning_at >= 60:
+            # Do not log filenames or OS exception text (which may contain them).
+            logging.getLogger(__name__).warning("voice retry claim unavailable; unlocked processing disabled")
+            self._claim_warning_at = now
+
+    def _close_database_claim(self, fd):
+        try:
+            os.close(fd)
+        except OSError:
+            self._claim_unavailable()
+
+    def _acquire_database_claim(self):
+        fd = None
+        acquired = False
+        try:
+            import fcntl
+            # Platforms without a safe file claim must fail closed, not run
+            # an unlocked provider. The background loop already waits on False.
+            if not hasattr(os, "O_NOFOLLOW") or not hasattr(fcntl, "flock"):
+                raise OSError("safe claim unavailable")
+            fd = os.open(self._database_claim_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise OSError("voice retry database claim is not a regular file")
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return False
-            # Keep ownership through the existing effect and durable
-            # delete/backoff. Never unlink the shared lock inode.
-            return self._retry_claimed_once()
+                return None
+            acquired = True
+            return fd
+        except (ImportError, OSError):
+            self._claim_unavailable()
+            return None
         finally:
-            os.close(fd)
+            if fd is not None and not acquired:
+                self._close_database_claim(fd)
 
     def _retry_claimed_once(self):
         if self._store is None:
