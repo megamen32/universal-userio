@@ -135,6 +135,7 @@ class JsonHttpError(RuntimeError):
     def __init__(self, status: int, detail: str) -> None:
         super().__init__(f"HTTP {status}: {detail}")
         self.status = status
+        self.detail = detail
 
 
 class JsonHttp:
