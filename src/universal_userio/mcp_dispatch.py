@@ -426,6 +426,8 @@ class UserIOToolDispatcher:
                     actor=f"mcp:{principal.username}", user_id=user_id,
                 )
             if name == "userio.users.create":
+                if principal.delegated_credential or principal.derived_session:
+                    return {"ok": False, "error": "personal_login_required"}
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
                 user, token = self._store.create_user(

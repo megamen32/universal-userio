@@ -39,15 +39,7 @@ def _require_target(store, principal, provider, record):
     if len(ids) != 1 or provider == "telegram" and any(row["conversation_kind"] != "direct" for row in rows):
         raise PermissionError(CLOSED)
     require_visible(principal, ids.pop())
-    if provider == "matrix":
-        # The existing Matrix manager checks actual joined_members and the
-        # credential-bound self identity if participants is supplied. The
-        # account display identity is only an assertion to that manager.
-        own_id = account["display_name"]
-        if not isinstance(own_id, str) or not own_id.startswith("@") or own_id == target:
-            raise PermissionError(CLOSED)
-        return [own_id, target]
-    return None
+
 
 
 def dispatch_voice_call(store, service, principal, name, args):
@@ -70,9 +62,9 @@ def dispatch_voice_call(store, service, principal, name, args):
         if provider == "telegram" and principal.messenger_accounts is not None                 and args.get("account_ref") not in principal.messenger_accounts:
             raise PermissionError("account_scope_denied")
         if bound:
-            participants = _require_target(store, principal, provider, args)
+            _require_target(store, principal, provider, args)
             if provider == "matrix":
-                args = {**args, "participants": participants}
+                args = {**args, "require_direct_room": True}
         call = calls.start(user_id=user_id, **args)
     else:
         call_id = args.get("call_id")

@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -1639,7 +1640,7 @@ class SQLiteUserIOStore:
     def authenticate_token_id(self, token_id: str) -> UserPrincipal | None:
         return self._authenticate_token('t.id', token_id)
 
-    def _authenticate_token(self, field: str, value: str) -> UserPrincipal | None:
+    def _authenticate_token(self, field: str, value: str, *, bridge_family: bool = False) -> UserPrincipal | None:
         with self._lock:
             row = self._connection.execute(
                 f"""
@@ -1650,9 +1651,14 @@ class SQLiteUserIOStore:
                     AND c.client_id=t.oauth_client_id
                 WHERE {field}=? AND t.revoked_at IS NULL AND t.token_type='access'
                   AND t.kind<>'task_mandate' AND (t.kind<>'oauth' OR c.id IS NOT NULL)
-                  AND (t.expires_at IS NULL OR t.expires_at>?)
+                  AND (t.expires_at IS NULL OR t.expires_at>? OR
+                    (? AND t.kind='oauth' AND c.legacy=0 AND EXISTS (
+                        SELECT 1 FROM api_tokens r WHERE r.kind='oauth' AND r.token_type='refresh'
+                        AND r.user_id=t.user_id AND r.oauth_client_id=t.oauth_client_id
+                        AND r.oauth_connection_id=c.id AND r.revoked_at IS NULL AND r.expires_at>?
+                    )))
                 """,
-                (value, time.time()),
+                (value, time.time(), bridge_family, time.time()),
             ).fetchone()
         return None if row is None else UserPrincipal(
             str(row["id"]), str(row["username"]), str(row["role"]),
@@ -1669,6 +1675,7 @@ class SQLiteUserIOStore:
             )),
             token_id=str(row['token_id']),
             oauth_connection_id=row["oauth_connection_id"], oauth_client_id=row["oauth_client_id"],
+            delegated_credential=row["kind"] == "oauth" or row["kind"] == "personal" and row["scope"] is not None,
         )
 
     def register_oauth_client(
@@ -1764,16 +1771,17 @@ class SQLiteUserIOStore:
             )
         return UserPrincipal(user_id, username, "user"), True
 
-    def create_oauth_session(self, user_id: str, *, lifetime: int = 600) -> str:
+    def create_oauth_session(self, user_id: str, *, lifetime: int = 600, source_token_id: str | None = None) -> str:
         session = secrets.token_urlsafe(32)
         with self._lock, self._connection:
             self._connection.execute(
-                "INSERT INTO oauth_sessions VALUES (?,?,?)",
-                (self._token_hash(session), user_id, time.time() + lifetime),
+                "INSERT INTO oauth_sessions(session_hash,user_id,expires_at,source_token_id) VALUES (?,?,?,?)",
+                (self._token_hash(session), user_id, time.time() + lifetime, source_token_id),
             )
         return session
 
-    def issue_web_session_ticket(self, *, user_id: str, audience: str, code_challenge: str) -> str:
+    def issue_web_session_ticket(self, *, user_id: str, audience: str, code_challenge: str,
+                                 source_token_id: str | None = None) -> str:
         if audience != "https://userio.dmo.airlockrun.ru":
             raise ValueError("web_session_audience_not_allowed")
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge):
@@ -1782,12 +1790,12 @@ class SQLiteUserIOStore:
         with self._lock, self._connection:
             self._connection.execute("DELETE FROM web_session_tickets WHERE expires_at<=?", (time.time(),))
             self._connection.execute(
-                "INSERT INTO web_session_tickets VALUES (?,?,?,?,?)",
-                (self._token_hash(ticket), user_id, audience, code_challenge, time.time() + 45),
+                "INSERT INTO web_session_tickets(ticket_hash,user_id,audience,code_challenge,expires_at,source_token_id) VALUES (?,?,?,?,?,?)",
+                (self._token_hash(ticket), user_id, audience, code_challenge, time.time() + 45, source_token_id),
             )
         return ticket
 
-    def redeem_web_session_ticket(self, *, ticket: str, code_verifier: str, audience: str) -> str | None:
+    def redeem_web_session_ticket(self, *, ticket: str, code_verifier: str, audience: str) -> tuple[str, str | None] | None:
         import base64
         if (not re.fullmatch(r"[A-Za-z0-9_-]{40,128}", ticket)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", code_verifier)):
@@ -1797,7 +1805,7 @@ class SQLiteUserIOStore:
         ).decode("ascii").rstrip("=")
         with self._lock, self._connection:
             row = self._connection.execute(
-                "SELECT user_id,code_challenge FROM web_session_tickets "
+                "SELECT user_id,code_challenge,source_token_id FROM web_session_tickets "
                 "WHERE ticket_hash=? AND audience=? AND expires_at>?",
                 (self._token_hash(ticket), audience, time.time()),
             ).fetchone()
@@ -1808,20 +1816,53 @@ class SQLiteUserIOStore:
                 (self._token_hash(ticket),),
             ).rowcount != 1:
                 return None
-            return str(row["user_id"])
+            source = row["source_token_id"]
+            if source is not None:
+                principal = self._bridge_principal(str(row["user_id"]), source)
+                if (principal is None or principal.hidden_chats or principal.read_only
+                        or principal.meeting_recorder or principal.messenger_accounts is not None
+                        or principal.messenger_grants is not None
+                        or not self.capability_enabled("read", user_id=principal.user_id)):
+                    return None
+            return str(row["user_id"]), source
+
+    def _bridge_principal(self, user_id: str, source_token_id: str) -> UserPrincipal | None:
+        # Keep the originating bearer and, for an unambiguous grant family,
+        # follow access rotation. Never follow a legacy group by client alone.
+        with self._lock:
+            origin = self._connection.execute("""SELECT t.id,t.kind,t.oauth_client_id,
+                c.id AS connection_id,c.legacy FROM api_tokens t
+                LEFT JOIN oauth_connections c ON c.id=t.oauth_connection_id AND c.user_id=t.user_id
+                    AND c.client_id=t.oauth_client_id
+                WHERE t.id=? AND t.user_id=? AND t.revoked_at IS NULL AND t.token_type='access'""",
+                (source_token_id, user_id)).fetchone()
+            if origin is None:
+                return None
+            # Only a successfully authenticated browser session can use the
+            # family lifetime. Bearer authentication always enforces access
+            # expiry; an active refresh in this exact nonlegacy family keeps
+            # the previously issued browser session alive until its own TTL.
+            family = bool(origin["kind"] == "oauth" and origin["connection_id"] and not origin["legacy"])
+            principal = self._authenticate_token("t.id", source_token_id, bridge_family=family)
+            if (principal is None or principal.user_id != user_id
+                    or not self.capability_enabled("read", user_id=user_id)):
+                return None
+            return replace(principal, derived_session=True)
 
     def oauth_session_user(self, session: str) -> UserPrincipal | None:
         with self._lock:
             row = self._connection.execute(
                 """
-                SELECT u.id,u.username,u.role FROM oauth_sessions s JOIN users u ON u.id=s.user_id
+                SELECT u.id,u.username,u.role,s.source_token_id FROM oauth_sessions s JOIN users u ON u.id=s.user_id
                 WHERE s.session_hash=? AND s.expires_at>?
                 """,
                 (self._token_hash(session), time.time()),
             ).fetchone()
-        return None if row is None else UserPrincipal(
-            str(row["id"]), str(row["username"]), str(row["role"])
-        )
+            if row is None:
+                return None
+            if row["source_token_id"] is not None:
+                return self._bridge_principal(str(row["id"]), row["source_token_id"])
+            return UserPrincipal(str(row["id"]), str(row["username"]), str(row["role"]))
 
     def create_oauth_code(
         self, *, user_id: str, client_id: str, redirect_uri: str, code_challenge: str | None,

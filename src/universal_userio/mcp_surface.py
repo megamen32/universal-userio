@@ -347,6 +347,9 @@ class UserIOMcpSurface:
             spec for spec in TOOL_SPECS
             if (not principal.hidden_chats or connection_tool_allowed(principal, spec.name)
                 or spec.name == "userio.connection.get" and not principal.read_only)
+            and (not (principal.delegated_credential or principal.derived_session)
+                 or spec.name not in {"userio.users.create", "userio.profile_share.create"})
+            and (not principal.derived_session or spec.name != "userio.web_session.issue")
             and (not principal.read_only or spec.name in READ_ONLY_TOOLS or principal.hidden_chats)
             and (principal.messenger_grants is None or any(g['access']=='read_write' for g in principal.messenger_grants)
                  or spec.name in READ_ONLY_TOOLS
@@ -633,7 +636,7 @@ class UserIOMcpSurface:
         if principal.read_only and name not in READ_ONLY_TOOLS | {"tools/list", "tools/call"}:
             return {"ok": False, "error": "read_only_token"}
         if name == "userio.web_session.issue":
-            if (principal.read_only or principal.service_account
+            if (not principal.token_id or principal.derived_session or principal.read_only or principal.service_account
                     or principal.messenger_accounts is not None
                     or principal.messenger_grants is not None
                     or principal.meeting_recorder
@@ -644,6 +647,7 @@ class UserIOMcpSurface:
                         "ticket": self._store.issue_web_session_ticket(
                             user_id=principal.user_id,
                             audience=str(arguments.get("audience") or ""),
+                            source_token_id=principal.token_id,
                             code_challenge=str(arguments.get("code_challenge") or ""),
                         )}
             except ValueError as error:
@@ -841,6 +845,8 @@ class UserIOMcpSurface:
                     {"ok": True, **result}, arguments=arguments, principal=principal,
                 )
             if name == "userio.users.create":
+                if principal.delegated_credential or principal.derived_session:
+                    return {"ok": False, "error": "personal_login_required"}
                 if principal.role != "owner":
                     return {"ok": False, "error": "owner_required"}
                 user, token = self._store.create_user(

@@ -14,9 +14,32 @@ def create_connection(db, user_id, client_id, *, legacy=False):
     return connection_id
 
 
+def _schema_ready(db):
+    names = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE name IN (?, ?, ?)",
+        ("oauth_connections", "oauth_legacy_connection_idx", "api_tokens_oauth_connection_idx"),
+    )}
+    if len(names) != 3:
+        return False
+    for table, field in (("api_tokens", "oauth_connection_id"),
+                         ("oauth_sessions", "source_token_id"),
+                         ("web_session_tickets", "source_token_id")):
+        if field not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+            return False
+    return db.execute("""SELECT 1 FROM api_tokens WHERE kind='oauth'
+        AND oauth_connection_id IS NULL AND oauth_client_id IS NOT NULL LIMIT 1""").fetchone() is None
+
+
 def ensure_schema(db):
+    if _schema_ready(db):
+        return
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
+    if _schema_ready(db):
+        return
+    for table in ("oauth_sessions", "web_session_tickets"):
+        if "source_token_id" not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN source_token_id TEXT")
     if "oauth_connection_id" not in {row["name"] for row in db.execute("PRAGMA table_info(api_tokens)")}:
         db.execute("ALTER TABLE api_tokens ADD COLUMN oauth_connection_id TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS oauth_connections (
@@ -65,7 +88,7 @@ def connection_identity(principal):
 
 
 def can_manage(principal):
-    return bool(principal and not principal.oauth_connection_id and not principal.service_account
+    return bool(principal and not principal.oauth_connection_id and not principal.delegated_credential and not principal.derived_session and not principal.service_account
                 and not principal.read_only and not principal.meeting_recorder
                 and principal.messenger_accounts is None and principal.messenger_grants is None
                 and not principal.hidden_chats)

@@ -59,16 +59,18 @@ class LocalServer:
         self.server.server_close()
         self.thread.join(3)
 
-    def call(self, method, path, token="", body=None, *, form=False):
+    def call(self, method, path, token="", body=None, *, form=False, cookie="", response_headers=False):
         headers = {"Content-Type": "application/x-www-form-urlencoded" if form else "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
+        if cookie:
+            headers["Cookie"] = cookie
         data = None if body is None else (urlencode(body) if form else json.dumps(body)).encode()
         request = Request(f"http://127.0.0.1:{self.server.server_port}" + path,
                           method=method, data=data, headers=headers)
         try:
             with urlopen(request, timeout=5) as response:
-                return response.status, json.loads(response.read())
+                return (response.status, json.loads(response.read()), response.headers) if response_headers else (response.status, json.loads(response.read()))
         except HTTPError as response:
             return response.code, json.loads(response.read())
 
@@ -276,7 +278,7 @@ def test_hidden_connection_voice_targets_must_be_exact_visible_existing_chats(tm
     try:
         for provider, ref, name, pairs in (
             ("telegram", "telegram:100", "Fixture", (("tg-visible", "101"), ("tg-hidden", "102"))),
-            ("matrix", "matrix:fixture", "@self:fixture.invalid",
+            ("matrix", "matrix:fixture", "A human-readable name",
              (("mx-visible", "!visible:fixture.invalid"), ("mx-hidden", "!hidden:fixture.invalid"))),
         ):
             store.register_account(account_id=ref, provider=provider, display_name=name,
@@ -285,7 +287,8 @@ def test_hidden_connection_voice_targets_must_be_exact_visible_existing_chats(tm
                 store.ingest(InboxMessage(provider, f"{provider}-{i}", "fixture", "needle", 5+i,
                                          peer_id=peer, conversation_kind="direct"),
                              conversation_id=cid, policy=ConversationPolicy(provider),
-                             account_ref=ref, user_id=owner.user_id, passive=True)
+                             account_ref=ref, user_id=owner.user_id, passive=True,
+                             conversation_key=ref + ":" + peer)
         started, stopped = [], []
         records = {
             "tg-hidden-call": {"call_id": "tg-hidden-call", "account_ref": "telegram:100", "target": "102"},
@@ -332,7 +335,7 @@ def test_hidden_connection_voice_targets_must_be_exact_visible_existing_chats(tm
                 assert api.mcp(token, tool+"get", {"call_id": receipt["call"]["call_id"]})["ok"]
                 assert api.mcp(token, tool+"stop", {"call_id": receipt["call"]["call_id"]})["ok"]
             assert len(started) == len(stopped) == 2
-            assert started[1]["participants"] == ["@self:fixture.invalid", "@other:fixture.invalid"]
+            assert started[1]["require_direct_room"] is True
     finally:
         store.close()
 
@@ -341,7 +344,15 @@ def test_hidden_connection_ordinary_messenger_reply_keeps_exact_action_binding(t
     store = SQLiteUserIOStore(tmp_path / "messenger.sqlite")
     from test_messenger import Provider
     try:
-        provider = Provider()
+        class ObservedProvider(Provider):
+            checks = 0
+
+            @property
+            def operations(self):
+                self.checks += 1
+                return Provider.operations
+
+        provider = ObservedProvider()
         service = UserIOService(store, object(), object())
         service.messenger_providers = {provider.account_ref: provider}
         store.register_account(account_id=provider.account_ref, provider="telegram",
@@ -365,7 +376,16 @@ def test_hidden_connection_ordinary_messenger_reply_keeps_exact_action_binding(t
                     "source_message_id": mid, "action": "reply", "payload": {"text": "synthetic reply"},
                     "request_id": "fixture-action-" + label,
                 })
+            checks = provider.checks
             assert propose(hidden["token"], "hidden") == {"ok": False, "error": "closed for this connection"}
+            chats["missing"] = ("missing-chat", "missing-message")
+            assert propose(hidden["token"], "missing") == {"ok": False, "error": "closed for this connection"}
+            chats["wrong-account"] = ("visible-nonmatching-account", "missing-message")
+            store.ingest(InboxMessage("telegram", "wrong:1", "fixture", "needle", 5, peer_id="wrong"),
+                         policy=ConversationPolicy("telegram"), conversation_id=chats["wrong-account"][0],
+                         account_ref="foreign-account", user_id=uid, conversation_key="wrong-account", passive=True)
+            assert propose(hidden["token"], "wrong-account") == {"ok": False, "error": "closed for this connection"}
+            assert provider.checks == checks
             other_action = propose(control["token"], "hidden")["action"]
             approve = {"action_id": other_action["id"], "expected_hash": other_action["hash"], "confirm": True}
             assert api.mcp(hidden["token"], "userio.messenger.approve", approve) == {
@@ -380,4 +400,92 @@ def test_hidden_connection_ordinary_messenger_reply_keeps_exact_action_binding(t
             assert approved["ok"], approved
             assert len(provider.calls) == 1 and provider.calls[0]["conversation_id"] == chats["visible"][0]
     finally:
+        store.close()
+
+
+def test_oauth_bridge_and_management_do_not_escape_later_hidden_policy(tmp_path):
+    store, service, owner, login, other, other_login, _ = create_fixture(tmp_path)
+    try:
+        with LocalServer(service) as api:
+            client, _ = store.register_oauth_client(redirect_uris=["https://fixture.example.invalid/callback"],
+                                                    token_endpoint_auth_method="none")
+            selected = api.grant(store, owner, client)
+            control = api.grant(store, owner, client)
+            foreign = api.grant(store, other, client)
+            token = selected["access_token"]
+            conn = api.mcp(token, "userio.connection.get")["connection_id"]
+            verifier = "synthetic-browser-verifier-abcdefghijklmnopqrstuvwxyz"
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+            issue = {"audience": "https://userio.dmo.airlockrun.ru", "code_challenge": challenge}
+            def ticket(t):
+                result = api.mcp(t, "userio.web_session.issue", issue)
+                assert result["ok"], result
+                return result["ticket"]
+            def redeem(t):
+                status, _, headers = api.call("POST", "/auth/bridge/redeem", body={
+                    "ticket": t, "audience": issue["audience"], "code_verifier": verifier,
+                }, response_headers=True)
+                assert status == 200
+                return headers["Set-Cookie"].split(";", 1)[0]
+            direct = api.call("POST", "/v1/personal-tokens", login, {"name": "owner-created"})
+            assert direct[0] == 201
+            assert api.call("POST", "/v1/personal-tokens", token, {"name": "escape"})[0] == 403
+            assert api.call("POST", "/v1/personal-tokens", direct[1]["token"], {"name": "escape"})[0] == 403
+            assert api.call("POST", "/v1/users", token, {"username": "denied", "password": "synthetic-password"})[0] == 403
+            assert api.mcp(token, "userio.users.create", {"username": "denied", "password": "synthetic-password"}) == {
+                "ok": False, "error": "personal_login_required"}
+            assert api.call("POST", "/v1/webhooks/incoming", token, {})[0] == 403
+            assert api.call("POST", "/v1/personal-tokens/" + direct[1]["id"] + "/hidden-chats",
+                            token, {"hidden_chats": []})[0] == 403
+            before, pending = redeem(ticket(token)), ticket(token)
+            unrelated = [redeem(ticket(control["access_token"])), redeem(ticket(foreign["access_token"]))]
+            assert api.call("POST", "/v1/personal-tokens", cookie=before, body={"name": "escape"})[0] == 403
+            assert api.call("POST", "/authorize", cookie=before, form=True, body={
+                "response_type": "code", "client_id": client,
+                "redirect_uri": "https://fixture.example.invalid/callback",
+                "code_challenge": challenge, "code_challenge_method": "S256",
+                "consent": "allow", "scope": "userio",
+            })[0] == 401
+            setting = f"/v1/oauth-connections/{conn}/hidden-chats"
+            assert api.call("POST", setting, login, {"hidden_chats": ["hidden"]})[0] == 200
+            assert api.call("POST", setting, cookie=before, body={"hidden_chats": []})[0] == 403
+            assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 403
+            # A ticket issued before the restriction cannot bootstrap a new full session.
+            assert api.call("POST", "/auth/bridge/redeem", body={
+                "ticket": pending, "audience": issue["audience"], "code_verifier": verifier})[0] != 200
+            assert api.refresh(selected, client)[0] == 200
+            # A rotation is the same family. Expire the original access row
+            # synthetically; the existing browser cookie uses current family state.
+            with store._connection:
+                store._connection.execute("UPDATE api_tokens SET expires_at=0 WHERE oauth_connection_id=? AND token_type='access'",
+                                          (conn,))
+            assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 403
+            for cookie in unrelated:
+                assert api.call("GET", "/v1/conversations/hidden", cookie=cookie)[0] == 200
+            assert api.call("POST", setting, login, {"hidden_chats": []})[0] == 200
+            assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] == 200
+            # The entire family revoked: the previously issued cookie is invalid.
+            with store._connection:
+                store._connection.execute("UPDATE api_tokens SET revoked_at=0 WHERE oauth_connection_id=?", (conn,))
+            assert api.call("GET", "/v1/conversations/hidden", cookie=before)[0] != 200
+    finally:
+        store.close()
+
+
+def test_initialized_oauth_schema_is_read_only_while_another_writer_is_active(tmp_path):
+    import sqlite3
+    from universal_userio.oauth_connections import ensure_schema
+    path = tmp_path / "ready.sqlite"
+    store = SQLiteUserIOStore(path)
+    writer = sqlite3.connect(path, timeout=0.1)
+    reader = sqlite3.connect(path, timeout=0.1)
+    reader.row_factory = sqlite3.Row
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        ensure_schema(reader)
+        assert not reader.in_transaction
+    finally:
+        writer.rollback()
+        writer.close()
+        reader.close()
         store.close()

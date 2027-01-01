@@ -88,6 +88,21 @@ def _chat_write(store, service, principal, name, args):
         raise PermissionError(SCOPE_DENIED)
     if name == "userio.messenger.propose" and args.get("action") not in {"reply", "edit", "file", "sticker"}:
         raise PermissionError(SCOPE_DENIED)
+    if name == "userio.messenger.propose":
+        # The provider must not be queried for a missing, hidden or
+        # differently-owned chat; return the same response for all.
+        cid = args.get("conversation_id")
+        if not isinstance(cid, str) or not cid:
+            raise PermissionError(CLOSED)
+        cid = store.resolve_conversation_id(cid, user_id=principal.user_id)
+        require_visible(principal, cid)
+        with store._lock:
+            row = store._connection.execute(
+                "SELECT account_ref FROM conversations WHERE user_id=? AND id=?",
+                (principal.user_id, cid),
+            ).fetchone()
+        if row is None or row["account_ref"] != args.get("account_ref"):
+            raise PermissionError(CLOSED)
     if name in {"userio.messenger.approve", "userio.messenger.get"}:
         with store._lock:
             row = (store._connection.execute(

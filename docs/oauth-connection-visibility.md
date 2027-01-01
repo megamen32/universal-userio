@@ -85,3 +85,31 @@ approval for any revocation/reconnection needed for recovery.
 
 No live configuration or real communications are performed by the source
 tests or this procedure's automated validation.
+
+## Derived credentials and browser sessions
+
+A configurable OAuth or named personal credential cannot create independent
+personal credentials or change their permissions, create other UserIO users,
+configure an outbound webhook, or create persistent cross-profile grants.
+Use a separately authenticated personal login for credential management; the
+ordinary existing visible-chat operations remain available.
+
+The existing one-use PKCE web bridge records the issuing token's internal ID
+on its ticket and resulting browser session. The session rechecks the exact
+origin, owner, current credential restrictions and read capability on each
+request. An unambiguous OAuth family may maintain the browser session through
+access-token rotation while a refresh grant of that same family is active;
+this does not extend bearer access-token expiry. An ambiguous legacy family
+is tied only to its original token. Revoking the originating token or expiring
+the whole grant invalidates the derived session; it cannot authorize another
+OAuth grant, mint independent credentials or impersonate interactive approval.
+
+A pending old bridge ticket without lineage cannot redeem at the HTTP route.
+Already-issued historical browser cookies have no recorded distinction between
+direct sign-in and bridge sign-in. The migration does not guess that history
+or revoke unrelated sign-ins. Before claiming live isolation, the owner must
+identify and invalidate/reissue any prior derived sessions and independent
+credentials for the affected connection (or wait for the old web sessions to
+expire), then recheck the selected direct and gateway connections. Previously
+exported data cannot be recovered by applying a new policy. No automatic
+revocation of unrelated users, tokens, shares or sessions is part of this PR.
