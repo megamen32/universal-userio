@@ -843,31 +843,29 @@ def test_triage_send_rechecks_policy_is_idempotent_and_rejects_conflicting_choic
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     outbox = Outbox()
     service = UserIOService(store, TriageGenerator(), outbox)
-    # Register an explicit offline test account instead of sending from a
-    # fabricated Matrix identity. The real adapter still requires source
-    # account binding; the provider is replaced by an in-memory sink only.
-    from universal_userio.account_connections import ConnectorSecrets
-    from universal_userio.channels import matrix as matrix_channel
-
+    # Explicit account admission, and the same registry used by real draft
+    # delivery; replace only the external connector, never its policy gate.
     account_ref = "matrix:offline-fixture"
+    user = store.default_user_id
     store.register_account(
         account_id=account_ref, provider="matrix", display_name="Fixture Matrix",
         can_read=True, can_reply=True, credential_ref="connector:offline-fixture",
     )
-    def fixture_secret(self, reference, *, user_id, provider):
-        assert reference == "connector:offline-fixture" and provider == "matrix"
-        return {"account_id": account_ref, "user_id": user_id,
-                "homeserver": "https://offline.invalid", "access_token": "offline-only"}
+    connector_calls = []
 
-    class FixtureMatrixSender:
-        def __init__(self, homeserver, token):
-            assert homeserver == "https://offline.invalid" and token == "offline-only"
-        def send(self, *, room_id, body, request_id):
-            outbox.calls.append({"room_id": room_id, "body": body, "request_id": request_id})
-            return "triage-receipt"
+    class FixtureMatrixConnector:
+        def capabilities(self):
+            return {"reply"}
 
-    monkeypatch.setattr(ConnectorSecrets, "load", fixture_secret)
-    monkeypatch.setattr(matrix_channel, "MatrixSender", FixtureMatrixSender)
+        def execute(self, request):
+            assert request["account_ref"] == account_ref and request["operation"] == "reply"
+            assert request["input"]["peer_ref"] == "!offline:fixture.invalid"
+            connector_calls.append(request)
+            return {"version": 1, "request_id": request["request_id"], "ok": True,
+                    "result": {"status": "sent", "peer_ref": request["input"]["peer_ref"],
+                               "message_ref": "triage-receipt"}}
+
+    service.connector_registry.registrations[(user, account_ref)] = [FixtureMatrixConnector()]
     conversation_id, _ = service.receive(
         InboxMessage("matrix", "1", "anna", "Нужен ответ", 1.0,
                      conversation_kind="direct", peer_id="!offline:fixture.invalid"),
@@ -888,7 +886,14 @@ def test_triage_send_rechecks_policy_is_idempotent_and_rejects_conflicting_choic
         actor="telegram:42", confirm=True,
     )
     assert sent["sent"] is True and repeated["receipt"] == "triage-receipt"
-    assert len(outbox.calls) == 1
+    assert store.draft_delivery_state(first_id, user_id=user)["generation"] == 1
+    assert connector_calls == [{"version": 1, "request_id": f"{first_id}:1",
+                                "operation": "reply", "account_ref": account_ref,
+                                "input": {"kind": "draft", "conversation_id": conversation_id,
+                                          "peer_ref": "!offline:fixture.invalid",
+                                          "text": result["drafts"][0]["body"], "reply_to": None,
+                                          "attachments": []}}]
+    assert outbox.calls == []
     with pytest.raises(ValueError, match="triage_choice_conflict"):
         service.send_workspace_triage(
             event_seq=event_seq, request_id="triage-send", draft_id=second_id,
@@ -917,6 +922,7 @@ def test_triage_send_rechecks_policy_is_idempotent_and_rejects_conflicting_choic
             event_seq=next_seq, request_id="triage-policy-flip",
             draft_id=next_result["drafts"][0]["id"], actor="telegram:42", confirm=True,
         )
+    assert len(connector_calls) == 1 and outbox.calls == []
 
 
 def test_triage_feedback_deep_and_user_settings_are_durable(tmp_path) -> None:

@@ -55,7 +55,7 @@ def test_exact_fixed_legacy_sms_cursor_and_private_read_source():
         ("owner","source_cursor:sms-native-history:sms","fictional-current")])
     assert con.execute(sql,("owner",)).fetchall()==[("owner","source_cursor:sms-native-history:sms","fictional-current")]
     assert con.execute(sql,("missing",)).fetchall()==[]
-    method=source.split("fn read_current_history",1)[1].split("#[cfg(test)]",1)[0]
+    method=source.split("fn read_current_history",1)[1].split("pub(crate) fn run_selected_sms_history(",1)[0]
     assert method.count("recheck_history_proof()") == 3
     assert method.count("observe_cursor(&self.proof)") == 3
     assert "read_native_history(&observed.cursor, timezone)" in method
