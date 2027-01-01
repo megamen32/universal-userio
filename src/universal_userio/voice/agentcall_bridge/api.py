@@ -68,9 +68,9 @@ from .pcm import (
     wav_to_native_pcm,
     wav_to_pcm8k,
 )
+from .handset import _phone_ssh_route
 from .phone_tts import (
     PHONE_TTS_LOCK,
-    _phone_ssh_route,
     synthesize_phone_android,
 )
 from .playback import (

@@ -13,9 +13,10 @@ import threading
 import urllib.error
 
 from .events import _log
+from .handset import phone_ssh_command
 from .pcm import _require_real_pcm as validate_pcm
 from .pcm import wav_to_native_pcm, wav_to_pcm8k
-from .phone_tts import PHONE_TTS_LOCK, phone_ssh_command
+from .phone_tts import PHONE_TTS_LOCK
 from .prompts import READY_SPEECH
 from .speech_http import _request
 from .speech_text import text_for_speech

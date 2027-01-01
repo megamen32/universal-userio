@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 
-from universal_userio.voice.agentcall_bridge.phone_tts import phone_ssh_command
+from universal_userio.voice.agentcall_bridge.handset import phone_ssh_command
 
 
 class WarmPhoneTts:

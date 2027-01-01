@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from .events import _log
-from .phone_tts import phone_ssh_command
+from .handset import phone_ssh_command
 
 
 GATEWAY_RECONNECT_COMMAND = "am startservice -a com.callagent.gateway.RECONNECT -n com.callagent.gateway/.service.GatewayService"
