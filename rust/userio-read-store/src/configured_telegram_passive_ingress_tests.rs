@@ -659,6 +659,44 @@ fn admitted_voice_message_and_retry_are_atomic_and_opaque() {
 }
 
 #[test]
+fn completed_voice_duplicate_requires_exact_legacy_transcript_truncation() {
+    let mut db = fixture();
+    let input = project_passive_incoming(
+        &voice_frame(json!("synthetic-private-handle"), "00123"),
+        1730000000.0,
+    ).unwrap();
+    let mut tx = db.transaction().unwrap();
+    stage_passive(&mut tx, "fixture-owner", "telegram:fixture", &input, 1730000000.0,
+        |_| Ok(())).unwrap();
+    tx.commit().unwrap();
+    // The existing Python consumer stores the first 32000 Unicode characters
+    // of the transcript in the attachment and the complete text in the body.
+    db.execute_batch("DELETE FROM voice_transcription_retries; UPDATE message_attachments SET transcription_status='completed'").unwrap();
+    let shown = "é界🙂".repeat(10667);
+    let body = format!("[Voice message]\n{shown}");
+    let expected = shown.chars().take(32000).collect::<String>();
+    for (transcript, accept) in [("é界".to_owned(), false), (expected, true)] {
+        db.execute("UPDATE messages SET body=?1", [&body]).unwrap();
+        db.execute("UPDATE message_attachments SET transcript=?1", [&transcript]).unwrap();
+        let mut tx = db.transaction().unwrap();
+        let staged = stage_passive(&mut tx, "fixture-owner", "telegram:fixture", &input,
+            1730000001.0, |_| Ok(()));
+        if accept {
+            let staged = staged.unwrap();
+            tx.commit().unwrap();
+            staged.verify(&db).unwrap();
+            assert_eq!(staged.response()["accepted"], false);
+        } else {
+            assert!(matches!(staged, Err(Error::Conflict)));
+            tx.rollback().unwrap();
+        }
+        assert_eq!(db.query_row("SELECT body FROM messages", [], |r|r.get::<_,String>(0)).unwrap(), body);
+        assert_eq!(db.query_row("SELECT transcript FROM message_attachments", [], |r|r.get::<_,String>(0)).unwrap(), transcript);
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM voice_transcription_retries", [], |r|r.get::<_,i64>(0)).unwrap(), 0);
+    }
+}
+
+#[test]
 fn malformed_voice_handle_is_not_silently_admitted_as_plain_text() {
     for handle in [Value::Null,json!(""),json!(42),json!("x".repeat(513))] {
         assert!(project_passive_incoming(&voice_frame(handle,"00123"),1730000000.0).is_err());
