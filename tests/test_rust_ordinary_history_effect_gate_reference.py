@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 from universal_userio import call_audio, http_api, messenger
+from universal_userio.contracts import UserPrincipal
 from universal_userio.store import SQLiteUserIOStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ FIXTURES = ROOT / "rust/userio-read-store/tests/fixtures"
 CASES = [FIXTURES / f"ordinary_history_effect_gate_{part}.json" for part in ("a", "b")]
 
 
-def reference():
+def reference(*, hidden_chats=()):
     tree = ast.parse(Path(http_api.__file__).read_text())
     branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
                   and ast.unparse(node.test) ==
@@ -42,7 +43,7 @@ def reference():
                 (True, True, True, False),
                 (True, None, False, False),
             ]:
-                principal = object()
+                principal = UserPrincipal("owner-a", "fixture-owner", "owner", hidden_chats=hidden_chats)
                 adapter_calls = []
                 class FictionalMessenger:
                     def __init__(self, selected_store, service, selected_principal):
@@ -93,7 +94,7 @@ def reference():
                 assert audio_calls == ["fixture-call", "fixture-no-audio"]
                 assert adapter_calls == (["capability"] if raises else
                     ["capability", "provider"] if support is None else ["capability", "provider", "support"])
-                allowed = capability and support is not False and not raises
+                allowed = not hidden_chats and capability and support is not False and not raises
                 assert [m["message_id"] for m in record["messages"] if m["can_edit"]] == (["b"] if allowed else [])
                 assert [m["message_id"] for m in record["messages"] if "call_audio" in m] == (["fixture-call"] if present else [])
                 assert all({k:v for k,v in m.items() if k not in {"can_edit","call_audio"}} == before
@@ -106,6 +107,13 @@ def reference():
 
 def test_actual_legacy_edit_and_audio_enrichment_receipts():
     assert reference() == [case for part in CASES for case in json.loads(part.read_text())]
+
+
+def test_filtered_legacy_edit_predicate_never_advertises_edit():
+    cases = reference(hidden_chats=("fictional-hidden-chat",))
+    assert len(cases) == 5
+    assert all(not case["allowed"] for case in cases)
+    assert all(not message["can_edit"] for case in cases for message in case["messages"])
 
 
 if __name__ == "__main__":
