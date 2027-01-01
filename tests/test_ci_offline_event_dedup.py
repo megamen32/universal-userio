@@ -48,7 +48,7 @@ def expected_event_matches(blocks,event,*,branch=None,tag=None,changed=()):
     """
     if event not in blocks:
         return False
-    if event=='workflow_dispatch':
+    if event in {'workflow_dispatch','workflow_call'}:
         return True
     if event=='push':
         if tag is not None:
@@ -64,11 +64,12 @@ def test_event_only_dedup_keeps_exact_offline_jobs_permissions_and_paths(filenam
     before=FIXTURE[filename]
     name,blocks,body=read_event_blocks((ROOT/'.github/workflows'/filename).read_text())
     assert name==before['workflow_name']
-    assert set(blocks)=={'push','pull_request','workflow_dispatch'}
+    # Reusable workflows are called by standing integration, not PR events.
+    assert set(blocks)=={'push','workflow_call','workflow_dispatch'}
+    assert not blocks['workflow_call']
     assert blocks['push'][:3]==['    branches: [main]',TAGS, '    paths:']
-    assert blocks['pull_request'][0]=='    paths:'
     assert not blocks['workflow_dispatch']
-    assert paths(blocks['push'])==paths(blocks['pull_request'])==before['paths']
+    assert paths(blocks['push'])==before['paths']
     assert hashlib.sha256(body.encode()).hexdigest()==before['permissions_and_jobs_sha256']
     assert re.findall(r'^  (\w+):$',body.split('jobs:',1)[1],re.M)==['offline']
 
@@ -79,8 +80,9 @@ def test_pr_main_tag_and_manual_retained_feature_push_not_duplicated(filename):
     changed=['src/universal_userio/messenger.py']
     assert expected_event_matches(blocks,'push',branch='main',changed=changed)
     assert not expected_event_matches(blocks,'push',branch='feature/qa',changed=changed)
-    assert expected_event_matches(blocks,'pull_request',branch='feature/qa',changed=changed)
-    assert expected_event_matches(blocks,'pull_request',branch='release/qa',changed=changed)
+    assert not expected_event_matches(blocks,'pull_request',branch='feature/qa',changed=changed)
+    assert not expected_event_matches(blocks,'pull_request',branch='release/qa',changed=changed)
+    assert expected_event_matches(blocks,'workflow_call',changed=changed)
     assert expected_event_matches(blocks,'push',tag='v1.0.0',changed=[])
     assert not expected_event_matches(blocks,'push',tag='archive/dot/old-work',changed=changed)
     assert expected_event_matches(blocks,'workflow_dispatch',branch='feature/no-pr')
