@@ -238,7 +238,7 @@ fn raw_account_public_metadata_is_owner_scoped_and_never_grants_capabilities() {
     let req = request(&transport, "GET", "/v1/accounts", &good).unwrap();
     assert_eq!(other.serve_received(req).unwrap().status, 403);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute("INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES ('fictional-configured-owner','own-dependent','gmail','Binding required',1,1,'fictional-reference',1)",[]).unwrap();
+    db.execute("INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES ('fictional-configured-owner','own-dependent','gmail','Binding required',1,1,X'0102',1)",[]).unwrap();
     drop(db);
     let before = fs::read(&path).unwrap();
     let req = request(&transport, "GET", "/v1/accounts", &good).unwrap();
@@ -246,6 +246,32 @@ fn raw_account_public_metadata_is_owner_scoped_and_never_grants_capabilities() {
     assert_eq!(reply.status, 500);
     assert_eq!(reply.body, json!({"error":"account list unavailable"}));
     assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn raw_account_metadata_observes_owned_sms_and_gmail_binding_categories() {
+    let f = Fixture::new();
+    let (transport, path) = fixture(&f);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO provider_accounts(user_id,id,provider,display_name,can_read,can_reply,credential_ref,enabled) VALUES
+      ('fictional-configured-owner','sms:fixture','sms','Fixture SMS',1,1,'sms-agent:private-fixture',1),
+      ('fictional-other-owner','sms:fixture','sms','Foreign SMS',1,0,'sms-native:default',1),
+      ('fictional-configured-owner','gmail-fixture','gmail','Fixture Gmail',1,0,'himalaya:public-alias',1),
+      ('fictional-other-owner','gmail-fixture','gmail','Foreign Gmail',1,1,'himalaya:foreign-alias',1);").unwrap();
+    drop(db);
+    let before=fs::read(&path).unwrap();
+    let good = format!("Authorization: {AUTH}\r\n");
+    let req=request(&transport,"GET","/v1/accounts?owner=fictional-other-owner",&good).unwrap();
+    let reply=transport.serve_received(req).unwrap();
+    assert_eq!(reply.status,200);
+    assert_eq!(reply.body,json!({"accounts":[
+        {"id":"gmail-fixture","provider":"gmail","display_name":"Fixture Gmail","capabilities":[],"enabled":true,"source":"gmail:public-alias","last_message_at":null,"can_disconnect":true,"disconnect_reason":""},
+        {"id":"sms:fixture","provider":"sms","display_name":"Fixture SMS","capabilities":[],"enabled":true,"source":"sms","last_message_at":null,"can_disconnect":false,"disconnect_reason":"Отключите телефон в приложении SMS Agent","transport":"apk"}
+    ]}));
+    assert!(!reply.body.to_string().contains("private-fixture"));
+    let req=request(&transport,"GET","/v1/accounts","Authorization: Bearer fictional-wrong\r\n").unwrap();
+    assert_eq!(transport.serve_received(req).unwrap().status,503);
+    assert_eq!(fs::read(path).unwrap(),before);
 }
 
 #[test]

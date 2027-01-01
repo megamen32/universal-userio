@@ -2,6 +2,7 @@
 import ast
 import json
 import re
+import sqlite3
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,10 +29,10 @@ def legacy_route():
                  "<synthetic account handler>", "exec"), env)
     return env["version"]
 
-def reference(case):
+def fictional_binding(case):
     # These are generated test strings, never credential or account storage.
     # Prefix classes model already-verified facts; no real reference is read.
-    prefix = {
+    return {
         "telegram_qr_account": "telegram-qr:account-fixture",
         "chatgpt_session": "chatgpt-session:fixture",
         "himalaya": "himalaya:" + case.get("alias", ""),
@@ -43,6 +44,10 @@ def reference(case):
         "telemost": "telemost:fixture",
         "other": "fixture",
     }[case["binding"]]
+
+
+def reference(case):
+    prefix = fictional_binding(case)
     row = {
         "id": case["account_id"], "provider": case["provider"],
         "display_name": "synthetic", "enabled": True,
@@ -74,3 +79,31 @@ def test_native_owner_account_classifier_reference():
 if __name__ == "__main__":
     test_native_owner_account_classifier_reference()
     print("account classifier reference PASS")
+
+
+def test_native_binding_observation_returns_only_scoped_public_category():
+    # Execute the actual native query on the same legacy classifier cases.
+    # Nothing here reads a real account or provider credential.
+    source = (ROOT / "rust/userio-read-store/src/owner_account_public_facts.rs").read_text()
+    sql = re.search(r'const BINDING_FACT_QUERY: &str = r#"(.*?)"#;', source, re.S).group(1)
+    cases = json.loads(FIXTURE.read_text())
+    with sqlite3.connect(":memory:") as db:
+        db.execute("""CREATE TABLE provider_accounts(user_id TEXT COLLATE NOCASE,id TEXT COLLATE NOCASE,provider TEXT COLLATE NOCASE,display_name TEXT,
+            can_read INTEGER,can_reply INTEGER,enabled INTEGER,credential_ref TEXT COLLATE NOCASE, PRIMARY KEY(user_id,id))""")
+        for case in cases:
+            row = (case["account_id"],case["provider"],"fixture",int(case["can_read"]),int(case["can_reply"]),1)
+            db.execute("DELETE FROM provider_accounts")
+            db.execute("INSERT INTO provider_accounts VALUES(?,?,?,?,?,?,?,?)",("owner",*row,fictional_binding(case)))
+            db.execute("INSERT INTO provider_accounts VALUES(?,?,?,?,?,?,?,?)",("foreign",*row,"foreign-secret-fixture"))
+            cursor = db.execute(sql,("owner",case["account_id"]))
+            result = cursor.fetchall()
+            alias = case.get("alias", "") if case["binding"] == "himalaya" and case["provider"] == "gmail" else ""
+            assert result == [(*row,case["binding"],alias)], case["id"]
+            assert "credential_ref" not in [col[0] for col in cursor.description]
+            assert not db.execute(sql,("absent",case["account_id"])).fetchall()
+            assert not db.execute(sql,("OWNER",case["account_id"])).fetchall()
+            assert reference(case) == case["expected"]
+        db.execute("UPDATE provider_accounts SET credential_ref='SMS-agent:fixture' WHERE user_id='owner'")
+        assert db.execute(sql,("owner",cases[-1]["account_id"])).fetchone()[-2] == "other"
+        db.execute("UPDATE provider_accounts SET credential_ref=X'0102' WHERE user_id='owner'")
+        assert db.execute(sql,("owner",cases[-1]["account_id"])).fetchone()[-2] is None
