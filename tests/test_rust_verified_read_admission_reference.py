@@ -41,9 +41,15 @@ def _gate(route):
          and "path.startswith('/v1/conversations/')" in ast.unparse(n.test))))
     gate = []
     if route in {"conversations", "phone"}:
-        assert isinstance(branch.body[0], ast.If)
-        assert "capability_enabled" in ast.unparse(branch.body[0].test)
-        gate = [branch.body[0]]
+        first = branch.body[0]
+        if route == "conversations":
+            assert ast.unparse(first) == "self._conversation_list_http(query, user_id)"
+            helper = next(n for n in ast.walk(source) if isinstance(n, ast.FunctionDef)
+                          and n.name == "_conversation_list_http")
+            first = helper.body[0]
+        assert isinstance(first, ast.If)
+        assert "capability_enabled" in ast.unparse(first.test)
+        gate = [first]
     else:
         assert "capability_enabled" not in ast.unparse(branch.body[0])
     fn.body = prefix + general + gate

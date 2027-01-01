@@ -82,8 +82,15 @@ def test_personal_tokens_multiple_clients_revocation_and_user_isolation(tmp_path
         assert call("POST", setting, login, {"hidden_chats": ["fixture-closed", "fixture-other-hidden"]})[0] == 200
         listed = call("GET", listing, first["token"])[1]["conversations"]
         assert [(row["id"], row["account_last_at"]) for row in listed] == [(visible["id"], 1)]
-        found = call("GET", "/v1/search?q=needle&limit=1&source=max", first["token"])[1]["results"]
+        search = "/v1/search?q=needle&limit=1&source=max"
+        found = call("GET", search, first["token"])[1]["results"]
         assert [row["id"] for row in found] == [visible["id"]]
+        hidden_id = "fixture-other-hidden"
+        hidden_path = "/v1/conversations/" + hidden_id
+        assert call("GET", hidden_path, first["token"])[:2] == (403, {"error": "closed for this connection"})
+        assert call("GET", hidden_path, second["token"])[1]["id"] == hidden_id
+        assert hidden_id in {row["id"] for row in call("GET", listing, second["token"])[1]["conversations"]}
+        assert call("GET", search, second["token"])[1]["results"][0]["id"] == hidden_id
         assert call("POST", setting, first["token"], {"hidden_chats": []})[0] == 403
         assert call("POST", setting, login, {"hidden_chats": []})[0] == 200
         assert call("GET", "/v1/conversations/fixture-closed", first["token"])[0] == 404
