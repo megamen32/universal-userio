@@ -92,14 +92,17 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch,
     store, service = _store(tmp_path)
     old, _ = service.receive(InboxMessage("sms", "o1", "old", "first", 1.0), route_id="sms")
     new, _ = service.receive(InboxMessage("sms", "n1", "new", "second", 9.0), route_id="sms")
+    largest, _ = service.receive(InboxMessage("sms", "l1", "largest", "third", 4.0), route_id="sms")
+    service.receive(InboxMessage("sms", "l2", "largest", "fourth", 5.0), route_id="sms")
     with store._connection as db:
         db.execute("UPDATE conversations SET updated_at=1 WHERE id=?", (old,))
         db.execute("UPDATE conversations SET updated_at=9 WHERE id=?", (new,))
+        db.execute("UPDATE conversations SET updated_at=5 WHERE id=?", (largest,))
 
     names = {"userio.conversation.get", "userio.diagnostic.get", "userio.channels.export"}
     calls = {name: [] for name in names}
 
-    def call_http(_base, name, arguments):
+    def call_http(_base, name, arguments, **_kw):
         calls[name].append(arguments["conversation_id"])
         return {"ok": True, "elapsed": 0.0, "bytes": 0}
 
@@ -112,10 +115,16 @@ def test_read_bench_measures_the_old_case_on_the_old_chat(tmp_path, monkeypatch,
     monkeypatch.setattr(run_read_bench, "ThreadingHTTPServer", lambda *_: SimpleNamespace(
         server_port=0, serve_forever=noop, shutdown=noop, server_close=noop,
     ))
-    monkeypatch.setattr(run_read_bench, "PROVEN_READ_TOOLS", names)
+    from read_bench_fixture import MARKER
+    with store._connection as db:
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (MARKER, "1"))
+    monkeypatch.setattr(run_read_bench, "discover_tools", lambda _, **_kw: [
+        {"name": name, "annotations": {"readOnlyHint": True}} for name in names
+    ])
     monkeypatch.setattr(run_read_bench, "call_http", call_http)
     monkeypatch.setattr(run_read_bench, "search_split", lambda _: {})
     run_read_bench.main()
     for tool in json.loads(capsys.readouterr().out)["tools"]:
-        assert [row["case"] for row in tool["runs"]] == ["new", "new", "old"]
-    assert calls == {name: [new, new, old] for name in names}
+        assert [row["case"] for row in tool["runs"]] == [case for case in ("new", "old", "largest", "deep") for _ in range(3)]
+        assert set(tool["case_medians"]) == {"new", "old", "largest", "deep"}
+    assert calls == {name: [new]*3 + [old]*3 + [largest]*6 for name in names}

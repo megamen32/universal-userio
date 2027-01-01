@@ -65,3 +65,28 @@ def test_registration_is_opt_in_idempotent_and_key_bound(setup, monkeypatch):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_hidden_chat_scoped_key_cannot_register_broker_account(setup):
+    links, one, _, _, _ = setup
+    store = links.store
+    token = PersonalTokens(store).create(
+        one.user_id, 'hidden registration', hidden_chats=['fixture-hidden-chat'])['token']
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(UserIOService(store, None, None),
+                                                          token='fixture-service'))
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    request = Request(base + '/v1/broker-accounts', b'{}',
+                      {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
+    try:
+        try:
+            with urlopen(request, timeout=3):
+                raise AssertionError('hidden-chat token unexpectedly reached broker registration')
+        except HTTPError as error:
+            assert error.code == 403
+            assert json.load(error) == {'error': 'connection_read_scope_only'}
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

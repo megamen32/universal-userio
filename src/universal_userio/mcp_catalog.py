@@ -64,6 +64,7 @@ ACCOUNT_ADD_SPEC = ToolSpec(
 
 
 TOOL_SPECS = (
+    ToolSpec("userio.connection.get", "Identify this authenticated connection without exposing credentials or hidden chats.", schema({})),
     ACCOUNT_ADD_SPEC,
     ToolSpec("search", "Search automatically eligible user messages across UserIO channels.", schema({"query": {"type": "string", "minLength": 1, "maxLength": 256}}, ["query"])),
     ToolSpec("fetch", "Fetch the exact automatically eligible message returned by search.", schema({"id": {"type": "string", "minLength": 1, "maxLength": 2048}}, ["id"])),
