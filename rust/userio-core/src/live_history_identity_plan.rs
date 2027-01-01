@@ -34,6 +34,15 @@ fn exact_keys(value: &Value, required: &[&str], extra: &[&str]) -> bool {
 pub(crate) mod row_shape;
 use row_shape::RowShape;
 
+/// Shared pure row structure/coordinate checks; canonical identity remains
+/// the caller's independent evidence, not a result of this shape check.
+pub(crate) fn scoped_row_ids<'a>(
+    scope: &Value,
+    item: &'a Value,
+) -> Option<(&'a str, &'a str)> {
+    RowShape::from_item(item)?.validate(scope)
+}
+
 struct ValidatedIdentity<'a> {
     message_id: &'a str,
     provider_message_id: &'a str,
@@ -47,8 +56,7 @@ fn validate_item<'a>(
     evidence: &Value,
 ) -> Result<ValidatedIdentity<'a>, &'static str> {
     let invalid = "invalid_provider_history";
-    let shape = RowShape::from_item(item).ok_or(invalid)?;
-    let (message_id, provider_message_id) = shape.validate(scope).ok_or(invalid)?;
+    let (message_id, provider_message_id) = scoped_row_ids(scope, item).ok_or(invalid)?;
 
     // Only the trusted caller may construct this evidence from the exact
     // scoped lookup/project; a missing field is unknown, not "no stored row".

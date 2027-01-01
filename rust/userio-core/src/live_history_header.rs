@@ -155,6 +155,11 @@ fn valid_header(page: &Value, limit: u64, mode: Mode) -> bool {
     }
 }
 
+/// Exact ordinary provider header, not a relay/mirror or authority receipt.
+pub(crate) fn valid_provider_page(page: &Value, limit: u64) -> bool {
+    valid_header(page, limit, Mode::Provider)
+}
+
 /// Internal v1 payload evaluator, deliberately not registered in the public
 /// command dispatcher. Mode is chosen by the trusted caller, not the page.
 pub(crate) fn evaluate(input: &Value) -> Result<Value, &'static str> {

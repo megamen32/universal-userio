@@ -251,6 +251,19 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(container_release.backend_source_target(module),
                          '/opt/universal-userio/native-core-source/' + module)
 
+    def test_poll_provider_page_sources_are_revision_added_provenance(self):
+        names = ('poll_history_page.rs', 'poll_history_page_tests.rs')
+        sources = {'rust/userio-core/src/' + name for name in names}
+        self.assertTrue(sources <= set(container_release.BACKEND_NATIVE_CORE_HASH_PATHS))
+        self.assertTrue(sources <= set(container_release.BACKEND_REVISION_ADDED_SOURCES))
+        with patch.object(container_release, 'output', return_value=MARKER):
+            self.assertFalse(sources & set(container_release.backend_recovery_hash_paths('before-page', {})))
+        with patch.object(container_release, 'output', return_value='\n'.join([MARKER, *sorted(sources)])):
+            self.assertTrue(sources <= set(container_release.backend_recovery_hash_paths('with-page', {})))
+        for module in sources:
+            self.assertEqual(container_release.backend_source_target(module),
+                             '/opt/universal-userio/native-core-source/' + module)
+
     def test_draft_edit_transition_provenance_follows_revision_presence(self):
         module = 'rust/userio-core/src/draft_edit_transition.rs'
         self.assertIn(module, container_release.BACKEND_NATIVE_CORE_HASH_PATHS)

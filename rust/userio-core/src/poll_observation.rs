@@ -190,6 +190,9 @@ fn timestamp(value: &Value) -> Result<&Number, &'static str> {
         .ok_or("invalid_poll_timestamp")
 }
 
+#[path = "poll_history_page.rs"]
+mod history_page;
+
 #[cfg(test)]
 #[path = "poll_history_page_tests.rs"]
 mod page_tests;
