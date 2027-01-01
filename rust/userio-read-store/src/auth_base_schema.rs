@@ -263,6 +263,7 @@ const TOKEN_OPTIONAL_COLUMNS: &[&str] = &[
     "scope TEXT",
     "account_refs TEXT",
     "mandate_id TEXT",
+    "hidden_chats TEXT",
 ];
 
 fn exact_compatible_sql(object: &Object, actual: &str) -> bool {
