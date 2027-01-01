@@ -13,6 +13,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_DIR = ROOT / '.github' / 'workflows'
 GROUP = '${{ github.workflow }}-${{ github.ref }}'
+# A workflow that also runs on `closed` groups by PR number: a merged PR's ref is the base
+# branch, so grouping by ref would cancel the run of the push to main.
+CLOSING_GROUP = '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
 CANCEL = '${{ github.event_name == \'pull_request\' }}'
 
 
@@ -26,10 +29,20 @@ def _offenders():
     offenders = []
     for path in sorted(WORKFLOW_DIR.glob('*.y*ml')):
         workflow = yaml.safe_load(path.read_text()) or {}
-        if 'pull_request' not in _triggers(workflow):
+        triggers = _triggers(workflow)
+        if 'pull_request' not in triggers:
             continue
+        pull_request = triggers['pull_request'] if isinstance(triggers, dict) else None
+        closes = 'closed' in ((pull_request or {}).get('types') or [])
         concurrency = workflow.get('concurrency') or {}
-        if concurrency.get('group') != GROUP or concurrency.get('cancel-in-progress') != CANCEL:
+        expected_group = CLOSING_GROUP if closes else GROUP
+        if path.name == 'integration-ci.yml':
+            # Integration and PRs have separate groups, and each PR still
+            # cancels only its own superseded runs.
+            expected_group = ("${{ github.ref == 'refs/heads/integration' && "
+                              "format('project-integration-{0}', github.repository) || "
+                              "format('project-ci-{0}', github.ref) }}")
+        if concurrency.get('group') != expected_group or concurrency.get('cancel-in-progress') != CANCEL:
             offenders.append(path.name)
     return offenders
 
@@ -50,10 +63,11 @@ def test_workflow_push_checks_are_main_only_when_pr_checks_exist():
             continue
         push = triggers['push']
         branches = push.get('branches') if isinstance(push, dict) else None
-        if branches != ['main']:
+        expected = ['integration'] if path.name == 'integration-ci.yml' else ['main']
+        if branches != expected:
             offenders.append(path.name)
     assert not offenders, (
-        'workflows with pull_request checks must restrict push checks to main: '
+        'workflows with pull_request checks must restrict push checks to main (or the standing integration wrapper to integration): '
         f'{offenders}'
     )
 

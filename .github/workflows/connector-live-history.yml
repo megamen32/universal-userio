@@ -8,17 +8,12 @@ on:
       - 'tests/test_connector_live_history_external.py'
       - 'tests/test_inbound_connector_startup.py'
       - '.github/workflows/connector-live-history.yml'
-  pull_request:
-    paths:
-      - 'src/universal_userio/**'
-      - 'tests/test_connector_live_history_external.py'
-      - 'tests/test_inbound_connector_startup.py'
-      - '.github/workflows/connector-live-history.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "connector-live-history-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   offline:

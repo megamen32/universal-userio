@@ -10,6 +10,7 @@ import threading
 
 from .ocr_task import Completed, Unknown, configuration, run_ocr
 from .contracts import ChannelFile
+from .error_formatting import ToolValidationError
 
 from .limits import Limits, limits_from_sources
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
@@ -209,7 +210,9 @@ def mcp_attachment(file: ChannelFile, *, include_images: bool = True, limits: Li
     if not isinstance(data, bytes) or not data:
         raise ValueError("attachment_empty")
     if len(data) > limits.mcp_file_bytes:
-        raise ValueError(f"attachment exceeds MAX_MCP_FILE_BYTES={limits.mcp_file_bytes}; change MAX_MCP_FILE_BYTES")
+        raise ToolValidationError(
+            "file_ref", f"an attachment within MAX_MCP_FILE_BYTES={limits.mcp_file_bytes} bytes",
+        )
 
     suffix = PurePath(filename).suffix.lower()
     is_pdf = mime == "application/pdf" or suffix == ".pdf"

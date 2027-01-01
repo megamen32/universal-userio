@@ -1,14 +1,7 @@
 name: Agent Plugin package
 
 on:
-  pull_request:
-    paths:
-      - "plugin.json"
-      - "mcp.json"
-      - "skills/userio/SKILL.md"
-      - "plugins/universal-userio/**"
-      - "scripts/validate_agent_plugin.py"
-      - ".github/workflows/agent-plugin-package.yml"
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -19,7 +12,7 @@ on:
       - "scripts/validate_agent_plugin.py"
       - ".github/workflows/agent-plugin-package.yml"
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "agent-plugin-package-${{ github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 jobs:
   validate:

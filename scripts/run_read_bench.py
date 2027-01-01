@@ -14,10 +14,9 @@ from threading import Thread
 
 from universal_userio.http_api import handler
 from universal_userio.mcp_company_search import _encode
-from universal_userio.mcp_annotations import PROVEN_READ_TOOLS
-from universal_userio.mcp_catalog import TOOL_SPECS
 from universal_userio.runtime import build_service
 from universal_userio.search_surface import search_tool_response
+from read_bench_fixture import ACTION_ID, CALL_ID, SHARE_ID, TELEMETRY_EXCLUSIONS, local_call_receipts, require_synthetic
 
 
 def parse_args():
@@ -26,27 +25,33 @@ def parse_args():
     return parser.parse_args()
 
 
-def call_http(base, name, payload):
-    body = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": name, "arguments": payload},
-    }).encode()
-    request = urllib.request.Request(
-        base,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": "Bearer bench-token",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": "2026-07-28",
-            "Mcp-Method": "tools/call",
-            "Mcp-Name": name,
-            "Origin": base.rsplit("/mcp", 1)[0],
-        },
+def mcp_request(base, method, params, *, token="bench-token"):
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+        "Origin": base.rsplit("/mcp", 1)[0],
+    }
+    if "name" in params:
+        headers["Mcp-Name"] = params["name"]
+    return urllib.request.Request(
+        base, method="POST", headers=headers,
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
     )
+
+
+def decode_mcp(raw):
+    text = raw.decode("utf-8")
+    if "data:" in text and not text.lstrip().startswith("{"):
+        data_lines = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
+        text = data_lines[-1] if data_lines else text
+    return json.loads(text)
+
+
+def call_http(base, name, payload, *, token="bench-token"):
+    request = mcp_request(base, "tools/call", {"name": name, "arguments": payload}, token=token)
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -69,11 +74,7 @@ def call_http(base, name, payload):
             "elapsed": round(time.perf_counter() - started, 4),
         }
     try:
-        text = raw.decode("utf-8")
-        if "data:" in text and not text.lstrip().startswith("{"):
-            data_lines = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
-            text = data_lines[-1] if data_lines else text
-        payload = json.loads(text)
+        payload = decode_mcp(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         return {
             "ok": False,
@@ -102,26 +103,72 @@ def call_http(base, name, payload):
     }
 
 
-def base_arguments(store, chat):
+def discover_tools(base, *, token="bench-token"):
+    request = mcp_request(base, "tools/list", {}, token=token)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return decode_mcp(response.read())["result"]["tools"]
+
+
+def partition_manifest(descriptors):
+    readonly = {spec["name"] for spec in descriptors if spec.get("annotations", {}).get("readOnlyHint") is True}
+    excluded = {name: TELEMETRY_EXCLUSIONS[name] for name in sorted(readonly & TELEMETRY_EXCLUSIONS.keys())}
+    return sorted(readonly - excluded.keys()), excluded
+
+
+def base_arguments(store, old_chat, new_chat):
+    """Use separate normal, oldest, largest and deep-page samples."""
+    largest = store._connection.execute(
+        "SELECT conversation_id FROM messages WHERE user_id=? "
+        "GROUP BY conversation_id ORDER BY COUNT(*) DESC,conversation_id LIMIT 1",
+        (store._user(None),),
+    ).fetchone()
+    largest_chat = str(largest[0]) if largest else new_chat or old_chat
+    arguments = {
+        "new": _arguments_for_chat(store, new_chat or old_chat),
+        "old": _arguments_for_chat(store, old_chat or new_chat),
+        "largest": _arguments_for_chat(store, largest_chat),
+        "deep": _arguments_for_chat(store, largest_chat),
+    }
+    arguments["deep"]["userio.channels.search"] = {
+        "query": "common", "scope": "message", "mode": "text",
+        "conversation_ids": [largest_chat], "match_type": "exact",
+        "limit": 100, "offset": 20000,
+    }
+    arguments["new"]["userio.channels.list"] = {"limit": 100}
+    arguments["largest"]["userio.channels.list"] = {"limit": 100, "conversation_ids": [largest_chat]}
+    arguments["deep"]["userio.channels.list"] = {
+        "channel": "sms", "limit": 100, "search": "common", "scope": "message",
+        "mode": "text", "match_type": "exact", "offset": 20000,
+        "conversation_ids": [largest_chat],
+    }
+    arguments["deep"]["userio.workspace.policy.chats.list"]["offset"] = 1000
+    return arguments
+
+
+def _arguments_for_chat(store, chat):
     account = store._connection.execute(
-        "SELECT id FROM provider_accounts ORDER BY id LIMIT 1"
+        "SELECT id FROM provider_accounts WHERE user_id=? ORDER BY id LIMIT 1",
+        (store._user(None),),
     ).fetchone()
     message = store._connection.execute(
         "SELECT m.source,m.message_id,m.conversation_id,c.account_ref "
-        "FROM messages m JOIN conversations c ON c.id=m.conversation_id "
-        "WHERE m.user_id=? ORDER BY m.rowid LIMIT 1",
-        (store._user(None),),
-    ).fetchone()
-    telegram_chat = store._connection.execute(
-        "SELECT id FROM conversations WHERE user_id=? AND source='telegram' LIMIT 1",
-        (store._user(None),),
+        "FROM messages m JOIN conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id "
+        "WHERE m.user_id=? AND m.conversation_id=? ORDER BY m.received_at DESC,m.rowid DESC LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
     attachment = store._connection.execute(
-        "SELECT source,message_id FROM message_attachments ORDER BY message_id LIMIT 1"
+        "SELECT a.source,a.message_id FROM messages m JOIN message_attachments a "
+        "ON a.user_id=m.user_id AND a.source=m.source AND a.message_id=m.message_id "
+        "WHERE m.user_id=? AND m.conversation_id=? ORDER BY m.received_at DESC,m.rowid DESC LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
     event = store._connection.execute(
-        "SELECT seq FROM workspace_events ORDER BY seq LIMIT 1"
+        "SELECT seq FROM workspace_events WHERE user_id=? AND conversation_id=? ORDER BY seq LIMIT 1",
+        (store._user(None), chat),
     ).fetchone()
+    with store._connection as db:
+        diagnosed = db.execute("SELECT 1 FROM sqlite_master WHERE name='diagnostic_chats'").fetchone()
+        diagnostic = db.execute("SELECT conversation_id FROM diagnostic_chats WHERE user_id=? ORDER BY conversation_id LIMIT 1", (store._user(None),)).fetchone() if diagnosed else None
     account_ref = str(account[0]) if account else "sms"
     attachment_source = str(attachment[0]) if attachment else "sms"
     attachment_message = str(attachment[1]) if attachment else "missing"
@@ -132,7 +179,6 @@ def base_arguments(store, chat):
         "conversation_id": str(message[2]) if message else chat,
         "message_id": str(message[1]) if message else "missing",
     })
-    telegram_chat_id = str(telegram_chat[0]) if telegram_chat else chat
     return {
         "search": {"query": "common"},
         "fetch": {"id": fetch_id},
@@ -141,31 +187,35 @@ def base_arguments(store, chat):
             "scope": "conversation", "match_type": "exact", "offset": 0,
         },
         "userio.channels.search": {
-            "query": "common", "scope": "conversation",
-            "match_type": "exact", "limit": 100, "offset": 1000,
+            "query": "common", "scope": "message", "mode": "text",
+            "conversation_ids": [chat], "match_type": "exact",
+            "limit": 100, "offset": 0,
         },
         "userio.channels.read": {
-            "channel": "telegram", "chat_id": telegram_chat_id, "history_limit": 100,
+            "chat_id": chat, "include_images": False,
         },
         "userio.workspace.poll": {"after": 0, "limit": 100},
         "userio.workspace.claim_log": {"event_seq": event_seq},
         "userio.workspace.policy.chats.list": {
-            "source": "sms", "limit": 200, "offset": 1000,
+            "source": "sms", "limit": 200, "offset": 0,
         },
         "userio.workspace.policy.evaluate": {"conversation_id": chat},
         "userio.inbox.list_new": {"limit": 100, "channel": "sms"},
         "userio.conversation.get": {"conversation_id": chat},
         "userio.accounts.list": {},
+        "userio.accounts.add": {"provider": "telegram"},
+        "userio.profile_share.list": {},
+        "userio.profile_share.audit": {"share_id": SHARE_ID},
         "userio.messenger.events": {
             "account_ref": account_ref, "after": 0, "limit": 100,
         },
         "userio.messenger.capabilities": {"account_ref": account_ref},
-        "userio.messenger.get": {"action_id": "missing"},
-        "userio.calls.matrix.get": {"call_id": "missing"},
-        "userio.calls.telegram.get": {"call_id": "missing"},
-        "userio.calls.dion.get": {"call_id": "missing"},
-        "userio.meetings.telemost.get": {"meeting_id": "missing"},
-        "userio.diagnostic.get": {"conversation_id": chat},
+        "userio.messenger.get": {"action_id": ACTION_ID},
+        "userio.calls.matrix.get": {"call_id": CALL_ID},
+        "userio.calls.telegram.get": {"call_id": CALL_ID},
+        "userio.calls.dion.get": {"call_id": CALL_ID},
+        "userio.meetings.telemost.get": {"meeting_id": "00000000-0000-4000-8000-000000000001"},
+        "userio.diagnostic.get": {"conversation_id": str(diagnostic[0]) if diagnostic else chat},
         "userio.messenger.question.audit": {"event_seq": event_seq},
         "userio.workspace.exclusions.list": {},
         "userio.workspace.policy.get": {},
@@ -209,6 +259,7 @@ def search_split(service):
 
 def main():
     options = parse_args()
+    require_synthetic(options.db)
     environment = {
         "USERIO_DB_PATH": str(options.db),
         "USERIO_AI_ENDPOINT": "http://127.0.0.1:4000/v1",
@@ -216,45 +267,57 @@ def main():
         "USERIO_AI_MODEL": "synthetic",
     }
     service = build_service(environment)
+    calls = local_call_receipts(service)
+    token = service._store.issue_access_token(service._store.owner().user_id)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler(service, token="bench-token"))
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}/mcp"
     old_row = service._store._connection.execute(
-        "SELECT id FROM conversations ORDER BY updated_at ASC LIMIT 1"
+        "SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at ASC LIMIT 1"
     ).fetchone()
     new_row = service._store._connection.execute(
-        "SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1"
+        "SELECT id FROM conversations WHERE source='sms' ORDER BY updated_at DESC LIMIT 1"
     ).fetchone()
     old_chat = str(old_row[0]) if old_row else ""
     new_chat = str(new_row[0]) if new_row else ""
-    arguments = {}
-    specs = sorted(s.name for s in TOOL_SPECS if s.name in PROVEN_READ_TOOLS)
+    arguments = base_arguments(service._store, old_chat, new_chat)
+    manifest = discover_tools(base, token=token)
+    specs, excluded = partition_manifest(manifest)
     results = []
     for name in specs:
         runs = []
-        for index in range(3):
-            chat = old_chat if index == 2 else new_chat
-            payload = base_arguments(service._store, chat).get(name, {})
-            run = call_http(base, name, payload)
-            run["case"] = "old" if index == 2 else "new"
-            runs.append(run)
-        ordered = sorted(runs, key=lambda run: run["elapsed"])
+        case_medians = {}
+        for case, payloads in arguments.items():
+            samples = []
+            for _ in range(3):
+                run = call_http(base, name, payloads.get(name, {}), token=token)
+                run["case"] = case
+                samples.append(run)
+            runs.extend(samples)
+            case_medians[case] = (
+                sorted(run["elapsed"] for run in samples)[1]
+                if all(run["ok"] for run in samples) else None
+            )
         results.append({
             "name": name,
-            "median": ordered[1]["elapsed"],
+            "case_medians": case_medians,
             "runs": runs,
             "all_ok": all(run["ok"] for run in runs),
             "answer_bytes": [run["bytes"] for run in runs],
         })
     print(json.dumps({
         "db": str(options.db),
+        "manifest_count": len(manifest),
+        "read_only_count": len(specs) + len(excluded),
+        "excluded_provider_reads": excluded,
         "tools": results,
         "search_split": search_split(service),
     }, ensure_ascii=False))
     server.shutdown()
     server.server_close()
     service._store.close()
+    calls.cleanup()
 
 
 if __name__ == "__main__":
