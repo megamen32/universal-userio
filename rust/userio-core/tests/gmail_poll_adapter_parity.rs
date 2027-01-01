@@ -138,6 +138,60 @@ fn legacy_durable_anchor_and_unordered_envelopes() {
 }
 
 #[test]
+fn known_id_does_not_hide_the_gap_before_the_exact_cursor() {
+    let mut f = Fixture::new(vec![1, 2, 3, 4]);
+    let r = run(&mut f, Some("m1"), 10, 100, &["m3"]).unwrap();
+    assert_eq!(ids(&r), ["m2", "m4"]);
+    assert_eq!(r.cursor.as_deref(), Some("m4"));
+    assert_eq!(f.calls, [
+        Call::Snapshot, Call::Envelopes(vec![4]), Call::Envelopes(vec![3, 2, 1]),
+        Call::Body(2), Call::Body(4),
+    ]);
+    f.calls.clear();
+    let r = run(&mut f, r.cursor.as_deref(), 10, 100, &["m2", "m3", "m4"]).unwrap();
+    assert!(r.messages.is_empty());
+    assert_eq!(r.cursor.as_deref(), Some("m4"));
+    assert_eq!(f.calls, [Call::Snapshot, Call::Envelopes(vec![4])]);
+
+    let mut f = Fixture::new(vec![1, 2, 3, 4]);
+    let r = run(&mut f, Some("m1"), 1, 100, &["m3"]).unwrap();
+    assert_eq!(ids(&r), ["m2"]);
+    let r = run(&mut f, r.cursor.as_deref(), 1, 100, &["m2", "m3"]).unwrap();
+    assert_eq!(ids(&r), ["m4"]);
+}
+
+#[test]
+fn missing_cursor_uses_the_first_known_fallback_without_reading_older_bodies() {
+    let mut f = Fixture::new(vec![1, 2, 3, 4]);
+    let r = run(&mut f, Some("expunged"), 10, 100, &["m3", "m1"]).unwrap();
+    assert_eq!(ids(&r), ["m4"]);
+    assert_eq!(r.cursor.as_deref(), Some("m4"));
+    assert_eq!(f.calls, [
+        Call::Snapshot, Call::Envelopes(vec![4]), Call::Envelopes(vec![3, 2, 1]),
+        Call::Body(4),
+    ]);
+}
+
+#[test]
+fn a_known_row_cannot_turn_an_incomplete_cursor_scan_into_success() {
+    let mut f = Fixture::new(vec![1, 2]);
+    let mut ticks = [Duration::ZERO, Duration::ZERO, Duration::from_secs(45)].into_iter();
+    let result = poll(
+        &mut f,
+        GmailPollRequest {
+            cursor: Some("m1"),
+            limit: 10,
+            snapshot_size: 100,
+            known_message_ids: &["m2"],
+            mailbox_address: "fixture@example.invalid",
+        },
+        || ticks.next().unwrap(),
+    );
+    assert_eq!(result, Err(GmailPollError::Deadline));
+    assert_eq!(f.calls, [Call::Snapshot, Call::Envelopes(vec![2])]);
+}
+
+#[test]
 fn legacy_bounded_bootstrap_sorts_dedupes_and_fetches_oldest_selected_first() {
     let mut f = Fixture::new((1..=14).chain([14]).collect());
     let r = run(&mut f, None, 2, 12, &[]).unwrap();
