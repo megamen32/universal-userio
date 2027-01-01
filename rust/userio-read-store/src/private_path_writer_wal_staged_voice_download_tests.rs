@@ -60,10 +60,19 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
         let deadline = Instant::now() + Duration::from_secs(12);
         // Durable fixture changes are committed and the temporary connection
         // closed before the simulated provider returns any response bytes.
-        let change = |sql: &str| {
-            let db = rusqlite::Connection::open(&fixture_path).unwrap();
-            assert_eq!(db.execute(sql, []).unwrap(), 1);
-            db.close().unwrap();
+        let change = |mode: &str| {
+            // Keep the stage's exact in-process descriptor census valid.
+            // Simulate an independent process's committed fixture mutation,
+            // not an extra SQLite connection in the retained stage process.
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let name = format!("{module}::selected_voice_fixture_mutation_child");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+                .env("USERIO_VOICE_FIXTURE_MUTATION", mode)
+                .env("USERIO_VOICE_FIXTURE_PATH", &fixture_path)
+                .output()
+                .unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"));
         };
         while observed.load(AtomicOrdering::SeqCst) < 6 && Instant::now() < deadline {
             let Ok((mut stream, _)) = listener.accept() else {
@@ -98,9 +107,9 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
             let response = if matches!(index, 0 | 1 | 2 | 4) {
                 assert!(first.starts_with("GET /v1/capabilities "));
                 if index == 0 {
-                    change("UPDATE voice_transcription_retries SET attempts=1");
+                    change("queue");
                 } else if index == 1 {
-                    change("UPDATE provider_accounts SET enabled=0 WHERE id='telegram:voice'");
+                    change("account");
                 }
                 json!({"version":1,"capabilities":["download"]})
             } else {
@@ -115,7 +124,7 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
                     json!({"media_handle":"fictional-private-handle"})
                 );
                 if index == 3 {
-                    change("UPDATE voice_transcription_retries SET attempts=1");
+                    change("queue");
                 }
                 json!({"version":1,"request_id":request["request_id"],"ok":true,"effect":"accepted","result":{"content":{"dataBase64":"YXVkaW8=","mimeType":"audio/ogg"}}})
             };
@@ -204,4 +213,26 @@ fn selected_private_voice_download_rechecks_scope_and_holds_legacy_claim() {
             .unwrap(),
         1
     );
+}
+
+
+// Invoked only by the synthetic loopback fixture above. No generic SQL or
+// production path; the separate process avoids disturbing retained FD roles.
+#[cfg(all(feature = "raw-http-transport", feature = "telegram-native-registry-http"))]
+#[test]
+fn selected_voice_fixture_mutation_child() {
+    let Ok(mode) = std::env::var("USERIO_VOICE_FIXTURE_MUTATION") else { return; };
+    let path = PathBuf::from(std::env::var_os("USERIO_VOICE_FIXTURE_PATH").unwrap());
+    let parent = path.parent().unwrap();
+    assert_eq!(path.file_name().unwrap(), "candidate.sqlite3");
+    assert_eq!(parent.parent().unwrap(), std::env::temp_dir().canonicalize().unwrap());
+    assert!(parent.file_name().unwrap().to_string_lossy().starts_with("userio-staged-wal-"));
+    let db = rusqlite::Connection::open(path).unwrap();
+    let sql = match mode.as_str() {
+        "queue" => "UPDATE voice_transcription_retries SET attempts=1 WHERE retry_key='fictional-owner|telegram:voice|88:32'",
+        "account" => "UPDATE provider_accounts SET enabled=0 WHERE user_id='fictional-owner' AND id='telegram:voice'",
+        _ => panic!("unknown synthetic fixture mutation"),
+    };
+    assert_eq!(db.execute(sql, []).unwrap(), 1);
+    db.close().unwrap();
 }
