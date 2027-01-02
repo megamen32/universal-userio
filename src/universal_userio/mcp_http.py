@@ -12,7 +12,7 @@ from .mcp_transport import ResourceSubscriptionHub, json_rpc_response, sse_messa
 
 # REMOVE_AFTER 2027-03-21: remove old Python MCP HTTP/SSE endpoint after Rust authenticated session, error and event-stream parity.
 class McpHttpEndpoint:
-    """Own HTTP MCP request dispatch and per-user resource notifications."""
+    """Own legacy HTTP MCP dispatch and per-user resource notifications."""
 
     def __init__(self, surface: UserIOMcpSurface) -> None:
         self._surface = surface
