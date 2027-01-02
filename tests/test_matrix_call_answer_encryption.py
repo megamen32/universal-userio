@@ -60,6 +60,59 @@ def test_incoming_crypto_preflight_precedes_sfu_and_membership(monkeypatch, encr
         assert requests[0][0] == "GET" and requests[0][1].endswith("/state")
 
 
+def test_encrypted_answer_rejects_crypto_device_mismatch(monkeypatch):
+    caller, callee = "@test_a:example.org", "@test_b:example.org"
+    state = [{"type": "m.room.member", "state_key": member,
+              "content": {"membership": "join"}} for member in (caller, callee)]
+    state.append({"type": "m.room.encryption", "content": {"algorithm": "m.megolm.v1.aes-sha2"}})
+    events = []
+
+    class Writer:
+        def write(self, data):
+            events.append(json.loads(data))
+        async def drain(self):
+            pass
+
+    class Reader:
+        async def readline(self):
+            request_id = events[-1]["request_id"]
+            return (json.dumps({"type": "matrix_crypto_result", "request_id": request_id,
+                                "result": {"device_id": "B", "members": [], "keys": []}})
+                    + "\n").encode()
+
+    monkeypatch.setitem(sys.modules, "livekit", types.SimpleNamespace(rtc=object()))
+    requests = []
+    def api(server, token, method, path, payload=None):
+        requests.append((method, path))
+        if path.endswith("/state"):
+            return state
+        pytest.fail(f"unexpected Matrix request: {method} {path}")
+    monkeypatch.setattr(worker, "_request", api)
+    payload = {
+        "call": {"room_id": "!isolated:example.org", "caller": caller,
+                 "focus": {"type": "livekit", "livekit_service_url": "https://rtc.example.org"}},
+        "account": {"matrix_user_id": callee, "homeserver": "https://example.org",
+                    "access_token": "test-only"},
+        "identity": {"device_id": "D"}, "rtc_auth_url": "https://rtc.example.org",
+    }
+
+    async def check():
+        with pytest.raises(PermissionError, match="crypto device does not match"):
+            await worker.answer_incoming_call(
+                payload, types.SimpleNamespace(tts_provider="qwen-warm"), broker=None,
+                writer=Writer(), control_reader=Reader(),
+                identities={"matrix:" + caller: str(uuid.uuid4())})
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(check())
+    finally:
+        loop.close()
+    assert len(requests) == 1
+    assert requests[0][0] == "GET" and requests[0][1].endswith("/state")
+    assert len(events) == 1
+
+
 def test_encrypted_incoming_setup_installs_keys_before_publishing_and_cleans_up(monkeypatch):
     from universal_userio.matrix_rtc_crypto import MediaEncryption
     rtc = pytest.importorskip("livekit.rtc")
