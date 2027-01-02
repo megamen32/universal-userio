@@ -453,6 +453,11 @@ def main() -> None:
             meetings_for(service).resume()
         except Exception:
             pass
+    # Matrix can recover owned spools and clear stale recorder membership,
+    # but must never rejoin a room on startup.
+    from .matrix_meetings import ROOT as matrix_recording_root, meetings_for as matrix_meetings_for
+    if matrix_recording_root.is_dir():
+        matrix_meetings_for(service).resume()
     # SIGTERM stops accepting; serve_forever returns and running requests get a
     # bounded drain. A send still running after it stays durably "sending",
     # which reconciliation resolves as unknown and never resends.

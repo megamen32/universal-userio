@@ -246,6 +246,18 @@ class UserIOToolDispatcher:
                 elif name.endswith('.stop'):record=meetings.stop(self._required(arguments,'meeting_id'),user_id)
                 else:raise KeyError('unknown meeting operation')
                 return {'ok':True,'meeting':record}
+            if name.startswith('userio.meetings.matrix.'):
+                from .matrix_meetings import meetings_for
+                meetings = meetings_for(self._service)
+                if name == 'userio.meetings.matrix.start':
+                    record = meetings.start(user_id=user_id, **arguments)
+                elif name == 'userio.meetings.matrix.get':
+                    record = meetings.get(self._required(arguments, 'meeting_id'), user_id)
+                elif name == 'userio.meetings.matrix.stop':
+                    record = meetings.stop(self._required(arguments, 'meeting_id'), user_id)
+                else:
+                    raise KeyError('unknown meeting operation')
+                return {'ok': True, 'meeting': record}
             if name.startswith(('userio.calls.matrix.', 'userio.calls.telegram.')):
                 from .connection_calls import dispatch_voice_call
                 return dispatch_voice_call(self._store, self._service, principal, name, arguments)
