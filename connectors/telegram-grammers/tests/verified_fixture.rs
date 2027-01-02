@@ -8,6 +8,30 @@ use opentele2_grammers::client::Invoker;
 use std::sync::Arc;
 
 struct Synthetic(std::sync::atomic::AtomicBool);
+
+fn history_poll() -> e::MessageMedia {
+    let e::MessageMedia::Poll(mut poll) = fixtures::acceptance_poll(false) else {
+        unreachable!()
+    };
+    let e::Poll::Poll(native) = &poll.poll;
+    let e::PollAnswer::Answer(spring) = &native.answers[0] else { unreachable!() };
+    let e::PollResults::Results(results) = &mut poll.results;
+    results.recent_voters = Some(vec![e::Peer::User(t::PeerUser { user_id: 314159 })]);
+    let updated = std::env::var_os("USERIO_TEST_HISTORY_UPDATED")
+        .is_some_and(|path| std::path::Path::new(&path).is_file());
+    if !updated {
+        results.results.as_mut().unwrap().retain_mut(|row| {
+            let e::PollAnswerVoters::Voters(row) = row;
+            if row.option != spring.option {
+                return false;
+            }
+            row.voters = Some(0);
+            true
+        });
+        results.total_voters = None;
+    }
+    e::MessageMedia::Poll(poll)
+}
 impl Invoker for Synthetic {
     async fn invoke<R:RemoteCall+Sync>(&self,request:&R)->Result<R::Return,InvocationError> {
         let bytes=request.to_bytes();
@@ -123,7 +147,8 @@ impl Invoker for Synthetic {
                 let messages=match request.offset_id {
                     0|8=> {
                         let id=if request.offset_id==0 {8} else {7};
-                        let e::Message::Message(mut message)=fixtures::raw_message_id(None,id) else { unreachable!() };
+                        let media = (id == 8).then(history_poll);
+                        let e::Message::Message(mut message)=fixtures::raw_message_id(media,id) else { unreachable!() };
                         message.out=id==7;
                         message.from_id=if id==7 && std::env::var_os("USERIO_TEST_HISTORY_SEND_AS").is_some() {Some(e::Peer::Channel(t::PeerChannel {channel_id:42}))} else {None};
                         message.date=1700000000+id;
