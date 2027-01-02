@@ -435,6 +435,11 @@ class SQLiteUserIOStore:
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_link ON account_links(account)
                 WHERE state='connected' OR reason='logout_pending';
+            CREATE TABLE IF NOT EXISTS broker_accounts (
+                id TEXT PRIMARY KEY, consumer TEXT NOT NULL, token TEXT NOT NULL,
+                host TEXT NOT NULL UNIQUE, account TEXT NOT NULL UNIQUE, expires REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS broker_accounts_token ON broker_accounts(token);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS oauth_clients (
                 id TEXT PRIMARY KEY,

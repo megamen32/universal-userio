@@ -94,3 +94,47 @@ confirms it. The QR text and the password pass through memory only.
 `own_profile` возвращает имя, описание, юзернейм, последнее фото аккаунта и пределы длины. `set_profile` меняет имя, описание и фото или убирает фото по `photo_ref`. Имя передаётся целиком в `display_name`. У каждой части свой ключ: повтор с тем же `request_id` доделывает недостающее и не загружает фото второй раз. Прежние фото остаются в профиле, поэтому удаление нового возвращает прежнее.
 
 `own_showcase` возвращает дату рождения, сториз и музыку профиля. `set_showcase` делает ровно одно изменение за запрос: `birthday`, `story`, `music` или снимает их через `remove_birthday`, `remove_story_ref`, `remove_music_ref`. Сториз видят все 24 часа, с `keep` она остаётся в профиле. Файл до 10 МиБ. Повтор с тем же `request_id` не публикует второй раз. Пока файл уходит в Telegram, лента и сообщения аккаунта не ждут.
+
+## Broker-assigned accounts (opt-in)
+
+Leave `BROKER_CONSUMER` unset to keep the existing single-account configuration
+and the existing `CLAIMS` database. To add discovery, set `BROKER_CONSUMER`,
+`BROKER_URL`, `BROKER_TOKEN_FILE` (read access to the broker assignment list)
+and `USERIO_REGISTRATION_TOKEN_FILE`. Keep `HOST_URL`, `HOST_TOKEN_FILE`,
+`USERIO_URL`, `PORT` and `CLAIMS`. The host credential must be for the same
+broker consumer and the host must admit broker-assigned accounts for it. To
+run only broker accounts, omit both `HOST_ACCOUNT` and `ACCOUNT_REF`; to keep
+a pinned account alongside discovery, leave all of its existing settings in
+place. The separate consent-link process is unchanged.
+
+UserIO's `USERIO_BROKER_REGISTRATIONS` is a JSON object keyed by broker
+consumer. Each value has `token_id` (the ID of an existing `scoped_messenger`
+personal key, not its bearer value), `secret` (a dedicated connector
+registration credential matching the file above), and `connector_url` (the
+connector base URL as reached from UserIO). Use a different secret per consumer
+and never reuse a service, session host, broker, consent-link or personal
+credential. Supply these values through the deployment's secret management.
+With no mapping, UserIO does not accept registrations. Enabling one mapping
+lets that connector make its assigned accounts visible and readable/writable
+by **that one key only**, without granting the connector UserIO service or
+personal-key access. The connector is trusted to verify the broker assignment
+and account identity before registering it. Registrations are renewed while
+serving an assignment and expire after 15 minutes without renewal. A confirmed
+removal hides the account immediately. Registration expiry or removal does not
+delete stored history or make an account available for another key to claim.
+
+Use one connector process per consumer with a persistent local `CLAIMS` file
+and directory. Keep the same database and adjacent reader-lock files. Locks
+exclude another process sharing this path; a copied database or a replica
+with separate storage does not provide reader exclusion. Keep the same
+session host executor identity: upstream event acknowledgments are scoped to
+consumer, executor and account; local feed entries, gaps and send claims are
+scoped to the account in the retained database.
+
+Roll out UserIO's code and configuration first (restart UserIO to activate
+the code/configuration). Confirm the session host already allows the consumer's
+broker assignments, then update and restart just this connector with the
+retained claims volume. Subsequent assignment changes do not require a
+restart. To undo, disable the UserIO mapping, restart UserIO with that setting
+removed, and restart the connector with discovery disabled or with its prior
+image/configuration. Do not remove the claims database or reissue pending sends.

@@ -51,10 +51,10 @@ pub(super) fn is_id(id: &str) -> bool {
 }
 
 /// Takes a place for as long as it lives, if there is one.
-struct Place(Arc<AtomicUsize>);
+pub(super) struct Place(Arc<AtomicUsize>);
 
 impl Place {
-    fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
+    pub(super) fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
         let place = Self(count.clone());
         (count.fetch_add(1, SeqCst) < most).then_some(place)
     }
@@ -139,6 +139,8 @@ impl Links {
             notices: Mutex::new(notices),
             linked: true,
             stopped: AtomicBool::new(false),
+            reader_fences: Vec::new(),
+            requests: Arc::default(),
         });
         let failing = Arc::new(AtomicBool::new(false));
         let (reads, flag, name) = (app.clone(), failing.clone(), link.to_owned());

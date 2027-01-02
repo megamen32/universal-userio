@@ -517,6 +517,21 @@ def handler(
                 self.close_connection = True
                 self._reply(403, {"error": "connection_read_scope_only"})
                 return
+            if path == '/v1/broker-accounts':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= 8192:
+                        raise ValueError('invalid_request')
+                    data = self._json()
+                    from _userio_core import register_broker_account
+                    response = register_broker_account(service._store, data, presented, token or '')
+                    status, payload = response['status'], response['body']
+                except (ValueError, TypeError):
+                    status, payload = 400, {'error': 'invalid_request'}
+                except Exception:
+                    status, payload = 503, {'error': 'temporarily_unavailable'}
+                self._reply(status, payload, {'Cache-Control': 'no-store'})
+                return
             if path.startswith('/v1/account-links/'):
                 from .account_links import handle
                 handle(self, service._store, path.removeprefix('/v1/account-links/'), presented)

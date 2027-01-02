@@ -36,9 +36,11 @@ def connected(store, principal):
     token = getattr(principal, 'token_id', None)
     if not token or principal.messenger_accounts is None or principal.read_only:
         return []
+    from .broker_accounts import connected as broker_connected
     with store._lock:
-        return store._connection.execute(
+        links = store._connection.execute(
             "SELECT id,account FROM account_links WHERE token=? AND state='connected'", (token,)).fetchall()
+    return links + broker_connected(store, token)
 
 
 def linked_principal(store, principal, operation, args):
@@ -97,8 +99,11 @@ class _Unconfigured:
 def link_connector(store, user_id, account_ref):
     """The connector of a connected link; looked up each time, so links need no restart."""
     rid = str(user_id).removeprefix('link_')
-    if rid == user_id or _account_of(store, rid) != account_ref:
+    if rid == user_id:
         return None
+    if _account_of(store, rid) != account_ref:
+        from .broker_accounts import connector
+        return connector(store, rid, account_ref)
     base, secret = (os.environ.get(name, '') for name in ('USERIO_LINK_CONNECTOR_URL', 'USERIO_LINK_SECRET'))
     if not base or not secret:
         return _Unconfigured()
@@ -109,8 +114,11 @@ def inbound(store, presented):
     """The one link whose events this credential may bring, as an inbound registration."""
     secret = os.environ.get('USERIO_LINK_SECRET', '')
     found = re.fullmatch(r'Bearer (([0-9a-f]{32})\.[0-9a-f]{64})', presented)
-    if not secret or not found or not hmac.compare_digest(found[1], link_token(secret, 'inbound', found[2])):
+    if not found:
         return []
+    if not secret or not hmac.compare_digest(found[1], link_token(secret, 'inbound', found[2])):
+        from .broker_accounts import inbound as broker_inbound
+        return broker_inbound(store, found[1], found[2])
     account = _account_of(store, found[2])
     return [dict(user_id='link_' + found[2], account_ref=account)] if account else []
 

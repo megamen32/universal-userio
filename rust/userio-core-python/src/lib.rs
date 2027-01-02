@@ -6,6 +6,8 @@ use pyo3::{
     IntoPyObjectExt,
 };
 use serde_json::{Map, Number, Value};
+mod broker_account_config;
+mod broker_accounts;
 mod message_projection;
 use message_projection::evaluate_message_pairs;
 
@@ -314,7 +316,9 @@ fn evaluate_contact<'py>(
     }
     let account = plain_string(Some(account)).ok_or_else(invalid_request)?;
     let requested = plain_string(Some(requested)).ok_or_else(invalid_request)?;
-    let result = result.cast_exact::<PyDict>().map_err(|_| invalid_request())?;
+    let result = result
+        .cast_exact::<PyDict>()
+        .map_err(|_| invalid_request())?;
     contact_response(py, id, account, requested, result)
 }
 
@@ -362,5 +366,9 @@ fn _userio_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate_batch, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_contact, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_message_pairs, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        broker_accounts::register_broker_account,
+        module
+    )?)?;
     Ok(())
 }
