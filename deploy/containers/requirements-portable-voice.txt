@@ -1,4 +1,4 @@
-# Install only the Matrix/audio/brain import closure. Pin transitive dependencies
+# Install only the voice transport/audio/brain import closure. Pin transitive dependencies
 # to the existing published lock without installing backend/Telemost extras.
 -c requirements.txt
 livekit==1.1.20
@@ -8,3 +8,4 @@ websockets==15.0.1
 pydantic==2.13.5
 fast-agent-mcp==0.10.43
 numpy==2.5.4
+ntgcalls==3.0.6
