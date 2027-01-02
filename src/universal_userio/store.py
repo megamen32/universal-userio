@@ -3046,9 +3046,27 @@ class SQLiteUserIOStore:
                         message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
             if poll_observed_at is not None:
-                if poll_observations:
-                    write_polls(self._connection, user_id, conversation, poll_observed_at, poll_observations)
-                return read_polls(self._connection, user_id, conversation, [msg.message_id for msg in messages])
+                # ingest() hydrates a preexisting legacy Telegram row under its
+                # unprefixed ID. Resolve observations against this exact scope.
+                persisted_ids = []
+                resolved_observations = []
+                resolved_ids = {}
+                for message in messages:
+                    message_id = message.message_id
+                    if message.source == 'telegram' and account_ref and message_id.startswith(f"{account_ref}|"):
+                        legacy_id = message_id[len(account_ref) + 1:]
+                        legacy = self._connection.execute(
+                            "SELECT 1 FROM messages WHERE user_id=? AND source='telegram' AND message_id=? AND conversation_id=?",
+                            (user_id, legacy_id, conversation['id'])).fetchone()
+                        if legacy is not None:
+                            message_id = legacy_id
+                    persisted_ids.append(message_id)
+                    resolved_ids[message.message_id] = message_id
+                for mid, provider_id, message_at, aggregate in poll_observations:
+                    resolved_observations.append((resolved_ids.get(mid, mid), provider_id, message_at, aggregate))
+                if resolved_observations:
+                    write_polls(self._connection, user_id, conversation, poll_observed_at, resolved_observations)
+                return read_polls(self._connection, user_id, conversation, persisted_ids)
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
