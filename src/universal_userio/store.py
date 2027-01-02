@@ -3048,7 +3048,6 @@ class SQLiteUserIOStore:
             if poll_observed_at is not None:
                 # ingest() hydrates a preexisting legacy Telegram row under its
                 # unprefixed ID. Resolve observations against this exact scope.
-                persisted_ids = []
                 resolved_observations = []
                 resolved_ids = {}
                 for message in messages:
@@ -3060,13 +3059,15 @@ class SQLiteUserIOStore:
                             (user_id, legacy_id, conversation['id'])).fetchone()
                         if legacy is not None:
                             message_id = legacy_id
-                    persisted_ids.append(message_id)
                     resolved_ids[message.message_id] = message_id
                 for mid, provider_id, message_at, aggregate in poll_observations:
                     resolved_observations.append((resolved_ids.get(mid, mid), provider_id, message_at, aggregate))
                 if resolved_observations:
                     write_polls(self._connection, user_id, conversation, poll_observed_at, resolved_observations)
-                return read_polls(self._connection, user_id, conversation, persisted_ids)
+                retained = read_polls(self._connection, user_id, conversation, list(resolved_ids.values()))
+                # The fresh page still carries the connector's message IDs.
+                return {requested_id: retained[persisted_id]
+                        for requested_id, persisted_id in resolved_ids.items() if persisted_id in retained}
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
