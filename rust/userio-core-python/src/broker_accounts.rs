@@ -6,7 +6,7 @@ use crate::broker_account_config::{
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyDict, PyModule, PyString},
+    types::{PyDict, PyModule},
 };
 
 fn scoped(store: &Bound<'_, PyAny>, token: &str) -> PyResult<bool> {
@@ -116,19 +116,19 @@ fn register_in_transaction(
         id
     } else if request.active {
         let credential = format!("session-host:{}", request.host_account);
-        if fetch_one_two(
+        if !fetch_one_two(
             connection,
             "SELECT 1 FROM provider_accounts WHERE id=? OR credential_ref=?",
             request.account_ref.as_str(),
             credential.as_str(),
         )?
-        .is_some()
-            || fetch_one_one(
+        .is_none()
+            || !fetch_one_one(
                 connection,
                 "SELECT 1 FROM account_links WHERE account=? AND reason='logout_pending'",
                 request.account_ref.as_str(),
             )?
-            .is_some()
+            .is_none()
         {
             return Ok(Err(409));
         }

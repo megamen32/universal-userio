@@ -1,6 +1,6 @@
 use super::*;
 
-fn legacy_account(path: &Path) -> Result<Arc<AccountApp>> {
+fn legacy_account(path: &Path, require_grant: bool) -> Result<Arc<AccountApp>> {
     let (db, notices) = database(path)?;
     let host_account = var("HOST_ACCOUNT")?;
     let account = var("ACCOUNT_REF")?;
@@ -12,8 +12,8 @@ fn legacy_account(path: &Path) -> Result<Arc<AccountApp>> {
         client: http_client()?,
         host: format!("{}/v1/cloud", var("HOST_URL")?.trim_end_matches('/')),
         host_token: secret("HOST_TOKEN_FILE")?,
-        host_account: host_account,
-        account: account,
+        host_account,
+        account,
         sink: format!("{}/v1/messages", var("USERIO_URL")?.trim_end_matches('/')),
         inbound: secret("INBOUND_TOKEN_FILE")?,
         auth: format!("Bearer {}", secret("CONNECTOR_TOKEN_FILE")?),
@@ -25,7 +25,11 @@ fn legacy_account(path: &Path) -> Result<Arc<AccountApp>> {
         reader_fences: fences,
         requests: Arc::default(),
     });
-    account_app.refresh(None)?;
+    // Standalone mode keeps its previous startup check. When discovery is
+    // enabled the pinned account obtains its grant in its own worker.
+    if require_grant {
+        account_app.refresh(None)?;
+    }
     let renewal = account_app.clone();
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(10));
@@ -65,7 +69,7 @@ pub(super) fn run() -> Result<()> {
     let broker = settings::broker()?;
     let claims = std::path::PathBuf::from(var("CLAIMS")?);
     let legacy = if broker.is_none() || var("HOST_ACCOUNT").is_ok() || var("ACCOUNT_REF").is_ok() {
-        Some(legacy_account(&claims)?)
+        Some(legacy_account(&claims, broker.is_none())?)
     } else {
         database(&claims)?;
         None
