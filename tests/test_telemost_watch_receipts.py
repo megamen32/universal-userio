@@ -173,3 +173,64 @@ def test_lost_local_record_releases_watcher_reservation(tmp_path,monkeypatch):
     monkeypatch.setattr(meetings,"_remote",lambda *args:pytest.fail("remote without local record"))
     meetings._watch(IDENTITY,OWNER)
     assert IDENTITY not in meetings.active
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_shared_archive_receipt_validates_exact_resume_before_replacing_file(tmp_path, monkeypatch, valid):
+    """The common recorder uses the native cursor decision before publishing."""
+    from universal_userio import recording
+    pcm = b"\x01\x02"*4
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+        wav.writeframes(pcm)
+    data = output.getvalue()
+    record = receipt("recorded", [dict(TRACK, bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(), pending_offset=2)])
+    meetings = meeting_module.Meetings(None, tmp_path)
+    meetings._save(record)
+    archived = tmp_path/IDENTITY/"track-1.wav"
+    archived.write_bytes(b"previous verified file")
+    monkeypatch.setattr(meetings, "_audio_to_file", lambda record,track,out:out.write(data))
+    marker = object()
+    seen, recognized = [], []
+    monkeypatch.setattr(recording, "configured_read_evaluator", lambda:marker)
+    def evaluate(selected, operation, payload):
+        assert selected is marker and operation == "telemost.plan_archive_resume"
+        seen.append(payload)
+        return {"start_frame":1 if valid else 2}
+    monkeypatch.setattr(recording, "evaluate_result", evaluate)
+    def transcribe(data, mime, *, diarize):
+        with wave.open(io.BytesIO(data),"rb") as wav:
+            recognized.append(wav.readframes(wav.getnframes()))
+        return {"transcript":"synthetic","diarization":{}}
+    monkeypatch.setattr(messenger_max_media,"transcribe",transcribe)
+    meetings._archive(record)
+    assert seen == [{"pending_offset":2,"total_frames":4}]
+    if valid:
+        assert archived.read_bytes()==data and recognized==[pcm[2:]]
+        assert record["tracks"][0]["pending_offset"]==len(pcm)
+    else:
+        assert archived.read_bytes()==b"previous verified file" and recognized==[]
+        assert record["tracks"][0]["transcription_status"]=="failed"
+
+
+def test_shared_telemost_projection_never_uses_worker_supplied_destination(tmp_path):
+    registrations, emitted = [], []
+    class Store:
+        def register_account(self, **kw): registrations.append(kw)
+    class Service:
+        _store = Store()
+        def receive(self, message, **kw):
+            emitted.append((message,kw)); return "owned-conversation",None
+    meetings = meeting_module.Meetings(Service(),tmp_path)
+    record = receipt("recording", [])
+    record.update(account_ref="foreign-account",provider="foreign-provider",
+                  route_id="foreign-route",credential_ref="foreign-credential",
+                  conversation_title="foreign-title")
+    meetings._emit(record,"synthetic","status-recording")
+    assert registrations == [{"account_id":"telemost","provider":"telemost",
+        "display_name":"Яндекс Телемост","can_read":True,"can_reply":False,
+        "credential_ref":"telemost:guest-recorder","user_id":OWNER}]
+    message, kw = emitted[0]
+    assert kw=={"route_id":"telemost","user_id":OWNER,"account_ref":"telemost"}
+    assert message.source=="telemost" and message.conversation_title=="Встреча Телемоста"

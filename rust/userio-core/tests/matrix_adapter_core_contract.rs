@@ -45,6 +45,7 @@ fn text_edits_duplicate_events_and_empty_text_match_reader_order() {
     }];
     let result = project_poll("c2", false, &rooms, SELF, false, 100).unwrap();
     assert_eq!(result.next_batch, "c2");
+    assert_eq!(result.duplicate_events, 1);
     assert_eq!(
         result
             .messages
@@ -78,7 +79,8 @@ fn first_sync_observes_cursor_without_messages_or_malformed_timestamp() {
         PollProjection {
             messages: vec![],
             next_batch: "",
-            consumed: 0
+            consumed: 0,
+            duplicate_events: 0,
         }
     );
     assert_eq!(
@@ -110,6 +112,7 @@ fn own_projection_direction_and_dedup_before_skipped_kind_per_room() {
         },
     ];
     let result = project_poll("n", false, &rooms, SELF, true, 2).unwrap();
+    assert_eq!(result.duplicate_events, 1);
     assert_eq!(
         result
             .messages

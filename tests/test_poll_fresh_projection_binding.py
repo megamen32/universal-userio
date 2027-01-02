@@ -31,6 +31,10 @@ def load_entry(clock):
     env = {**binding, "json": json, "math": math, "time": SimpleNamespace(time=clock),
            "ConnectorError": type("ConnectorError", (ValueError,), {}),
            "inbox_message_from_envelope": lambda value, **kw: value}
+    poll_tree = ast.parse((root / "poll_history_storage.py").read_text())
+    helpers = [node for node in poll_tree.body if isinstance(node, ast.FunctionDef)
+               and node.name in {"aggregate_wire_shape", "project_retained_poll"}]
+    exec(compile(ast.Module(body=helpers,type_ignores=[]), "poll_helpers", "exec"), env)
     tree = ast.parse((root / "connector_live_history.py").read_text())
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
     exec(compile(ast.Module(body=functions, type_ignores=[]), "history", "exec"), env)
@@ -98,7 +102,8 @@ def run_page(*, selected=True, alter=None, reply=None, shape_reply=None, alter_p
 
     def ingest(values, **kwargs):
         imported.extend(values)
-        return {observation[0]:observation[4] for observation in kwargs.get("poll_observations", ())}
+        return {observation[0]: {"poll": observation[4], "poll_observed_at": observation[3]}
+                for observation in kwargs.get("poll_observations", ())}
 
     store = SimpleNamespace(_core_read_evaluator=evaluate if selected else None,
                             message=lambda *a, **k: None,
@@ -118,6 +123,7 @@ def test_selected_fresh_poll_uses_real_receipt_and_canonical_coordinates():
     result, failure, events, calls, imported, row = run_page()
     assert failure is None
     assert result["messages"][0]["poll"] == POLL
+    assert result["messages"][0]["poll_observed_at"] == RECEIPT_TIME
     assert events == ["provider_receipt", "receipt", "canonical_projection", "project_poll"]
     op, payload = calls[-1]
     assert op == "history.project_poll_observation"

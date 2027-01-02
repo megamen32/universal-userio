@@ -39,6 +39,16 @@ continues to close its local writer; remote closure is not acknowledged, so
 switching directly between two Dot sessions with key 1 is deliberately not
 implemented by this change.
 
+The authorized owner cabinet has a simple form under **«Маршруты звонков
+Dot»** that reads and saves this same private mapping file. It validates every
+row against the registered `AGENTCALL_DOTS` names, the primary Dot and the
+shared endpoint rules before replacing the file atomically; invalid input or a
+failed save leaves the existing file byte-for-byte unchanged. The UserIO HTTP
+service must see the same `AGENTCALL_DOTS`, `AGENTCALL_DOT_SWITCH` and
+`AGENTCALL_PHONE_DOT_MAP` settings as the gateway to show and save the map.
+Non-owners are refused, and the form only changes this private map: it does not
+alter PBX admission, caller permissions or any public route.
+
 Unset the private mapping through the ordinary configuration management path
-to disable alternate routing. No additional menu or remote calling endpoint
-is introduced.
+to disable alternate routing. No additional remote calling endpoint is
+introduced.

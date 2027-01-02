@@ -144,6 +144,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "search",
     "fetch",
     "userio.messenger.has_contacted",
+    "userio.meetings.matrix.get",
     "userio.meetings.telemost.get",
     "userio.calls.matrix.get",
     "userio.calls.telegram.get",
@@ -174,7 +175,10 @@ const READ_ONLY_TOOLS: &[&str] = &[
 ];
 
 const MEETING_RECORDING_TOOLS: &[&str] = &[
+    "userio.meetings.matrix.start",
+    "userio.meetings.matrix.stop",
     "userio.meetings.telemost.start",
+    "userio.meetings.matrix.get",
     "userio.meetings.telemost.get",
     "userio.meetings.telemost.stop",
 ];

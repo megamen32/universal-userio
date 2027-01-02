@@ -103,3 +103,77 @@ def test_installed_direct_core_validates_ignored_metadata_and_matches_existing_p
         raw = {**RESULT, "ignored_metadata": extra}
         with pytest.raises(binding.CoreBindingError, match="^unknown$"):
             project_registered_telegram_contact(_userio_core.evaluate, ACCOUNT, USERNAME, raw)
+
+
+def test_contact_local_correlation_has_no_per_call_entropy_and_refuses_prior_id(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def unexpected_entropy():
+        raise AssertionError("contact correlation must not request fresh UUID for each pure call")
+
+    monkeypatch.setattr(binding.uuid, "uuid4", unexpected_entropy)
+    def direct(request_id, account, username, result):
+        return response(request_id)
+    def capture(_):
+        ids = []
+        def observed(request_id, *args):
+            ids.append(request_id)
+            return direct(request_id, *args)
+        assert project_registered_telegram_contact_direct(observed, ACCOUNT, USERNAME, RESULT) == PROJECTION
+        return ids[0]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(capture, range(64)))
+    assert len(set(ids)) == len(ids)
+    with pytest.raises(binding.CoreBindingError, match="^unknown$"):
+        project_registered_telegram_contact_direct(lambda *_: response(ids[0]), ACCOUNT, USERNAME, RESULT)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
+def test_contact_local_correlation_distinct_after_fork_and_spawn():
+    import subprocess
+    # Fork only an isolated interpreter, never the pytest process with plugins.
+    code = """
+import os
+from universal_userio.rust_core_binding import evaluate_direct_contact
+
+def current():
+    return evaluate_direct_contact(lambda rid,*args: {"version":1,"request_id":rid,"ok":True,"result":rid},"fixture","fixture",{})
+r,w=os.pipe()
+before=current()
+pid=os.fork()
+if pid == 0:
+    os.close(r)
+    os.write(w,current().encode())
+    os.close(w)
+    os._exit(0)
+os.close(w)
+child=os.read(r,1024).decode()
+os.close(r)
+_, status=os.waitpid(pid,0)
+assert status == 0
+after=current()
+assert len({before,child,after}) == 3
+print(before)
+"""
+    # Distinct spawned processes, each with a child fork and parent continuation.
+    receipts = [subprocess.check_output([sys.executable,"-c",code], text=True, timeout=10).strip() for _ in range(2)]
+    assert receipts[0] != receipts[1]
+
+
+def test_contact_failed_reseed_leaves_only_local_contact_path_unavailable(monkeypatch):
+    prior_prefix = binding._contact_request_prefix
+    monkeypatch.setattr(binding, "_contact_request_prefix", prior_prefix)
+    monkeypatch.setattr(binding, "_contact_request_sequence", binding._contact_request_sequence)
+    def failed_entropy():
+        raise OSError("synthetic entropy failure")
+    monkeypatch.setattr(binding.uuid, "uuid4", failed_entropy)
+    binding._reset_contact_request_ids()
+    assert binding._contact_request_prefix is None
+    called = []
+    def direct(*args):
+        called.append(args)
+        return response("old")
+    with pytest.raises(binding.CoreBindingError, match="^unknown$"):
+        project_registered_telegram_contact_direct(direct, ACCOUNT, USERNAME, RESULT)
+    assert called == []
+    assert project_registered_telegram_contact(None, ACCOUNT, USERNAME, RESULT) == PROJECTION

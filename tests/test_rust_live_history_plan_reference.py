@@ -29,11 +29,13 @@ def test_live_history_plan_reference(case, monkeypatch):
             existing = evidence[mid]["existing_conversation_id"]
             return None if existing is None else {"conversation_id": existing}
 
-        def ingest_history_page(self, prepared, *, conversation, user_id, account_ref):
+        def ingest_history_page(self, prepared, *, conversation, user_id, account_ref,
+                                poll_observations=None, poll_evaluator=None):
             # Capture only the boundary call, never write.
             assert user_id == scope["owner_id"] and account_ref == scope["account_ref"]
             assert conversation["id"] == scope["conversation_id"]
             imports.append(prepared)
+            return {}
 
     def project(conversation, item):
         assert (conversation["id"], conversation["account_ref"], conversation["peer_id"], conversation["source"]) == (scope["conversation_id"], scope["account_ref"], scope["peer_id"], scope["channel"])

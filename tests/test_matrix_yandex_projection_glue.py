@@ -62,6 +62,20 @@ class ProjectionGlue(unittest.TestCase):
         self.assertEqual(messages,[MatrixMessage('r2','e2','fixture-peer','synthetic',1.5)])
         self.assertEqual(len(requests),2)
 
+    def test_matrix_native_duplicates_log_once_without_event_data(self):
+        def handle(operation, value):
+            self.assertEqual(len(value['events']), 2)
+            return {'messages':[{'room_id':'r','event_id':'e','sender':'fixture-peer',
+                    'body':'synthetic','received_at':1.5,'direction':'incoming'}],
+                    'consumed':1,'duplicate_events':1}
+        reader=MatrixReader('https://fixture.invalid','fixture',('r',),'fixture-self',
+                            runner=no_transport,projection_evaluator=evaluator(handle))
+        with self.assertLogs('universal_userio.channels.matrix', level='INFO') as logs:
+            messages, cursor = reader.poll('c1', data=sync_data([('r',{'events':[event('e'),event('e')]})]))
+        self.assertEqual((len(messages), cursor), (1, 'c2'))
+        self.assertEqual([row.getMessage() for row in logs.records],
+                         ['Matrix projection skipped reason=duplicate_event_id count=1'])
+
     def test_matrix_injected_rejection_never_uses_python_fallback(self):
         calls=[]
         def handle(operation,value):

@@ -259,6 +259,7 @@ class HimalayaReader:
         known_message_ids = frozenset(value.strip().strip("<>") for value in known_message_ids)
         pending: list[dict[str, Any]] = []
         found = cursor is None
+        fallback_count = None
         # Snapshot stable IMAP UIDs, then fetch only bounded headers. The shared
         # date-sorted listing can load the whole Yandex mailbox before paging.
         # Offset pages can also skip a message when another one is deleted.
@@ -306,15 +307,25 @@ class HimalayaReader:
                 if not isinstance(env, dict):
                     continue
                 message_id = str(env.get("message-id") or env.get("id") or "").strip()
-                if cursor and (message_id == cursor or message_id in known_message_ids):
+                if cursor and message_id == cursor:
                     found = True
                     break
+                if cursor and message_id in known_message_ids:
+                    # A committed message is not proof that every older UID
+                    # was committed. Prefer the exact cursor if still present.
+                    if fallback_count is None:
+                        fallback_count = len(pending)
+                    continue
                 if message_id:
                     pending.append(env)
             if cursor and found:
                 break
         if cursor and not found:
-            raise RuntimeError(f"gmail cursor for {self.account} is outside bounded snapshot")
+            if fallback_count is None:
+                raise RuntimeError(f"gmail cursor for {self.account} is outside bounded snapshot")
+            # Only a completed bounded header scan may use the previous
+            # newest-known fallback for an absent cursor.
+            pending = pending[:fallback_count]
         selected = list(reversed(pending))[:limit]
         messages = [self._read(env) for env in selected]
         return messages, (messages[-1].message_id if messages else cursor)

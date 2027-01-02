@@ -4,6 +4,7 @@ READ_ONLY_TOOLS = frozenset({
     "search", "fetch",
     'userio.messenger.has_contacted',
     'userio.meetings.telemost.get',
+    'userio.meetings.matrix.get',
     'userio.calls.matrix.get',
     'userio.calls.telegram.get',
     'userio.calls.dion.get',
@@ -23,6 +24,8 @@ READ_ONLY_TOOLS = frozenset({
 MEETING_RECORDING_TOOLS = frozenset({
     'userio.meetings.telemost.start', 'userio.meetings.telemost.get',
     'userio.meetings.telemost.stop',
+    'userio.meetings.matrix.start', 'userio.meetings.matrix.get',
+    'userio.meetings.matrix.stop',
 })
 
 

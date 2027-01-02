@@ -69,6 +69,52 @@ def phone_dot() -> Dot | None:
         return None
 
 
+PHONE_DOT_ERROR = "named_dot_route_unavailable"
+
+
+def valid_phone_dot_caller(number: str) -> bool:
+    """Canonical normalized ASCII digits, never the 8-prefixed national form."""
+    return (isinstance(number, str) and bool(re.fullmatch(r"[1-9][0-9]{7,14}", number))
+            and not (len(number) == 11 and number.startswith("8")))
+
+
+def parse_phone_dot_map(text: str) -> dict[str, str]:
+    """Parse the private map: unique canonical caller digits and exact Dot names."""
+    routes: dict[str, str] = {}
+    names: set[str] = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise ValueError(PHONE_DOT_ERROR)
+        number, name = parts
+        if (not valid_phone_dot_caller(number) or name == "on"
+                or number in routes or name in names):
+            raise ValueError(PHONE_DOT_ERROR)
+        routes[number] = name
+        names.add(name)
+    return routes
+
+
+def resolve_named_phone_dot(name: str, registered: list[Dot], primary: Dot | None) -> Dot:
+    """Resolve an exact registered Dot that is safe as an alternate route."""
+    matches = [item for item in registered if item.name == name]
+    if len(matches) != 1:
+        raise ValueError(PHONE_DOT_ERROR)
+    selected = matches[0]
+    if primary is not None and selected.name == primary.name:
+        raise ValueError(PHONE_DOT_ERROR)
+    ports = {selected.request_port, selected.sound_port}
+    # Reusing either bridge endpoint can select the wrong running Dot.
+    if (len(ports) != 2 or not all(0 < port <= 65535 for port in ports)
+            or any(item is not selected and item.host == selected.host
+                   and ports.intersection((item.request_port, item.sound_port))
+                   for item in registered)):
+        raise ValueError(PHONE_DOT_ERROR)
+    return selected
+
+
 def named_phone_dot(caller_digits: str) -> Dot | None:
     """Select an exact registered name from the private incoming caller map.
 
@@ -76,47 +122,16 @@ def named_phone_dot(caller_digits: str) -> Dot | None:
     not caller authentication or an owner-mode grant. Unset means disabled.
     """
     filename = os.environ.get("AGENTCALL_PHONE_DOT_MAP")
-    if not filename or not re.fullmatch(r"[1-9][0-9]{7,14}", caller_digits):
+    if not filename or not valid_phone_dot_caller(caller_digits):
         return None
     try:
-        lines = Path(filename).read_text(encoding="utf-8").splitlines()
+        text = Path(filename).read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        raise ValueError("named_dot_route_unavailable") from None
-    routes = {}
-    names = set()
-    for line in lines:
-        if not line.strip():
-            continue
-        parts = line.split()
-        if len(parts) != 2:
-            raise ValueError("named_dot_route_unavailable")
-        number, name = parts
-        # The private map uses canonical normalized ASCII digits only.
-        if (not re.fullmatch(r"[1-9][0-9]{7,14}", number)
-                or (len(number) == 11 and number.startswith("8"))
-                or name == "on" or number in routes or name in names):
-            raise ValueError("named_dot_route_unavailable")
-        routes[number] = name
-        names.add(name)
-    name = routes.get(caller_digits)
+        raise ValueError(PHONE_DOT_ERROR) from None
+    name = parse_phone_dot_map(text).get(caller_digits)
     if name is None:
         return None
-    registered = dots()
-    matches = [item for item in registered if item.name == name]
-    if len(matches) != 1:
-        raise ValueError("named_dot_route_unavailable")
-    selected = matches[0]
-    primary = phone_dot()
-    if primary is not None and selected.name == primary.name:
-        raise ValueError("named_dot_route_unavailable")
-    ports = {selected.request_port, selected.sound_port}
-    # Reusing either bridge endpoint can select the wrong running Dot.
-    if (len(ports) != 2 or not all(0 < port <= 65535 for port in ports)
-            or any(item is not selected and item.host == selected.host
-                   and ports.intersection((item.request_port, item.sound_port))
-                   for item in registered)):
-        raise ValueError("named_dot_route_unavailable")
-    return selected
+    return resolve_named_phone_dot(name, dots(), phone_dot())
 
 
 def matrix_dot(caller: str, callee: str) -> Dot | None:

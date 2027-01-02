@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 import time
 import unicodedata
 from collections.abc import Iterable, Iterator
 from itertools import chain
+from types import BuiltinFunctionType
 from typing import Any, Mapping, Sequence
 
 from .connection_visibility import chat_grants_sql
@@ -296,8 +298,65 @@ def _distance(a: str, b: str, maximum: int, *, evaluator=None) -> int:
     return previous[-1]
 
 
+def _validated_native_fuzzy_score(evaluator, tokens, exact, candidates) -> int | None:
+    result = evaluate_result(evaluator, "search.fuzzy_score",
+                             {"tokens": list(tokens), "exact": list(exact),
+                              "words": list(candidates)})
+    if type(result) is not dict or set(result) != {"score"}:
+        raise CoreBindingError()
+    score = result["score"]
+    if score is not None and (type(score) is not int or score <= 0
+                              or score == 99 or score > 2 * len(tokens)):
+        raise CoreBindingError()
+    return score
+
+
+def _selected_query_native_fuzzy_score(evaluator):
+    """Memoize only the actual selected PyO3 module's pure evaluator.
+
+    Explicit byte-evaluator injections retain their per-row invocation contract.
+    Matching a Python fixture's name or module attribute is not sufficient.
+    """
+    module = sys.modules.get("_userio_core")
+    if (isinstance(evaluator, BuiltinFunctionType)
+            and module is not None
+            and getattr(module, "__name__", None) == "_userio_core"
+            and evaluator.__module__ == "_userio_core"
+            and evaluator.__name__ == "evaluate"
+            and evaluator.__self__ is module
+            and getattr(module, "evaluate", None) is evaluator):
+        return _query_native_fuzzy_score(evaluator)
+    return None
+
+
+def _query_native_fuzzy_score(evaluator):
+    """Reuse only strictly validated pure Rust results in one search query.
+
+    The cache is bound to the selected evaluator and complete prepared command
+    payload, after the normal scoped row selection. It never interprets scores
+    in Python, caches exceptions, or shares values between queries. Large keys
+    bypass the cache, preserving the original native validation and execution.
+    """
+    if evaluator is None:
+        return None
+
+    @lru_cache(maxsize=256)
+    def cached(tokens, exact, candidates):
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
+
+    def evaluate(current, tokens, exact, candidates):
+        if current is not evaluator:
+            raise CoreBindingError()
+        if (len(tokens) <= 128 and sum(map(len, tokens)) <= 256
+                and len(candidates) <= 64 and sum(map(len, candidates)) <= 2048):
+            return cached(tokens, exact, candidates)
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
+
+    return evaluate
+
+
 def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
-                 evaluator=None, near=None) -> int | None:
+                 evaluator=None, near=None, native_score=None) -> int | None:
     """Shared candidate score; Python owns the existing lexical preparation.
 
     The caller prepares normalized indexed text and its words. Only already-
@@ -310,15 +369,9 @@ def _fuzzy_score(tokens: Sequence[str], text: str, words: Sequence[str], *,
         lengths = {length for token, matched in zip(tokens, exact) if not matched
                    for length in range(max(0, len(token) - 2), len(token) + 3)}
         candidates = sorted({word for word in words if len(word) in lengths})
-        result = evaluate_result(evaluator, "search.fuzzy_score",
-                                 {"tokens": list(tokens), "exact": exact, "words": candidates})
-        if type(result) is not dict or set(result) != {"score"}:
-            raise CoreBindingError()
-        score = result["score"]
-        if score is not None and (type(score) is not int or score <= 0
-                                  or score == 99 or score > 2 * len(tokens)):
-            raise CoreBindingError()
-        return score
+        if native_score is not None:
+            return native_score(evaluator, tuple(tokens), tuple(exact), tuple(candidates))
+        return _validated_native_fuzzy_score(evaluator, tokens, exact, candidates)
 
     # REMOVE_AFTER 2027-03-31: remove the duplicate Python candidate score
     # after compiled search-ranking parity and selected core cutover.
@@ -1124,12 +1177,16 @@ def search_conversations(store: Any, query: str, *, source: str|None=None, accou
                     lambda before: _rows_until(deadline, store._connection, newest, [*args, before, FUZZY_PAGE]),
                     FUZZY_PAGE)
             near = lru_cache(maxsize=32768)(_distance)
+            native_score = _selected_query_native_fuzzy_score(evaluator)
             found: dict[str, tuple[tuple[int, int, float], dict[str, Any]]] = {}
             exact_ids = {str(r['conversation_id']) for r in exact}
             for page in chain([contact_rows], message_pages):
                 if not _rank_page(
                     page, found, exact_ids,
-                    score=lambda text: _fuzzy_score(tokens, text, text.split(), evaluator=evaluator, near=near),
+                    score=lambda text: _fuzzy_score(
+                        tokens, text, text.split(), evaluator=evaluator, near=near,
+                        native_score=native_score,
+                    ),
                     expired=lambda: time.monotonic() >= deadline,
                 ):
                     break

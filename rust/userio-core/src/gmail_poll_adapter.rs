@@ -223,6 +223,7 @@ struct Selection<'a> {
     known: HashSet<&'a str>,
     pending: Vec<SelectedEnvelope>,
     found: bool,
+    fallback_count: Option<usize>,
 }
 
 impl<'a> Selection<'a> {
@@ -232,6 +233,7 @@ impl<'a> Selection<'a> {
             known: known.iter().map(|value| normalized_id(value)).collect(),
             pending: Vec::new(),
             found: cursor.is_none(),
+            fallback_count: None,
         }
     }
 
@@ -243,12 +245,17 @@ impl<'a> Selection<'a> {
 
     fn ingest(&mut self, envelopes: Vec<SelectedEnvelope>) -> bool {
         for envelope in envelopes {
-            let anchor = self.has_anchor()
-                && (self.cursor.as_deref() == Some(envelope.message_id.as_str())
-                    || self.known.contains(envelope.message_id.as_str()));
-            if anchor {
-                self.found = true;
-                break;
+            if self.has_anchor() {
+                if self.cursor.as_deref() == Some(envelope.message_id.as_str()) {
+                    self.found = true;
+                    break;
+                }
+                if self.known.contains(envelope.message_id.as_str()) {
+                    // A committed message is not a contiguous UID watermark.
+                    // Remember the first fallback, but seek the exact cursor.
+                    self.fallback_count.get_or_insert(self.pending.len());
+                    continue;
+                }
             }
             self.pending.push(envelope);
         }
@@ -260,7 +267,12 @@ impl<'a> Selection<'a> {
         limit: i64,
     ) -> Result<(Vec<SelectedEnvelope>, Option<String>), PollSelectionError> {
         if self.has_anchor() && !self.found {
-            return Err(PollSelectionError::CursorOutsideSnapshot);
+            let Some(count) = self.fallback_count else {
+                return Err(PollSelectionError::CursorOutsideSnapshot);
+            };
+            // The bounded header scan completed without the exact cursor.
+            // Reuse the previous newest-known fallback in this case only.
+            self.pending.truncate(count);
         }
         self.pending.reverse();
         self.pending.truncate(slice_end(self.pending.len(), limit));

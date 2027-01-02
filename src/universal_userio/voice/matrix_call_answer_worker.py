@@ -357,7 +357,10 @@ async def answer_incoming_call(request: Mapping[str, Any], config: BackendConfig
     if any(event.get("type") == "m.room.encryption" for event in state):
         from universal_userio.matrix_rtc_crypto import MediaEncryption
         crypto = MediaEncryption(request, control_reader, writer)
-        device = await crypto.prepare()
+        crypto_device = await crypto.prepare()
+        if crypto_device != device:
+            raise PermissionError("Matrix crypto device does not match the checked answer device")
+        device = crypto_device
     focus = dict(call.get("focus") or {})
     if not focus.get("livekit_service_url"):
         raise ValueError("Matrix call has no LiveKit focus")

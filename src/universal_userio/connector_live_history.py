@@ -5,6 +5,7 @@ import time
 
 from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
+from .poll_history_storage import aggregate_wire_shape, project_retained_poll
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator, valid_read
 from .source_projection import routing_for
 
@@ -119,7 +120,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             {'conversation_id': conv['id'], 'limit': limit, 'cursor': cursor}, **({'connector':connector} if connector is not None else {}))
         # Local receipt time of the successful history operation, not a provider
         # timestamp and not a value supplied by an individual message.
-        observed_at = time.time() if evaluator is not None and conv['source'] == 'telegram' else None
+        observed_at = time.time() if conv['source'] == 'telegram' else None
     except ConnectorError as error:
         if str(error) == 'unsupported_operation':
             raise ValueError('provider_history_unavailable') from None
@@ -163,6 +164,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
     if not unique_live_history_ids([_identity_pair(item) for item in messages],
                                    evaluator=evaluator):
         raise ValueError('invalid_provider_history')
+    keep_polls = conv['source'] == 'telegram' and not (relay or mirror)
     prepared = []
     poll_observations = []
     projected_messages = []
@@ -227,6 +229,11 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                 raise ValueError('invalid_provider_history') from None
             item = {**item, 'poll': result['poll']}
             poll_observations.append((mid,provider_id,item['at'],observed_at,result['poll']))
+        elif keep_polls and 'poll' in item:
+            # Explicit Python rollback only; do not retry an invalid native result.
+            if not aggregate_wire_shape(item['poll']):
+                raise ValueError('invalid_provider_history')
+            poll_observations.append((mid,provider_id,item['at'],observed_at,item['poll']))
         projected_messages.append(item)
         prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
@@ -239,14 +246,12 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'reconciliation':True}, received_at=item['at']))
     page = {**page, 'messages': projected_messages}
     if not mirror:
-        if poll_observations:
+        if keep_polls:
             retained = api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user,
                 account_ref=account_ref, poll_observations=poll_observations, poll_evaluator=evaluator)
-            # If a newer observation already won, fresh and retained views
-            # both show that canonical snapshot rather than the stale result.
-            for item in projected_messages:
-                if 'poll' in item:
-                    item['poll'] = retained[item['source']['message_id']]
+            # Both modes share the same verified retained snapshot and local receipt.
+            page = {**page, 'messages': [project_retained_poll(item, retained)
+                                         for item in projected_messages]}
         else:
             api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
     if relay or mirror:

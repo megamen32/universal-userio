@@ -322,13 +322,14 @@ TOOL_CAPABILITIES = {
     "userio.ai.propose": "send",
 }
 
-from .mcp_catalog import MATRIX_CALL_SPECS, TELEGRAM_CALL_SPECS, DION_CALL_SPECS, TELEMOST_SPECS, DIAGNOSTIC_SPECS
-TOOL_SPECS = (*TOOL_SPECS, *MATRIX_CALL_SPECS, *TELEGRAM_CALL_SPECS, *DION_CALL_SPECS, *TELEMOST_SPECS, *DIAGNOSTIC_SPECS)
+from .mcp_catalog import MATRIX_CALL_SPECS, TELEGRAM_CALL_SPECS, DION_CALL_SPECS, TELEMOST_SPECS, MATRIX_MEETING_SPECS, DIAGNOSTIC_SPECS
+TOOL_SPECS = (*TOOL_SPECS, *MATRIX_CALL_SPECS, *TELEGRAM_CALL_SPECS, *DION_CALL_SPECS, *TELEMOST_SPECS, *MATRIX_MEETING_SPECS, *DIAGNOSTIC_SPECS)
 TOOL_CAPABILITIES.update({'userio.diagnostic.create':'send','userio.diagnostic.get':'read','userio.diagnostic.message':'send'})
 TOOL_CAPABILITIES.update({'userio.calls.matrix.start':'send','userio.calls.matrix.get':'read','userio.calls.matrix.stop':'send'})
 TOOL_CAPABILITIES.update({'userio.calls.telegram.start':'send','userio.calls.telegram.get':'read','userio.calls.telegram.stop':'send'})
 TOOL_CAPABILITIES.update({'userio.calls.dion.start':'send','userio.calls.dion.get':'read','userio.calls.dion.stop':'send'})
 TOOL_CAPABILITIES.update({'userio.meetings.telemost.start':'send','userio.meetings.telemost.get':'read','userio.meetings.telemost.stop':'send'})
+TOOL_CAPABILITIES.update({'userio.meetings.matrix.start':'send','userio.meetings.matrix.get':'read','userio.meetings.matrix.stop':'send'})
 
 
 class UserIOMcpSurface:
@@ -737,7 +738,7 @@ class UserIOMcpSurface:
             from .messenger import dispatch
             return dispatch(self._store, self._service, principal, name, arguments)
         user_id = principal.user_id
-        if name.startswith(('userio.calls.matrix.','userio.calls.telegram.','userio.calls.dion.','userio.meetings.telemost.','userio.diagnostic.')) or name == "userio.channels.read" and arguments.get("channel") == "max":
+        if name.startswith(('userio.calls.matrix.','userio.calls.telegram.','userio.calls.dion.','userio.meetings.telemost.','userio.meetings.matrix.','userio.diagnostic.')) or name == "userio.channels.read" and arguments.get("channel") == "max":
             # Keep the compatibility HTTP surface on the authoritative MAX
             # reader, including its bounded cached-history contract.
             from .mcp_dispatch import UserIOToolDispatcher

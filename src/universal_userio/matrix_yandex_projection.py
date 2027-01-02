@@ -96,7 +96,7 @@ def matrix_project_room(evaluate, *, room_id, events, own_sender, include_own, l
         raise ValueError('invalid Matrix timestamp')
     if result == {'error':'invalid_content'}:
         raise ValueError('invalid Matrix content')
-    if (type(result) is not dict or set(result) != {'messages','consumed'}
+    if (type(result) is not dict or set(result) - {'duplicate_events'} != {'messages','consumed'}
             or type(result['messages']) is not list or type(result['consumed']) is not int
             or not len(result['messages']) <= result['consumed'] <= limit):
         raise CoreBindingError()
@@ -105,10 +105,12 @@ def matrix_project_room(evaluate, *, room_id, events, own_sender, include_own, l
     # check, not a fallback projection or provider/room selection.
     expected = []
     consumed = 0
+    duplicates = 0
     seen = set()
     for item in decoded:
         event_id = item['event_id']
         if event_id and event_id in seen:
+            duplicates += 1
             continue
         if event_id:
             seen.add(event_id)
@@ -137,7 +139,12 @@ def matrix_project_room(evaluate, *, room_id, events, own_sender, include_own, l
                 or row['direction'] != ('outgoing' if row['sender']==own_sender else 'incoming')
                 or (not include_own and row['sender']==own_sender) or not _finite(row['received_at'])):
             raise CoreBindingError()
-    return result['messages'], result['consumed']
+    # Older local evaluators omit the diagnostic; the same validation pass
+    # already counted the skipped IDs without changing the projection.
+    if 'duplicate_events' in result and (
+            type(result['duplicate_events']) is not int or result['duplicate_events'] != duplicates):
+        raise CoreBindingError()
+    return result['messages'], result['consumed'], duplicates
 
 
 def _yandex_decoded(item):

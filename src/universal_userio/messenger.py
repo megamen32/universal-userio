@@ -448,7 +448,7 @@ class Messenger:
                 'SELECT rowid AS _rowid,* FROM messages WHERE user_id=? AND conversation_id=? '
                 'AND deleted_at IS NULL'+where+' ORDER BY received_at DESC,rowid DESC LIMIT ?',
                 [*values,limit+1]).fetchall()
-        page = rows[:limit]
+            page = rows[:limit]
         next_cursor = ''
         if len(rows)>limit:
             last = page[-1]

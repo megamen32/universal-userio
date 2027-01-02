@@ -64,6 +64,7 @@ pub(crate) struct PollProjection<'a> {
     pub(crate) messages: Vec<Message<'a>>,
     pub(crate) next_batch: &'a str,
     pub(crate) consumed: usize,
+    pub(crate) duplicate_events: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,14 +93,17 @@ pub(crate) fn project_poll<'a>(
             messages,
             next_batch,
             consumed: 0,
+            duplicate_events: 0,
         });
     }
     let mut count = 0;
+    let mut duplicate_events = 0;
     for room in rooms {
         let mut seen = HashSet::new();
         for event in room.events {
             let event_id = event.event_id.unwrap_or("");
             if !event_id.is_empty() && !seen.insert(event_id) {
+                duplicate_events += 1;
                 continue;
             }
             let EventKind::RoomMessage(content) = event.kind else {
@@ -151,6 +155,7 @@ pub(crate) fn project_poll<'a>(
         messages,
         next_batch,
         consumed: count,
+        duplicate_events,
     })
 }
 

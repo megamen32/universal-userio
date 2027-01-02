@@ -130,16 +130,24 @@ pub(crate) async fn recover_ordered<I:opentele2_grammers::client::Invoker>(owner
     let (later,users,chats)=boxes.process_updates(grammers_session::updates::UpdatesLike::Updates(batch)).map_err(|_| "incomplete")?;
     if later.len()!=1 || !users.is_empty() || !chats.is_empty() || !matches!(&later[0].0,e::Update::NewMessage(_)) { return Err("unsupported update"); }
     payloads.push(map_update(&binding.account,Some(&binding.peer),&later[0].0).ok_or("scope forbidden")?);
-    let mut ids=std::collections::HashSet::new();
-    if payloads.iter().any(|payload| !ids.insert(payload["message"]["message_id"].as_str())) { return Err("duplicate difference"); }
-    for payload in payloads {
-        let delivery=post_loopback(&binding,&payload)?;
-        write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")?;
-    }
+    deliver_recovered(&payloads, |payload| {
+        let delivery=post_loopback(&binding,payload)?;
+        write_checkpoint(&binding,&delivery).map_err(|_| "checkpoint unavailable")
+    })?;
     let next=boxes.session_state();
     session.set_update_state(UpdateState::Primary { pts:next.pts,date:next.date,seq:next.seq }).await.map_err(|_| "state unavailable")?;
     Ok(())
 }
+// Passive ingestion owns identity and acknowledges an existing row. Confirm
+// each delivery in order; an overlapping slice must not stop unrelated rows.
+// This does not retry an uncertain outbound send or advance without a receipt.
+fn deliver_recovered(
+    payloads: &[Value],
+    confirm: impl FnMut(&Value) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    payloads.iter().try_for_each(confirm)
+}
+
 fn checkpoint_path(root:&std::path::Path,account:&str,conversation:&str)->std::path::PathBuf {
     let digest=Sha256::digest(format!("{account}\0{conversation}").as_bytes());
     root.join(format!("incoming-receipt-{}",digest.iter().map(|b| format!("{b:02x}")).collect::<String>()))
@@ -589,6 +597,29 @@ mod account_tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["telegram:123|1:5", "telegram:123|-1000000000042:6", "telegram:123|9:7"]);
         assert_eq!(map_update(account, Some("9"), &text_update(7, user(9), 12)).unwrap()["message"]["body"], "Synthetic message");
+    }
+
+    #[test]
+    fn recovered_overlap_is_confirmed_by_the_sink_before_the_next_message() {
+        let repeated = text_update(5, user(1), 11);
+        let later = text_update(7, user(1), 13);
+        let payloads = [&repeated, &repeated, &later]
+            .map(|update| map_update("telegram:123", Some("1"), update).unwrap());
+        for (refuse, expected) in [(false, Ok(())), (true, Err("unconfirmed"))] {
+            let mut observed = Vec::new();
+            let result = deliver_recovered(&payloads, |payload| {
+                let id = payload["message"]["message_id"].as_str().unwrap();
+                observed.push(id.to_owned());
+                if refuse && observed.len() == 2 { return Err("unconfirmed"); }
+                // The UserIO sink returns accepted:false for the same durable row.
+                let receipt = json!({"account_id":"telegram:123","message_id":id,"conversation_id":"room",
+                    "draft":null,"accepted":observed.len()!=2});
+                interpret(202, receipt.to_string().as_bytes(), payload, Some("room")).map(|_| ())
+            });
+            assert_eq!(result, expected);
+            let ids = ["telegram:123|1:5", "telegram:123|1:5", "telegram:123|1:7"];
+            assert_eq!(observed, &ids[..if refuse { 2 } else { 3 }]);
+        }
     }
 
     #[test]
