@@ -111,19 +111,24 @@ def test_matrix_history_precheck_and_ingress_share_selected_peer_key(scenario, m
     assert len(seen) == 2 and seen[0] == seen[1]
 
 
-def test_verified_receipt_recovers_after_history_projection_failure(scenario, monkeypatch):
+def test_failed_history_projection_survives_worker_restart(scenario, monkeypatch):
     mod, store, service, account, call_, calls, valid, worker, rows = scenario
     original = service.receive
-    def fail(*a, **kw):
+
+    def fail(*args, **kwargs):
         raise RuntimeError('synthetic local insertion failure')
+
+    class Quiet:
+        def poll(self, cursor):
+            return [], 'quiet'
+
     monkeypatch.setattr(service, 'receive', fail)
     assert worker().poll_once() == 1 and len(calls) == 1 and rows() == []
     monkeypatch.setattr(service, 'receive', original)
-    assert worker().poll_once() == 1 and len(calls) == 2
-    assert len(rows()) == 1
-    assert worker().poll_once() == 1 and len(calls) == 3
-    assert len(rows()) == 1
-
+    assert worker(lambda *_: Quiet()).poll_once() == 0
+    assert len(rows()) == 1 and len(calls) == 1
+    event = rows()
+    assert worker(lambda *_: Quiet()).poll_once() == 0 and rows() == event
 
 
 def test_pending_history_retries_when_no_call_needs_answer(scenario, monkeypatch, tmp_path):

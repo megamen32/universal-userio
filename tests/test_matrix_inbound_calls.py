@@ -347,7 +347,7 @@ def test_the_reader_checks_our_own_live_device_membership():
     assert calls[0].own_device == "D"
 
 
-@pytest.mark.parametrize("replacement", ["cleared", "new_session"])
+@pytest.mark.parametrize("replacement", ["absent", "cleared", "new_session"])
 def test_a_ring_cannot_answer_after_its_referenced_membership_is_replaced(replacement):
     module = load()
     now_ms = int(time.time() * 1000)
@@ -379,7 +379,7 @@ def test_a_ring_cannot_answer_after_its_referenced_membership_is_replaced(replac
                                      "foci_preferred": [{"type": "livekit",
                                                          "livekit_service_url": "https://rtc.example/sfu/get"}]}},
     }
-    current = replacements[replacement]
+    current = [replacements[replacement]] if replacement != "absent" else []
     joined = [
         {"type": "m.room.member", "state_key": OWN, "sender": OWN,
          "content": {"membership": "join"}},
@@ -387,7 +387,7 @@ def test_a_ring_cannot_answer_after_its_referenced_membership_is_replaced(replac
          "content": {"membership": "join"}},
     ]
     payload = {"next_batch": "s3", "rooms": {"join": {ROOM: {
-        "timeline": {"events": [ring]}, "state": {"events": joined}}}}}
+        "timeline": {"events": [member, ring]}, "state": {"events": joined}}}}}
 
     class Response:
         def __init__(self, value):
@@ -403,7 +403,7 @@ def test_a_ring_cannot_answer_after_its_referenced_membership_is_replaced(replac
         if "/event/" in request.full_url:
             return Response(member)
         if request.full_url.endswith("/state"):
-            return Response(joined + [current])
+            return Response(joined + current)
         return Response(payload)
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN,
@@ -548,7 +548,8 @@ def test_the_reader_answers_a_ring_that_arrives_after_its_call_membership():
                              now=now_ms / 1000 + 242) == "call_expired"
 
 
-def test_the_reader_answers_the_call_form_of_a_real_client():
+@pytest.mark.parametrize("since", [None, "s1"])
+def test_the_reader_answers_the_call_form_of_a_real_client(since):
     """A real client publishes the call membership and no notification.
 
     The owner client sends only the call membership of the caller; the ring
@@ -596,7 +597,7 @@ def test_the_reader_answers_the_call_form_of_a_real_client():
         return Response(payload)
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
-    calls, cursor = reader.poll("s1")
+    calls, cursor = reader.poll(since)
     assert cursor == "s2"
     assert len(calls) == 1
     call = calls[0]
