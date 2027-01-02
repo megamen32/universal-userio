@@ -20,13 +20,13 @@ def test_format_tool_error_does_not_echo_secret_value():
 
 def test_legacy_faults_name_the_field_and_what_to_send():
     assert format_tool_error(KeyError("draft source not found in this conversation")) == (
-        "field source: expected a channel name stored for a message in this conversation"
+        "field source: expected a matching source and message_id for a message in this conversation"
     )
     assert format_tool_error(ValueError("valid lease_token is required")) == (
         "field lease_token: expected the lease token returned by userio.workspace.claim"
     )
     assert format_tool_error(ValueError("completed triage not found")) == (
-        "field event_seq: expected a completed triage sequence from userio.workspace.poll"
+        "field event_seq: expected a matching event_seq and request_id for a completed triage"
     )
 
 

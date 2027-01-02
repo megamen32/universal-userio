@@ -176,11 +176,11 @@ _LEGACY_FAULTS = {
     "meeting not found": ToolValidationError("meeting_id", "an accessible ID from the meeting receipt"),
     "workspace claim not found": ToolValidationError("event_seq", "a claimed sequence from userio.workspace.poll"),
     "draft source not found in this conversation": ToolValidationError(
-        "source", "a channel name stored for a message in this conversation"),
+        "source", "a matching source and message_id for a message in this conversation"),
     "valid lease_token is required": ToolValidationError(
         "lease_token", "the lease token returned by userio.workspace.claim"),
     "completed triage not found": ToolValidationError(
-        "event_seq", "a completed triage sequence from userio.workspace.poll"),
+        "event_seq", "a matching event_seq and request_id for a completed triage"),
 }
 
 

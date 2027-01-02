@@ -73,7 +73,7 @@ def test_http_confirmation_refusal_names_confirm_and_keeps_its_code(base, tool):
                  id="d-lease-token"),
     pytest.param("userio.workspace.triage.feedback",
                  {"event_seq": 999999, "request_id": "fixture-request-00000001", "label": "important"},
-                 "field event_seq: expected a completed triage sequence from userio.workspace.poll",
+                 "field event_seq: expected a matching event_seq and request_id for a completed triage",
                  id="d-triage"),
     pytest.param("userio.meetings.telemost.get",
                  {"meeting_id": "550e8400-e29b-41d4-a716-446655440001"},
@@ -85,7 +85,7 @@ def test_http_confirmation_refusal_names_confirm_and_keeps_its_code(base, tool):
     pytest.param("userio.ai.propose",
                  {"conversation_id": CHAT, "source": "Telegram", "message_id": "101",
                   "sender": "fixture", "body": "private memo"},
-                 "field source: expected a channel name stored for a message in this conversation",
+                 "field source: expected a matching source and message_id for a message in this conversation",
                  id="e-propose-source"),
 ])
 def test_http_refusal_names_the_field_to_send_next(base, tool, arguments, hint):
