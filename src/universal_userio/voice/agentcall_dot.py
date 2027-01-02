@@ -18,7 +18,7 @@ from typing import NamedTuple
 try:
     from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels, resample_pcm16
 except ModuleNotFoundError as error:
-    if error.name != "universal_userio":
+    if error.name not in {"universal_userio", "universal_userio.voice"}:
         raise
     from agentcall_bridge.pcm import pcm16_levels, resample_pcm16
 

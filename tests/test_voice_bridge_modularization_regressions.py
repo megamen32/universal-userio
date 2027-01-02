@@ -184,6 +184,11 @@ else:
             sys.modules[name] = package
         from universal_userio.voice.agentcall_bridge import pcm
     else:
+        if mode == "partial-package":
+            # A stale installed package exists, but has no voice subpackage.
+            package = types.ModuleType("universal_userio")
+            package.__path__ = []
+            sys.modules["universal_userio"] = package
         from agentcall_bridge import pcm
     import agentcall_dot
     assert agentcall_dot.pcm16_levels is pcm.pcm16_levels
@@ -191,7 +196,7 @@ else:
     if mode == "package":
         assert "agentcall_bridge.pcm" not in sys.modules
 """
-        for mode in ("standalone", "package", "missing-inner-dependency"):
+        for mode in ("standalone", "partial-package", "package", "missing-inner-dependency"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(
                     [sys.executable, "-I", "-S", "-B", "-c", script, str(VOICE), mode],
