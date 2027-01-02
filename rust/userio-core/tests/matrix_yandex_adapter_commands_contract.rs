@@ -20,7 +20,7 @@ fn consumed_before_missing_identity_and_duplicate_malformed_content() {
         room_event(Some("e"),Some("peer"),"invalid_message",None,None),
         room_event(Some("edit"),Some("peer"),"replacement",Some("new"),Some("e"))];
     let actual=matrix_project_room(&matrix_input(events.clone(),3)).unwrap();
-    assert_eq!(actual,json!({"consumed":3,"messages":[
+    assert_eq!(actual,json!({"consumed":3,"duplicate_events":1,"messages":[
         {"room_id":"r","event_id":"e","sender":"peer","body":"old","received_at":1.5,"direction":"incoming"},
         {"room_id":"r","event_id":"e","sender":"peer","body":"new","received_at":1.5,"direction":"incoming"}]}));
     assert_eq!(matrix_project_room(&matrix_input(events,2)).unwrap(),json!({"error":"batch_limit"}));
