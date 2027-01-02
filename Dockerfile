@@ -205,10 +205,12 @@ RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/userio-migration-deps/asterisk-libs 
     && chmod 755 /usr/sbin/asterisk /opt/userio-migration-deps/asterisk \
     && /usr/sbin/asterisk -V \
     && ln -s /usr/local /opt/universal-userio/.venv \
+    && ln -s /usr/local /opt/universal-userio/telegram-call-runtime \
     && find /opt/universal-userio/src/universal_userio/voice -maxdepth 1 -name '*.py' \
         -exec ln -s '{}' /usr/local/lib/agentcall/ \; \
     && python -c 'import aiohttp,websockets,pydantic; from livekit import rtc; from _userio_core import voice_resample_pcm16; import agentcall_realtime_bridge' \
     && /opt/universal-userio/.venv/bin/python -c 'from livekit import rtc; from fast_agent.core.fastagent import FastAgent' \
+    && /opt/universal-userio/telegram-call-runtime/bin/python -c 'from ntgcalls import NTgCalls; import universal_userio.telegram_call_worker' \
     && pip check
 # The release context is authoritative for the image identity. A public clone
 # has none, so the image describes the modules it carries.

@@ -41,3 +41,5 @@ UserIO принимает только публичные HTTPS-адреса н�
 ```
 
 Интеграция с Agent Herder настраивается как обычный webhook, если выбранный получатель предоставляет совместимый HTTPS endpoint. UserIO отправляет стандартный JSON с HMAC-подписью и не обращается напрямую к MCP-инструментам Agent Herder.
+
+Агентам, подключённым к UserIO по MCP (Dot, Claude, ChatGPT), нужен не этот webhook из настроек, а расширение MCP Events: `events/subscribe` с подписью Standard Webhooks. [Как подписаться на события](guide/mcp.md).
