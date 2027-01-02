@@ -35,6 +35,46 @@ def test_exact_selected_companion_and_no_fallback(monkeypatch):
     with pytest.raises(CoreBindingError,match="^unknown$"):
         canonical_message_direct_batch(evaluate,prepared)
 
+def test_prepared_empty_routing_reuses_only_immutable_exact_lexemes(monkeypatch):
+    prepared = fixture_rows()[:3]
+    for author, source in prepared[:2]:
+        author["routing"] = {}
+        source["routing"] = {}
+    prepared[2][0]["routing"] = {"author_id": 0, "author_name": " автор 🚀 ",
+                                  "forum_topic": 1, "is_reply_to_account": True}
+    prepared[2][1]["routing"] = {"reply_to_msg_id": 467, "forum_topic": True}
+    expected = reference(prepared)
+
+    def evaluate(_):
+        raise AssertionError("unexpected legacy ABI")
+
+    captured = []
+    def direct(request_id, packed):
+        captured.append(packed)
+        return {"version":1,"request_id":request_id,"ok":True,
+                "result":[list(pair) for pair in expected]}
+
+    monkeypatch.setitem(sys.modules, "_userio_core",
+                        SimpleNamespace(evaluate=evaluate, evaluate_message_pairs=direct))
+    assert canonical_message_direct_batch(evaluate, prepared) == expected
+    assert len(captured) == 1
+    packed = captured[0]
+    empty = packed[0][2]
+    assert type(empty) is tuple
+    assert empty == ("",) * 9 + (False,) * 3
+    assert all(type(value) is str for value in empty[:9])
+    assert all(type(value) is bool for value in empty[9:])
+    assert all(item is empty for row in packed[:2] for item in row[2:])
+    with pytest.raises(TypeError):
+        empty[0] = "changed"
+    assert packed[2][2] == ("", " автор 🚀 ", "", "", "", "", "", "", "",
+                            False, False, True)
+    assert packed[2][3] == ("", "", "", "", "", "", "467", "", "",
+                            True, False, False)
+    assert packed[2][2] is not empty and packed[2][3] is not empty
+    assert empty == ("",) * 9 + (False,) * 3
+
+
 def test_mixed_scope_refuses_before_native(monkeypatch):
     prepared = fixture_rows()[:2]
     def evaluate(_): raise AssertionError("unexpected legacy ABI")

@@ -17,6 +17,7 @@ _ROUTING_STRINGS = ("author_id", "author_name", "author_username", "author_first
                     "author_last_name", "reply_to_message_id", "reply_to_msg_id",
                     "reply_to_top_id", "thread_id")
 _ROUTING_FLAGS = ("forum_topic", "is_exact_account_mention", "is_reply_to_account")
+_EMPTY_ROUTING_TUPLE = ("",) * len(_ROUTING_STRINGS) + (False,) * len(_ROUTING_FLAGS)
 
 
 def _routing_lexemes(routing):
@@ -113,7 +114,11 @@ def canonical_message_batch(evaluate_many, rows):
 
 def _routing_tuple(routing):
     # The same permissive lexemes as the v1 JSON path, without intermediate
-    # maps. Author and source routing stay independent.
+    # maps. Author and source routing stay independent. The direct prepared
+    # caller has already snapshotted routing into a plain dict; empty routing
+    # contains no per-message value and its tuple is immutable.
+    if type(routing) is dict and not routing:
+        return _EMPTY_ROUTING_TUPLE
     return (tuple(str(routing.get(key) or "") for key in _ROUTING_STRINGS)
             + tuple(routing.get(key) is True for key in _ROUTING_FLAGS))
 
