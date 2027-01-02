@@ -1,4 +1,4 @@
-//! Pure structural counterpart of the existing Python MCP compact display.
+//! Pure structural compaction, based on the existing Python MCP compact display.
 //! No owner, selection, authorization, transport serialization or routing.
 //! Only already-typed JSON values are supported; no parsing/coercion of
 //! arbitrary Python objects, nonfinite numbers or out-of-range integers.
@@ -116,6 +116,12 @@ fn without_repeats(mut row: Map<String, Value>) -> Map<String, Value> {
     {
         row.remove("match_body");
     }
+    for field in ["excerpt", "snippet"] {
+        let body = row.get("body").and_then(Value::as_str);
+        if body.is_some() && row.get(field).and_then(Value::as_str) == body {
+            row.remove(field);
+        }
+    }
     row
 }
 
@@ -206,6 +212,27 @@ mod tests {
             assert!(same(&actual, &case["expected"]), "{}", case["name"]);
             assert!(same(&case["payload"], &before));
         }
+    }
+
+    #[test]
+    fn removes_only_excerpts_and_snippets_that_repeat_body_text() {
+        let payload = serde_json::json!({"ok": true, "results": [
+            {"id": "a", "body": "full 🐈", "excerpt": "full 🐈", "snippet": "full 🐈"},
+            {"id": "b", "body": "long text", "excerpt": "long", "snippet": "long text", "seen": false},
+            {"id": "c", "body": 0, "snippet": 0, "excerpt": "0"},
+            {"id": "d", "snippet": "no body"}
+        ]});
+        let expected = serde_json::json!({"ok": true, "results": [
+            {"id": "a", "body": "full 🐈"},
+            {"id": "b", "body": "long text", "excerpt": "long", "seen": false},
+            {"id": "c", "body": 0, "snippet": 0, "excerpt": "0"},
+            {"id": "d", "snippet": "no body"}
+        ]});
+        assert_eq!(
+            compact_tool_result(Some("userio.fixture"), &payload),
+            Some(expected)
+        );
+        assert_eq!(compact_tool_result(Some("search"), &payload), Some(payload));
     }
 
     #[test]
