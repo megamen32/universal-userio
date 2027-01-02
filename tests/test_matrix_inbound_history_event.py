@@ -39,9 +39,9 @@ def scenario(tmp_path):
                 'callId': calls[-1], 'turns': 1,
                 'cleanup_acknowledged': True, 'local_speech_acknowledged': valid[0]}
 
-    def worker():
+    def worker(reader_factory=None):
         return module.MatrixInboundCallWorker(service, allowed_accounts=(QA_CALLEE,),
-            rtc_auth_url='https://fixture.invalid', reader_factory=lambda *_: Reader(),
+            rtc_auth_url='https://fixture.invalid', reader_factory=reader_factory or (lambda *_: Reader()),
             answers=answer, vault=Vault())
 
     def rows():
@@ -123,6 +123,61 @@ def test_verified_receipt_recovers_after_history_projection_failure(scenario, mo
     assert len(rows()) == 1
     assert worker().poll_once() == 1 and len(calls) == 3
     assert len(rows()) == 1
+
+
+
+def test_pending_history_retries_when_no_call_needs_answer(scenario, monkeypatch, tmp_path):
+    mod, store, service, account, call_, calls, valid, worker, rows = scenario
+    original = service.receive
+    projections = []
+
+    class Reader:
+        def poll(self, cursor):
+            if cursor is None:
+                return [call_], 'joined'
+            if cursor == 'joined':
+                return [dataclasses.replace(call_, device_in_call=True)], 'quiet'
+            return [], 'quiet'
+
+    def fail_once(*args, **kwargs):
+        projections.append(1)
+        if len(projections) == 1:
+            raise RuntimeError('synthetic local insertion failure')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, 'receive', fail_once)
+    w = worker(lambda *_: Reader())
+    assert w.poll_once() == 1 and len(calls) == 1 and rows() == []
+    assert w.poll_once() == 0 and len(calls) == 1
+    assert len(rows()) == 1 and len(projections) == 2
+    event = rows()
+    assert w.poll_once() == 0 and rows() == event
+    assert len(calls) == 1 and len(projections) == 2
+    assert not list(tmp_path.rglob('call.json'))
+
+
+
+def test_pending_history_is_not_replayed_after_account_revoked(scenario, monkeypatch):
+    mod, store, service, account, call_, calls, valid, worker, rows = scenario
+    original = service.receive
+
+    class Reader:
+        def poll(self, cursor):
+            return ([call_] if cursor is None else []), 'quiet'
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('synthetic local insertion failure')
+
+    monkeypatch.setattr(service, 'receive', fail)
+    w = worker(lambda *_: Reader())
+    assert w.poll_once() == 1 and len(calls) == 1 and rows() == []
+    monkeypatch.setattr(service, 'receive', original)
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=0 WHERE id=?", (account,))
+    assert w.poll_once() == 0 and rows() == []
+    with store._connection:
+        store._connection.execute("UPDATE provider_accounts SET enabled=1 WHERE id=?", (account,))
+    assert w.poll_once() == 0 and len(calls) == 1 and rows() == []
 
 
 def test_unverified_receipt_never_projects(scenario):
@@ -271,7 +326,11 @@ def test_pending_projection_does_not_rollback_another_store_transaction(scenario
     def fail(*a, **kw):
         raise RuntimeError('synthetic pre-insert failure')
     monkeypatch.setattr(service, 'receive', fail)
-    assert worker().poll_once() == 1 and rows() == []
+    class Reader:
+        def poll(self, cursor):
+            return ([call_] if cursor is None else []), 'quiet'
+    w = worker(lambda *_: Reader())
+    assert w.poll_once() == 1 and rows() == []
     monkeypatch.setattr(service, 'receive', original)
     semantic_index.initialize(store)
     # This is the real helper used by index_rows, whose caller commits later.
@@ -281,9 +340,9 @@ def test_pending_projection_does_not_rollback_another_store_transaction(scenario
     db = store._connection
     assert db.in_transaction
     assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0] == 1
-    assert worker().poll_once() == 1 and len(calls) == 2 and rows() == []
+    assert w.poll_once() == 0 and len(calls) == 1 and rows() == []
     assert db.in_transaction
     assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0] == 1
     db.commit()
-    assert worker().poll_once() == 1 and len(calls) == 3 and len(rows()) == 1
+    assert w.poll_once() == 0 and len(calls) == 1 and len(rows()) == 1
     assert db.execute('SELECT count(*) FROM search_vector_state_v2').fetchone()[0] == 1
