@@ -1,6 +1,6 @@
 """Matrix provider reader with no UserIO store/UI/MCP dependency."""
 from __future__ import annotations
-import hashlib, json, os, signal, threading, time, urllib.parse, urllib.request, urllib.error
+import hashlib, json, logging, os, signal, threading, time, urllib.parse, urllib.request, urllib.error
 from dataclasses import dataclass
 from typing import Any
 
@@ -96,7 +96,7 @@ class MatrixReader:
         nxt=data.get('next_batch'); rooms=data.get('rooms',{}).get('join',{})
         if not isinstance(nxt,str) or not isinstance(rooms,dict): raise RuntimeError('invalid Matrix sync response')
         if cursor is None: return [],nxt
-        out=[];native_consumed=0;budget={'calls':0,'deadline':time.monotonic()+45}
+        out=[];native_consumed=0;duplicate_events=0;budget={'calls':0,'deadline':time.monotonic()+45}
         for room_id,room in rooms.items():
             if (room_id not in self.room_ids and '*' not in self.room_ids) or not isinstance(room,dict): continue
             timeline=room.get('timeline',{})
@@ -108,8 +108,9 @@ class MatrixReader:
                 events=self._gap(room_id,timeline.get('prev_batch'),cursor,limit-used,budget)+events
             if self.projection_evaluator is not None:
                 from ..matrix_yandex_projection import matrix_project_room
-                rows,consumed=matrix_project_room(self.projection_evaluator,room_id=room_id,events=events,
+                rows,consumed,duplicates=matrix_project_room(self.projection_evaluator,room_id=room_id,events=events,
                     own_sender=self.own_user_id,include_own=self.include_own,limit=limit-native_consumed)
+                duplicate_events += duplicates
                 native_consumed += consumed
                 out.extend(MatrixMessage(**row) for row in rows)
                 continue
@@ -117,7 +118,9 @@ class MatrixReader:
             for ev in events:
                 if not isinstance(ev,dict):continue
                 event_id=ev.get('event_id')
-                if event_id and event_id in seen:continue
+                if event_id and event_id in seen:
+                    duplicate_events += 1
+                    continue
                 if event_id:seen.add(event_id)
                 if not isinstance(ev,dict) or ev.get('type')!='m.room.message' or (ev.get('sender')==self.own_user_id and not self.include_own): continue
                 timestamp=float(ev.get('origin_server_ts') or 0) / 1000
@@ -138,4 +141,7 @@ class MatrixReader:
                 if c.get('msgtype')!='m.text' or not isinstance(c.get('body'),str): continue
                 if len(out)>=limit: raise RuntimeError('Matrix batch exceeds limit')
                 out.append(MatrixMessage(room_id,str(ev.get('event_id') or ''),str(ev.get('sender') or ''),c['body'],timestamp,direction))
+        if duplicate_events:
+            logging.getLogger(__name__).warning(
+                "Matrix projection skipped reason=duplicate_event_id count=%d", duplicate_events)
         return [m for m in out if m.event_id and m.sender],nxt

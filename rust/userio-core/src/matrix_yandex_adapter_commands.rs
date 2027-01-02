@@ -72,7 +72,11 @@ pub(crate) fn matrix_project_room(input: &Value) -> Result<Value, &'static str> 
             matrix::Direction::Incoming => "incoming", matrix::Direction::Outgoing => "outgoing"
         },
     })).collect();
-    Ok(json!({"messages":messages,"consumed":projection.consumed}))
+    let mut result = json!({"messages":messages,"consumed":projection.consumed});
+    if projection.duplicate_events != 0 {
+        result["duplicate_events"] = json!(projection.duplicate_events);
+    }
+    Ok(result)
 }
 
 fn yandex_message(value: &Value) -> Result<yandex::NativeMessage<'_>, &'static str> {

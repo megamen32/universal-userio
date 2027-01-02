@@ -411,12 +411,15 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
         if (message.body == '[Voice message]' and prior['body'] != '[Voice message]'):
+            logging.getLogger(__name__).warning(
+                "Telegram ingress skipped reason=voice_placeholder_would_replace_transcript")
             return {'conversation_id': cid, 'accepted': False, 'draft': None,
                     'account_id': account, 'message_id': prior['message_id']}
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
             # A newer version of this exact owned message is durable.
             # Acknowledge the queued older delivery without rewriting the edit,
             # attachments, read marks, workspace events or conversation state.
+            logging.getLogger(__name__).warning("Telegram ingress skipped reason=superseded_native_delivery")
             return {'conversation_id': cid, 'accepted': False, 'draft': None,
                     'account_id': account, 'message_id': message.message_id}
     conversation_id, accepted = service.receive(message, route_id=payload['route_id'], user_id=user,
