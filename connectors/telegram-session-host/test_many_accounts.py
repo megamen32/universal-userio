@@ -139,6 +139,9 @@ def test_discovery_isolates_readers_drafts_and_consumer_keys(tmp_path, monkeypat
             req = dict(version=1, request_id='same-draft:1', account_ref=ref, operation='reply',
                        input=dict(kind='draft', peer_ref='42', conversation_id='room',
                                   text='fixture', attachments=[]))
+            other_ref = 'telegram:22' if account == '11' else 'telegram:11'
+            wrong = bound.execute(dict(req, account_ref=other_ref))
+            assert wrong['error'] == {'code': 'unknown', 'effect': 'none'}
             assert bound.execute(req)['result']['message_ref'] == account
             assert bound.execute(req)['result']['message_ref'] == account
             feed = bound.execute(dict(req, operation='account_events', input={'after': 0}))['result']

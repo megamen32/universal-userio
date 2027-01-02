@@ -403,12 +403,15 @@ def main() -> None:
             maintenance.run_if_due()
             self.RequestHandlerClass.max_connections.expire()
 
+    # One sender for the UI-configured webhook and MCP Events subscriptions, shared with the HTTP handler.
+    from .webhooks import WebhookDeliveryWorker
+    webhook_delivery = WebhookDeliveryWorker(service._store)
     server = UserIOHTTPServer(
         (environment.get("USERIO_HOST", "127.0.0.1"), int(environment.get("USERIO_PORT", "18093"))),
         handler(
             service, token=token, vkid_app_id=environment.get("USERIO_VKID_APP_ID", ""),
             trusted_proxy_token=environment.get("USERIO_TRUSTED_PROXY_TOKEN", ""),
-            runtime_identity=runtime_identity,
+            runtime_identity=runtime_identity, webhook_delivery=webhook_delivery,
         ),
     )
     # New interactive connections are user-scoped and do not share systemd
@@ -442,8 +445,6 @@ def main() -> None:
     if voice_plan.question_phone_drain:
         from .question_phone_gateway import install as install_question_phone
         install_question_phone(service, environment)
-    from .webhooks import WebhookDeliveryWorker
-    webhook_delivery = WebhookDeliveryWorker(service._store)
     webhook_delivery.start()
     # A backend restart must not abandon a recording the worker is still making.
     if voice_plan.telemost_recorder:
@@ -452,6 +453,11 @@ def main() -> None:
             meetings_for(service).resume()
         except Exception:
             pass
+    # Matrix can recover owned spools and clear stale recorder membership,
+    # but must never rejoin a room on startup.
+    from .matrix_meetings import ROOT as matrix_recording_root, meetings_for as matrix_meetings_for
+    if matrix_recording_root.is_dir():
+        matrix_meetings_for(service).resume()
     # SIGTERM stops accepting; serve_forever returns and running requests get a
     # bounded drain. A send still running after it stays durably "sending",
     # which reconciliation resolves as unknown and never resends.

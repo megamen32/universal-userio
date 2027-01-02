@@ -1,7 +1,7 @@
 {
 "masks": [null, 0, 1, 2, 3, 4, 5, 6, 7],
-"read_only_tools": ["fetch", "search", "userio.accounts.list", "userio.calls.dion.get", "userio.calls.matrix.get", "userio.calls.telegram.get", "userio.channels.download", "userio.channels.export", "userio.channels.list", "userio.channels.read", "userio.channels.search", "userio.conversation.get", "userio.inbox.list_new", "userio.meetings.telemost.get", "userio.messenger.account_read", "userio.messenger.capabilities", "userio.messenger.events", "userio.messenger.forum_topics.list", "userio.messenger.get", "userio.messenger.has_contacted", "userio.messenger.history", "userio.messenger.media", "userio.messenger.resolve", "userio.workspace.claim_log", "userio.workspace.exclusions.list", "userio.workspace.policy.chats.list", "userio.workspace.policy.evaluate", "userio.workspace.policy.get", "userio.workspace.poll", "userio.workspace.triage.get"],
-"meeting_recording_tools": ["userio.meetings.telemost.get", "userio.meetings.telemost.start", "userio.meetings.telemost.stop"],
+"read_only_tools": ["fetch", "search", "userio.accounts.list", "userio.calls.dion.get", "userio.calls.matrix.get", "userio.calls.telegram.get", "userio.channels.download", "userio.channels.export", "userio.channels.list", "userio.channels.read", "userio.channels.search", "userio.conversation.get", "userio.inbox.list_new", "userio.meetings.matrix.get", "userio.meetings.telemost.get", "userio.messenger.account_read", "userio.messenger.capabilities", "userio.messenger.events", "userio.messenger.forum_topics.list", "userio.messenger.get", "userio.messenger.has_contacted", "userio.messenger.history", "userio.messenger.media", "userio.messenger.resolve", "userio.workspace.claim_log", "userio.workspace.exclusions.list", "userio.workspace.policy.chats.list", "userio.workspace.policy.evaluate", "userio.workspace.policy.get", "userio.workspace.poll", "userio.workspace.triage.get"],
+"meeting_recording_tools": ["userio.meetings.matrix.get", "userio.meetings.matrix.start", "userio.meetings.matrix.stop", "userio.meetings.telemost.get", "userio.meetings.telemost.start", "userio.meetings.telemost.stop"],
 "http": {
 "GetOuter": [
 ["/mcp",[null,null,null,null,null,null,null,null,null]],
@@ -166,6 +166,9 @@
 ["userio.channels.search",[null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only",null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only"]],
 ["userio.conversation.get",[null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only",null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only"]],
 ["userio.inbox.list_new",[null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only",null,"meeting_recording_scope_only","messenger_scope_only","meeting_recording_scope_only"]],
+["userio.meetings.matrix.get",[null,null,"messenger_scope_only","messenger_scope_only",null,null,"messenger_scope_only","messenger_scope_only"]],
+["userio.meetings.matrix.start",[null,null,"messenger_scope_only","messenger_scope_only","read_only_token","read_only_token","messenger_scope_only","messenger_scope_only"]],
+["userio.meetings.matrix.stop",[null,null,"messenger_scope_only","messenger_scope_only","read_only_token","read_only_token","messenger_scope_only","messenger_scope_only"]],
 ["userio.meetings.telemost.get",[null,null,"messenger_scope_only","messenger_scope_only",null,null,"messenger_scope_only","messenger_scope_only"]],
 ["userio.meetings.telemost.start",[null,null,"messenger_scope_only","messenger_scope_only","read_only_token","read_only_token","messenger_scope_only","messenger_scope_only"]],
 ["userio.meetings.telemost.stop",[null,null,"messenger_scope_only","messenger_scope_only","read_only_token","read_only_token","messenger_scope_only","messenger_scope_only"]],

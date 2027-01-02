@@ -88,6 +88,34 @@ fn id(v: &V) -> Result<i64> {
         .context("message id")
 }
 
+/// The runtime has already selected and authenticated one account. A different
+/// account_ref cannot be rerouted through its token and never reaches the host.
+fn account_route_refusal(account: &str, input: &V) -> Option<V> {
+    (input["account_ref"].as_str() != Some(account)).then(|| {
+        json!({"version":1,"request_id":input["request_id"],"ok":false,
+               "error":{"code":"unknown","effect":"none"}})
+    })
+}
+
+#[test]
+fn account_routes_refuse_another_or_missing_ref_before_execution() {
+    for (input, rejected) in [
+        (json!({"account_ref":"telegram:1","request_id":"d"}), false),
+        (json!({"account_ref":"telegram:2","request_id":"d"}), true),
+        (json!({"request_id":"d"}), true),
+    ] {
+        let result = account_route_refusal("telegram:1", &input);
+        assert_eq!(result.is_some(), rejected);
+        if let Some(result) = result {
+            assert_eq!(
+                result,
+                json!({"version":1,"request_id":"d","ok":false,
+                                      "error":{"code":"unknown","effect":"none"}})
+            );
+        }
+    }
+}
+
 impl AccountApp {
     fn refresh(&self, stale: Option<&V>) -> Result<V> {
         let mut g = self.grant.lock().unwrap();
@@ -324,6 +352,10 @@ impl AccountApp {
 
     /// The connector contract of this one account; `path` is relative to its base URL.
     fn answer(&self, req: &mut Request, path: &str) -> (u16, V) {
+        self.answer_with_route(req, path, false)
+    }
+
+    fn answer_with_route(&self, req: &mut Request, path: &str, routed: bool) -> (u16, V) {
         if !req
             .headers()
             .iter()
@@ -337,16 +369,15 @@ impl AccountApp {
                 Ok(g) => (200, json!({"version":1,"capabilities":self.offers(&g)})),
                 Err(_) => (503, V::Null),
             }
-        } else if req.method() == &Method::Post
-            && path == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= media::REQUEST)
-        {
-            let _turn = (req.body_length() > Some(media::SMALL))
-                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
-            (
-                200,
-                self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
-            )
+        } else if req.method() == &Method::Post && path == "/v1/execute" {
+            media::execute_body(req, |input| {
+                let response = if routed {
+                    account_route_refusal(&self.account, &input)
+                } else {
+                    None
+                };
+                (200, response.unwrap_or_else(|| self.execute(input)))
+            })
         } else {
             (404, V::Null)
         }

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any, TextIO
 from collections import defaultdict, deque
 from threading import Condition
+from typing import Any, TextIO
 
 from .contracts import UserPrincipal
 from .mcp_compaction import COMPACTION_NOTE, compact_tool_result
+from .mcp_events import EVENTS_METHODS, EventSubscriptions, EventsError, advertised
 from .mcp_surface import TOOL_SPECS, UserIOMcpSurface
 from .mcp_annotations import tool_annotations
 from .error_formatting import format_tool_error, result_validation_fault, validate_tool_arguments
@@ -26,6 +27,8 @@ _INSTRUCTIONS = (
 
 
 class ResourceSubscriptionHub:
+    """Compatibility notifications for legacy HTTP MCP resource subscriptions."""
+
     def __init__(self) -> None:
         self._condition = Condition()
         self._subscriptions: dict[str, set[str]] = defaultdict(set)
@@ -56,9 +59,12 @@ class ResourceSubscriptionHub:
                 self._condition.wait(timeout)
             return self._events[user_id].popleft() if self._events[user_id] else None
 
+
 # REMOVE_AFTER 2027-03-21: replace old Python MCP JSON-RPC dispatch envelope after Rust protocol/schema/notification parity.
 def json_rpc_response(
-    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None, subscription_hub: ResourceSubscriptionHub | None = None,
+    surface: UserIOMcpSurface, request: Any, *, principal: UserPrincipal | None = None,
+    events: EventSubscriptions | None = None,
+    subscription_hub: ResourceSubscriptionHub | None = None,
     compact: bool = True,
 ) -> dict[str, Any] | None:
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
@@ -98,6 +104,8 @@ def json_rpc_response(
                 "capabilities": {
                     **({"tools": {}} if can_read else {}),
                     **({"resources": {}} if can_read else {}),
+                    # Advertised only for a principal that may use it: capabilities are not permissions.
+                    **(advertised(surface._store, principal) if events is not None else {}),
                 },
                 "_meta": {"io.modelcontextprotocol/serverInfo": _SERVER_INFO},
                 "instructions": _INSTRUCTIONS,
@@ -110,16 +118,20 @@ def json_rpc_response(
             # server/discover plus per-request _meta, so never claim it here.
             protocol = "2024-11-05"
             can_read = principal is None or surface._store.capability_enabled("read", user_id=principal.user_id)
-            can_subscribe = principal is None or (
-                can_read and not principal.hidden_chats
-                and surface._store.capability_enabled("subscribe", user_id=principal.user_id))
+            can_subscribe = (
+                principal is not None and subscription_hub is not None and can_read
+                and not principal.hidden_chats
+                and surface._store.capability_enabled("subscribe", user_id=principal.user_id)
+            )
             result = {
                 "protocolVersion": protocol,
                 "serverInfo": _SERVER_INFO,
                 "instructions": _INSTRUCTIONS,
                 "capabilities": {
                     "tools": {"listChanged": False},
+                    # Legacy resource notifications are available only when an HTTP hub is wired.
                     "resources": {"subscribe": can_subscribe, "listChanged": False},
+                    **(advertised(surface._store, principal) if events is not None else {}),
                 },
             }
         elif method in {"tools/list", "tools/call"}:
@@ -178,15 +190,21 @@ def json_rpc_response(
             if not isinstance(uri, str) or not uri:
                 return _error(request_id, -32602, "uri is required")
             result = surface.read_resource(uri, principal=principal)
+        elif method in EVENTS_METHODS:
+            # A server without the extension answers -32601 (spec); stdio never gets one.
+            if events is None:
+                return _error(request_id, -32601, "Method not found")
+            result = events.dispatch(method, params, principal)
         elif method in {"resources/subscribe", "resources/unsubscribe"}:
-            if modern:
+            # Keep pre-extension notifications for configured legacy HTTP clients only.
+            if modern or subscription_hub is None:
                 return _error(request_id, -32601, "Method not found")
             uri = params.get("uri")
             if not isinstance(uri, str) or not uri:
                 return _error(request_id, -32602, "uri is required")
             if uri != "userio://inbox/unread":
                 return _error(request_id, -32602, "resource is not subscribable")
-            if principal is None or subscription_hub is None:
+            if principal is None:
                 return _error(request_id, -32603, "subscriptions unavailable")
             if not surface._store.capability_enabled("read", user_id=principal.user_id):
                 return _error(request_id, -32003, "read capability disabled")
@@ -203,6 +221,8 @@ def json_rpc_response(
             result = {}
         else:
             return _error(request_id, -32601, "Method not found")
+    except EventsError as error:
+        return _error(request_id, error.code, error.message, error.data)
     except PermissionError as error:
         return _error(request_id, -32003, str(error))
     except KeyError as error:

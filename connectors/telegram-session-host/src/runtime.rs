@@ -50,7 +50,7 @@ fn dispatch(app: Arc<AccountApp>, mut req: Request, path: String) {
     };
     thread::spawn(move || {
         let _place = place;
-        let (status, body) = app.answer(&mut req, &path);
+        let (status, body) = app.answer_with_route(&mut req, &path, true);
         reply(req, status, body);
     });
 }

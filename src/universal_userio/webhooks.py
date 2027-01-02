@@ -19,11 +19,12 @@ from .account_connections import ConnectorSecrets, public_hostname
 
 log = logging.getLogger("userio.webhooks")
 _MAX_BODY = 128 * 1024
+_MAX_REPLY = 16 * 1024
 _POLL_SECONDS = 3.0
 
 
-def validate_webhook_url(value: str) -> str:
-    """Accept public HTTPS endpoints only; no userinfo, query or redirects."""
+def normalize_webhook_url(value: str) -> str:
+    """Syntax only: public HTTPS endpoint shape; no userinfo, query or fragment."""
     url = str(value or "").strip()
     parsed = urlsplit(url)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
@@ -31,8 +32,48 @@ def validate_webhook_url(value: str) -> str:
             or (parsed.path and not parsed.path.startswith("/")) or len(url) > 2048):
         raise ValueError("Введите публичный HTTPS-адрес без логина, пароля и параметров URL")
     host = parsed.hostname.lower().rstrip(".")
-    public_hostname(host)
     return "https://" + host + (parsed.path or "/")
+
+
+def validate_webhook_url(value: str) -> str:
+    """normalize_webhook_url plus a DNS check that every resolved address is public."""
+    url = normalize_webhook_url(value)
+    public_hostname(urlsplit(url).hostname)
+    return url
+
+
+class Reply(int):
+    """An HTTP status that keeps the response body, for callers that must read an echo."""
+
+    def __new__(cls, status: int, body: bytes = b"") -> "Reply":
+        reply = super().__new__(cls, int(status))
+        reply.body = bytes(body)
+        return reply
+
+
+class EndpointError(OSError):
+    """A callback failure typed by a safe category; it never carries endpoint output."""
+
+    def __init__(self, reason: str, *, retryable: bool = True) -> None:
+        super().__init__(reason)
+        self.reason, self.retryable = reason, retryable
+
+
+def endpoint_failure(error: BaseException) -> EndpointError:
+    if isinstance(error, EndpointError):
+        return error
+    if isinstance(error, ssl.SSLError):
+        return EndpointError("tls_error")
+    if isinstance(error, TimeoutError):
+        return EndpointError("timeout")
+    return EndpointError("connection_refused")
+
+
+def http_failure(status: int) -> EndpointError:
+    """A non-2xx callback answer; 410 and 413 must not be retried (MCP Events spec)."""
+    if status in (410, 413):
+        return EndpointError("http_4xx", retryable=False)
+    return EndpointError("http_4xx" if 300 <= status < 500 else "http_5xx")
 
 
 def sign_payload(body: bytes, secret: str, *, event_id: str, timestamp: int | None = None,
@@ -62,14 +103,14 @@ def _public_addresses(host: str) -> list[tuple[int, int, int, tuple[Any, ...]]]:
     return addresses
 
 
-def https_post(url: str, body: bytes, headers: Mapping[str, str], *, timeout: float = 8.0) -> int:
+def https_post(url: str, body: bytes, headers: Mapping[str, str], *, timeout: float = 8.0) -> Reply:
     """Post to one DNS-pinned public IP while preserving TLS hostname checks."""
     if len(body) > _MAX_BODY:
         raise ValueError("Webhook payload is too large")
     parsed = urlsplit(validate_webhook_url(url))
     host = str(parsed.hostname)
     target = parsed.path or "/"
-    last_error: OSError | None = None
+    last_error: EndpointError | None = None
     for family, kind, proto, _canon, address in _public_addresses(host):
         raw = socket.socket(family, kind, proto)
         try:
@@ -80,16 +121,16 @@ def https_post(url: str, body: bytes, headers: Mapping[str, str], *, timeout: fl
             conn.sock = secure
             conn.request("POST", target, body=body, headers=dict(headers))
             response = conn.getresponse()
-            response.read(4096)
+            reply = response.read(_MAX_REPLY)
             status = int(response.status)
             conn.close()
-            return status
+            return Reply(status, reply)
         except (OSError, http.client.HTTPException) as error:
-            last_error = OSError(type(error).__name__)
+            last_error = endpoint_failure(error)
             raw.close()
     if last_error is not None:
         raise last_error
-    raise OSError("Webhook endpoint is unavailable")
+    raise EndpointError("connection_refused")
 
 
 def _bounded_text(value: object, limit: int = 8000) -> tuple[str, bool]:
@@ -111,6 +152,9 @@ class WebhookDeliveryWorker:
         self.clock = clock
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
+        # One sender for the UI-configured webhook and for MCP Events subscriptions.
+        from .mcp_events import EventSubscriptions
+        self.events = EventSubscriptions(store, sender=self.sender, clock=clock, vault=self.vault)
 
     def start(self) -> None:
         if self.thread is not None and self.thread.is_alive():
@@ -178,7 +222,7 @@ class WebhookDeliveryWorker:
                 if not 200 <= status < 300:
                     raise RuntimeError("receiver returned HTTP " + str(status))
             except Exception as error:
-                log.warning("Webhook delivery failed for one UserIO event (%s)", type(error).__name__)
+                log.warning("Webhook delivery failed for one UserIO event (%s)", getattr(error, "reason", None) or type(error).__name__)
                 self.store.record_webhook_failure(
                     user_id=user_id, message="Webhook недоступен; событие будет повторено",
                     retry_at=self.clock(),
@@ -186,7 +230,7 @@ class WebhookDeliveryWorker:
                 continue
             self.store.advance_webhook_cursor(user_id=user_id, cursor=seq, head=seq, delivered=True)
             delivered += 1
-        return delivered
+        return delivered + self.events.deliver_due()
 
 
 def test_payload(*, event_id: str | None = None) -> dict[str, object]:
