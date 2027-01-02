@@ -35,7 +35,14 @@ def _offenders():
         pull_request = triggers['pull_request'] if isinstance(triggers, dict) else None
         closes = 'closed' in ((pull_request or {}).get('types') or [])
         concurrency = workflow.get('concurrency') or {}
-        if concurrency.get('group') != (CLOSING_GROUP if closes else GROUP) or concurrency.get('cancel-in-progress') != CANCEL:
+        expected_group = CLOSING_GROUP if closes else GROUP
+        if path.name == 'integration-ci.yml':
+            # Integration and PRs have separate groups, and each PR still
+            # cancels only its own superseded runs.
+            expected_group = ("${{ github.ref == 'refs/heads/integration' && "
+                              "format('project-integration-{0}', github.repository) || "
+                              "format('project-ci-{0}', github.ref) }}")
+        if concurrency.get('group') != expected_group or concurrency.get('cancel-in-progress') != CANCEL:
             offenders.append(path.name)
     return offenders
 
@@ -56,10 +63,11 @@ def test_workflow_push_checks_are_main_only_when_pr_checks_exist():
             continue
         push = triggers['push']
         branches = push.get('branches') if isinstance(push, dict) else None
-        if branches != ['main']:
+        expected = ['integration'] if path.name == 'integration-ci.yml' else ['main']
+        if branches != expected:
             offenders.append(path.name)
     assert not offenders, (
-        'workflows with pull_request checks must restrict push checks to main: '
+        'workflows with pull_request checks must restrict push checks to main (or the standing integration wrapper to integration): '
         f'{offenders}'
     )
 
