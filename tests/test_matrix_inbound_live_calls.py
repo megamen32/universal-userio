@@ -1,5 +1,6 @@
 """Inbound Matrix calls are decided from live Matrix state, with no receipt guard."""
 import json
+from pathlib import Path
 
 from test_matrix_inbound_calls import load, call, OWN
 
@@ -69,25 +70,53 @@ def test_reader_resolved_device_is_passed_to_the_answer_transport():
     assert harness.sent[0]["identity"]["device_id"] == "RESOLVED_DEVICE"
 
 
-def test_answering_twice_and_right_after_restart_keeps_no_receipt_file(tmp_path):
+
+def _watch_legacy_receipt_root(module, monkeypatch, tmp_path):
+    # Old worker's actual default. Redirect before it can touch host files
+    # and remember every attempt to construct a path under that root.
+    legacy = Path("/var/lib/universal-userio/matrix-calls")
+    isolated = tmp_path / "legacy-receipts"
+    accessed = []
+
+    def watched_path(*args, **kwargs):
+        path = Path(*args, **kwargs)
+        if path == legacy or legacy in path.parents:
+            accessed.append(path)
+            return isolated / path.relative_to(legacy)
+        return path
+
+    monkeypatch.setattr(module, "Path", watched_path)
+    return isolated, accessed
+
+
+def test_answering_twice_and_right_after_restart_keeps_no_receipt_file(tmp_path, monkeypatch):
     module = load()
     fixture = call(module)
+    root, accessed = _watch_legacy_receipt_root(module, monkeypatch, tmp_path)
     harness = _InboundHarness(module, [fixture])
+    worker = harness.worker()
+    assert worker.poll_once() == 1
+    assert worker.poll_once() == 1
     assert harness.worker().poll_once() == 1
-    assert harness.worker().poll_once() == 1
-    assert len(harness.sent) == 2
-    assert not list(tmp_path.rglob("call.json"))
+    assert len(harness.sent) == 3
+    assert not accessed
+    assert not root.exists()
 
 
-def test_a_previous_receipt_folder_does_not_refuse_a_live_call(tmp_path):
+def test_a_previous_receipt_folder_does_not_refuse_a_live_call(tmp_path, monkeypatch):
     module = load()
     fixture = call(module)
-    folder = tmp_path / fixture.receipt_id("matrix:1")
-    folder.mkdir()
-    (folder / "call.json").write_text(json.dumps({"status": "sent", "answered": True}))
+    root, accessed = _watch_legacy_receipt_root(module, monkeypatch, tmp_path)
+    folder = root / fixture.receipt_id("matrix:1")
+    folder.mkdir(parents=True)
+    receipt = folder / "call.json"
+    previous = json.dumps({"status": "sent", "answered": True})
+    receipt.write_text(previous)
     harness = _InboundHarness(module, [fixture])
     assert harness.worker().poll_once() == 1
     assert len(harness.sent) == 1
+    assert not accessed
+    assert receipt.read_text() == previous
 
 
 def test_a_live_own_device_membership_prevents_double_answer():
