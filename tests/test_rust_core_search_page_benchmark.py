@@ -176,6 +176,15 @@ def test_page_search_parity_and_diagnostic_medians(monkeypatch, capsys):
     pages = make_pages()
     expected, cache = row_scores(pages)
     assert row_scores(pages, selected)[0] == expected
+    from universal_userio.search import _selected_query_native_fuzzy_score
+
+    score_memo = _selected_query_native_fuzzy_score(selected)
+    assert score_memo is not None
+    assert _selected_query_native_fuzzy_score(lambda raw: selected(raw)) is None
+    assert [
+        (row_id, _fuzzy_score(TOKENS, text, text.split(), evaluator=selected, native_score=score_memo))
+        for page in pages for row_id, text in eligible(page)
+    ] == expected
     assert diagnostic_batch_scores(pages, companion) == expected
 
     cases = (
@@ -191,3 +200,54 @@ def test_page_search_parity_and_diagnostic_medians(monkeypatch, capsys):
         print("fuzzy page timings " + " ".join(
             f"{name}={middle:.3f}ms[{low:.3f},{high:.3f}]"
             for name, (middle, low, high) in results.items()))
+
+
+def test_query_memo_reuses_only_complete_validated_payloads_and_fixed_evaluator():
+    from universal_userio.search import _query_native_fuzzy_score
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request["input"])
+        # Deterministic output fixture; compiled scorer parity is tested separately.
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": 1}}).encode()
+
+    memo = _query_native_fuzzy_score(evaluate)
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert len(calls) == 1
+    # Include token order, exact flags, and candidate payload in the key.
+    assert memo(evaluate, ("beta", "alpha"), (True, False), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, False), ("alpah",)) == 1
+    assert memo(evaluate, ("alpha", "beta"), (False, True), ("alpaa",)) == 1
+    assert len(calls) == 4
+    with pytest.raises(CoreBindingError):
+        memo(lambda _: b"", ("alpha", "beta"), (False, True), ("alpah",))
+    # A new query receives a fresh memo, even for the same selected evaluator.
+    second = _query_native_fuzzy_score(evaluate)
+    assert second(evaluate, ("alpha", "beta"), (False, True), ("alpah",)) == 1
+    assert len(calls) == 5
+
+
+def test_query_memo_never_caches_failed_response_and_bypasses_large_keys():
+    from universal_userio.search import _query_native_fuzzy_score
+    calls = []
+
+    def evaluate(raw):
+        request = json.loads(raw)
+        calls.append(request)
+        return json.dumps({"version": 1, "request_id": request["request_id"],
+                           "ok": True, "result": {"score": 0 if len(calls) == 1 else 1}}).encode()
+
+    memo = _query_native_fuzzy_score(evaluate)
+    args = (("alpha",), (False,), ("alpah",))
+    with pytest.raises(CoreBindingError):
+        memo(evaluate, *args)
+    assert memo(evaluate, *args) == 1
+    assert memo(evaluate, *args) == 1
+    assert len(calls) == 2
+    large = tuple(f"a{i:04d}" for i in range(65))
+    assert memo(evaluate, ("alpha",), (False,), large) == 1
+    assert memo(evaluate, ("alpha",), (False,), large) == 1
+    assert len(calls) == 4
