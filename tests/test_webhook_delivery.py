@@ -64,6 +64,13 @@ class Store:
     def record_webhook_failure(self, *, user_id, message, retry_at):
         self.failures.append((message, retry_at))
 
+    # MCP Events subscriptions: none in these fixtures, so the worker's pass is empty.
+    def lapsed_event_subscriptions(self, *, now):
+        return []
+
+    def due_event_subscriptions(self, *, now):
+        return []
+
 
 class Vault:
     def __init__(self, user_id="owner"):

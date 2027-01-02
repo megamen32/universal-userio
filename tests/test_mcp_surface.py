@@ -7,7 +7,6 @@ import pytest
 
 from universal_userio.contracts import ChannelFile, InboxMessage
 from universal_userio.adapters import TelegramChannelAdapter
-from universal_userio.mcp_http import McpHttpEndpoint
 from universal_userio.mcp_surface import UserIOMcpSurface
 from universal_userio.mcp_transport import StdioJsonRpcTransport
 from universal_userio.mcp_transport import json_rpc_response
@@ -262,28 +261,6 @@ def test_channels_search_returns_conversations_in_chats_for_reading(tmp_path, qu
         "channel": "telegram", "chat_id": found["chats"][0]["id"],
     })
     assert history["chat"]["messages"][0]["body"] == "Нужная переписка"
-
-
-def test_http_mcp_stream_emits_ready_before_waiting_for_updates(
-    tmp_path, monkeypatch
-) -> None:
-    store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
-    endpoint = McpHttpEndpoint(
-        UserIOMcpSurface(store, UserIOService(store, Generator(), Outbox()))
-    )
-    monkeypatch.setattr(
-        endpoint._subscriptions,
-        "wait",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("wait happened before ready was consumed")
-        ),
-    )
-    stream = endpoint.event_stream(store.owner())
-
-    ready = next(stream)
-
-    assert b'"method":"userio/ready"' in ready
-    stream.close()
 
 
 @pytest.mark.parametrize("field,value", [
@@ -598,21 +575,18 @@ def test_stdio_mcp_latest_serves_discovery_and_tool_call(tmp_path) -> None:
     assert results[0]["supportedVersions"] == ["2026-07-28"]
     assert results[1]["resultType"] == "complete"
     assert results[1]["structuredContent"]["chats"] == []
-def test_mcp2_resource_subscription_receives_update(tmp_path) -> None:
-    from universal_userio.mcp_transport import ResourceSubscriptionHub, json_rpc_response
+def test_resource_subscription_is_gone_and_stdio_offers_no_events(tmp_path) -> None:
+    from universal_userio.mcp_transport import json_rpc_response
     from universal_userio.contracts import UserPrincipal
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
-    service = UserIOService(store, Generator(), Outbox())
-    surface = UserIOMcpSurface(store, service)
-    hub = ResourceSubscriptionHub()
+    surface = UserIOMcpSurface(store, UserIOService(store, Generator(), Outbox()))
     principal = UserPrincipal(store.default_user_id, "owner", "owner")
-    subscribed = json_rpc_response(surface, {"jsonrpc":"2.0","id":1,"method":"resources/subscribe","params":{"uri":"userio://inbox/unread"}}, principal=principal, subscription_hub=hub)
-    assert subscribed["result"] == {}
-    service.add_inbound_listener(lambda user_id, _cid, _msg: hub.publish(user_id, "userio://inbox/unread"))
-    service.receive(InboxMessage("telegram","sub-1","anna","wake me",1.0), route_id="telegram")
-    event = hub.wait(store.default_user_id, timeout=0.1)
-    assert event["method"] == "notifications/resources/updated"
-    assert event["params"]["uri"] == "userio://inbox/unread"
+    init = json_rpc_response(surface, {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}, principal=principal)
+    assert init["result"]["capabilities"]["resources"] == {"subscribe": False, "listChanged": False}
+    assert "events" not in init["result"]["capabilities"]
+    for method in ("resources/subscribe", "resources/unsubscribe", "events/list", "events/poll"):
+        response = json_rpc_response(surface, {"jsonrpc":"2.0","id":1,"method":method,"params":{"uri":"userio://inbox/unread"}}, principal=principal)
+        assert response["error"]["code"] == -32601, method
 
 
 def test_send_tool_visibility_is_per_user(tmp_path) -> None:
@@ -628,27 +602,13 @@ def test_send_tool_visibility_is_per_user(tmp_path) -> None:
     assert "userio.messages.send" not in reader_tools
 
 
-def test_mcp2_resource_unsubscribe_stops_updates(tmp_path) -> None:
-    from universal_userio.mcp_transport import ResourceSubscriptionHub, json_rpc_response
-    from universal_userio.contracts import UserPrincipal
-    store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
-    surface = UserIOMcpSurface(store, UserIOService(store, Generator(), Outbox()))
-    hub = ResourceSubscriptionHub()
-    principal = UserPrincipal(store.default_user_id, "owner", "owner")
-    for method in ("resources/subscribe", "resources/unsubscribe"):
-        response = json_rpc_response(surface, {"jsonrpc":"2.0","id":1,"method":method,"params":{"uri":"userio://inbox/unread"}}, principal=principal, subscription_hub=hub)
-        assert response["result"] == {}
-    hub.publish(store.default_user_id, "userio://inbox/unread")
-    assert hub.wait(store.default_user_id, timeout=0.01) is None
-
-
 def test_mcp_user_capabilities_filter_tools_resources_and_subscribe(tmp_path) -> None:
-    from universal_userio.mcp_transport import ResourceSubscriptionHub, json_rpc_response
+    from universal_userio.mcp_events import EventSubscriptions
+    from universal_userio.mcp_transport import json_rpc_response
     store = SQLiteUserIOStore(tmp_path / "userio.sqlite3")
     service = UserIOService(store, Generator(), Outbox())
     user, _ = store.create_user("limited_user", "limited-password")
     surface = UserIOMcpSurface(store, service)
-    hub = ResourceSubscriptionHub()
 
     store.set_user_capability("download", False, user_id=user.user_id)
     store.set_user_capability("send", False, user_id=user.user_id)
@@ -684,16 +644,22 @@ def test_mcp_user_capabilities_filter_tools_resources_and_subscribe(tmp_path) ->
         }
 
     store.set_user_capability("subscribe", False, user_id=user.user_id)
+    events = EventSubscriptions(store)
     init = json_rpc_response(surface, {
         "jsonrpc":"2.0", "id":1, "method":"initialize",
         "params":{"protocolVersion":"2026-07-28"},
-    }, principal=user, subscription_hub=hub)
+    }, principal=user, events=events)
     assert init["result"]["capabilities"]["resources"]["subscribe"] is False
+    assert "events" not in init["result"]["capabilities"]
     denied = json_rpc_response(surface, {
-        "jsonrpc":"2.0", "id":2, "method":"resources/subscribe",
-        "params":{"uri":"userio://inbox/unread"},
-    }, principal=user, subscription_hub=hub)
-    assert denied["error"]["message"] == "subscribe capability disabled"
+        "jsonrpc":"2.0", "id":2, "method":"events/poll",
+        "params":{"name":"message.received"},
+    }, principal=user, events=events)
+    assert denied["error"]["code"] == -32024
+    listed = json_rpc_response(surface, {
+        "jsonrpc":"2.0", "id":3, "method":"events/list", "params":{},
+    }, principal=user, events=events)
+    assert listed["result"]["events"] == []
 
     store.set_user_capability("read", False, user_id=user.user_id)
     assert surface.resource_manifest(principal=user)["resources"] == []
