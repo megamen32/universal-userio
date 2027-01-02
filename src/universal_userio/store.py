@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
+from .poll_history_storage import read_polls, write_polls
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 from .contracts import ConversationPolicy, InboxMessage, ReplyDraft, UserPrincipal
 
@@ -670,6 +671,21 @@ class SQLiteUserIOStore:
                 sender_is_bot INTEGER NOT NULL DEFAULT 0,edited_at REAL,
                 PRIMARY KEY(user_id,source,message_id)
             );
+            CREATE TABLE IF NOT EXISTS poll_observations_v1 (
+                user_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                peer_id TEXT NOT NULL,
+                provider_message_id TEXT NOT NULL,
+                message_at REAL NOT NULL CHECK (message_at > 0),
+                observed_at REAL NOT NULL CHECK (observed_at > 0),
+                aggregate_json TEXT NOT NULL CHECK (json_valid(aggregate_json)),
+                PRIMARY KEY (user_id, channel, message_id),
+                FOREIGN KEY (user_id, channel, message_id)
+                  REFERENCES messages (user_id, source, message_id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS messages_conversation_idx
                 ON messages(user_id,conversation_id,received_at);
             CREATE INDEX IF NOT EXISTS messages_source_freshness_idx
@@ -947,6 +963,24 @@ class SQLiteUserIOStore:
                 last_error TEXT NOT NULL DEFAULT '',
                 updated_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS mcp_event_subscriptions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                secret_ref TEXT NOT NULL,
+                generation TEXT NOT NULL,
+                cursor INTEGER NOT NULL DEFAULT 0,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                retry_seq INTEGER,
+                next_attempt_at REAL NOT NULL DEFAULT 0,
+                expires_at REAL NOT NULL,
+                last_error TEXT NOT NULL DEFAULT '',
+                last_success_at REAL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS mcp_event_subscriptions_user_idx
+                ON mcp_event_subscriptions(user_id,expires_at);
             CREATE TABLE IF NOT EXISTS conversation_summaries (
                 user_id TEXT NOT NULL,
                 conversation_id TEXT NOT NULL,
@@ -2992,9 +3026,12 @@ class SQLiteUserIOStore:
                         )
         return inserted
 
-    def ingest_history_page(self, messages, *, conversation, user_id, account_ref):
+    def ingest_history_page(self, messages, *, conversation, user_id, account_ref,
+                            poll_observed_at=None, poll_observations=()):
         """Commit a validated reconciliation page as one passive transaction."""
         with self._lock, self._connection:
+            if poll_observations and not self._connection.in_transaction:
+                self._connection.execute("BEGIN IMMEDIATE")
             for message in messages:
                 existing = self._connection.execute(
                     'SELECT conversation_id FROM messages WHERE user_id=? AND source=? AND message_id=?',
@@ -3008,6 +3045,29 @@ class SQLiteUserIOStore:
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
                         message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
+            if poll_observed_at is not None:
+                # ingest() hydrates a preexisting legacy Telegram row under its
+                # unprefixed ID. Resolve observations against this exact scope.
+                resolved_observations = []
+                resolved_ids = {}
+                for message in messages:
+                    message_id = message.message_id
+                    if message.source == 'telegram' and account_ref and message_id.startswith(f"{account_ref}|"):
+                        legacy_id = message_id[len(account_ref) + 1:]
+                        legacy = self._connection.execute(
+                            "SELECT 1 FROM messages WHERE user_id=? AND source='telegram' AND message_id=? AND conversation_id=?",
+                            (user_id, legacy_id, conversation['id'])).fetchone()
+                        if legacy is not None:
+                            message_id = legacy_id
+                    resolved_ids[message.message_id] = message_id
+                for mid, provider_id, message_at, aggregate in poll_observations:
+                    resolved_observations.append((resolved_ids.get(mid, mid), provider_id, message_at, aggregate))
+                if resolved_observations:
+                    write_polls(self._connection, user_id, conversation, poll_observed_at, resolved_observations)
+                retained = read_polls(self._connection, user_id, conversation, list(resolved_ids.values()))
+                # The fresh page still carries the connector's message IDs.
+                return {requested_id: retained[persisted_id]
+                        for requested_id, persisted_id in resolved_ids.items() if persisted_id in retained}
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
@@ -3814,6 +3874,9 @@ class SQLiteUserIOStore:
             )
             self._connection.execute(
                 "DELETE FROM drafts WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
+            )
+            self._connection.execute(
+                "DELETE FROM poll_observations_v1 WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
             )
             self._connection.execute(
                 "DELETE FROM messages WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
@@ -4845,6 +4908,100 @@ class SQLiteUserIOStore:
                 (attempts, max(float(retry_at), time.time()) + delay, time.time(),
                  str(message)[:200], user),
             )
+
+    def event_subscription(self, subscription_id: str, *, user_id: str | None = None) -> dict[str, object] | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM mcp_event_subscriptions WHERE id=? AND user_id=?",
+                (subscription_id, self._user(user_id)),
+            ).fetchone()
+        return None if row is None else dict(row)
+
+    def event_subscriptions_count(self, *, user_id: str, now: float | None = None) -> int:
+        with self._lock:
+            return int(self._connection.execute(
+                "SELECT COUNT(*) FROM mcp_event_subscriptions WHERE user_id=? AND expires_at>?",
+                (self._user(user_id), time.time() if now is None else now),
+            ).fetchone()[0])
+
+    def save_event_subscription(self, *, subscription_id: str, user_id: str, arguments_json: str,
+                                endpoint: str, secret_ref: str, cursor: int, expires_at: float,
+                                now: float, limit: int) -> tuple[int, bool, str | None] | None:
+        """Atomically renew or admit under the active limit; return cursor, renewed, replaced secret."""
+        user = self._user(user_id)
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            stored = self.event_subscription(subscription_id, user_id=user)
+            live = stored is not None and float(stored["expires_at"]) > now
+            if live:
+                self._connection.execute(
+                    "UPDATE mcp_event_subscriptions SET secret_ref=?,expires_at=?,updated_at=? WHERE id=? AND user_id=?",
+                    (secret_ref, expires_at, now, subscription_id, user),
+                )
+                return int(stored["cursor"]), True, str(stored["secret_ref"])
+            if self.event_subscriptions_count(user_id=user, now=now) >= limit:
+                return None
+            self._connection.execute(
+                """INSERT INTO mcp_event_subscriptions
+                   (id,user_id,arguments_json,endpoint,secret_ref,generation,cursor,expires_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET arguments_json=excluded.arguments_json,
+                     endpoint=excluded.endpoint,secret_ref=excluded.secret_ref,generation=excluded.generation,
+                     cursor=excluded.cursor,attempt_count=0,retry_seq=NULL,next_attempt_at=0,
+                     last_error='',last_success_at=NULL,expires_at=excluded.expires_at,updated_at=excluded.updated_at""",
+                (subscription_id, user, arguments_json, endpoint, secret_ref, secret_ref, cursor, expires_at, now),
+            )
+            return cursor, False, str(stored["secret_ref"]) if stored is not None else None
+
+    def lapsed_event_subscriptions(self, *, now: float) -> list[dict[str, object]]:
+        with self._lock:
+            return [dict(row) for row in self._connection.execute(
+                "SELECT * FROM mcp_event_subscriptions WHERE expires_at<=?", (float(now),),
+            ).fetchall()]
+
+    def due_event_subscriptions(self, *, now: float) -> list[dict[str, object]]:
+        with self._lock:
+            return [dict(row) for row in self._connection.execute(
+                "SELECT * FROM mcp_event_subscriptions WHERE expires_at>? AND next_attempt_at<=? ORDER BY updated_at,id",
+                (float(now), float(now)),
+            ).fetchall()]
+
+    def record_event_subscription_delivery(self, subscription_id: str, *, user_id: str, generation: str,
+                                           cursor: int, attempts: int, retry_seq: int | None,
+                                           error: str, now: float, delivered: bool = False) -> None:
+        """Save the outcome only to the same lifetime, including across live renewals."""
+        delay = min(5 * (2 ** (attempts - 1)), 300) if attempts else 0
+        with self._lock, self._connection:
+            self._connection.execute(
+                """UPDATE mcp_event_subscriptions SET cursor=?,attempt_count=?,retry_seq=?,next_attempt_at=?,
+                   last_error=?,last_success_at=COALESCE(?,last_success_at),updated_at=?
+                   WHERE id=? AND user_id=? AND generation=?""",
+                (cursor, attempts, retry_seq, now + delay, str(error)[:200], now if delivered else None,
+                 now, subscription_id, self._user(user_id), generation),
+            )
+
+    def defer_event_subscription_delivery(self, subscription_id: str, *, user_id: str,
+                                           generation: str, error: str, now: float) -> None:
+        # Keep the existing cursor and delivery-attempt state; only postpone the retry.
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE mcp_event_subscriptions SET next_attempt_at=?,last_error=?,updated_at=? "
+                "WHERE id=? AND user_id=? AND generation=?",
+                (float(now) + 30.0, str(error)[:200], float(now), subscription_id,
+                 self._user(user_id), generation),
+            )
+
+    def delete_event_subscription(self, subscription_id: str, *, user_id: str | None = None,
+                                  expected_secret: str | None = None) -> str | None:
+        """Remove one subscription, optionally only if it still references the observed secret."""
+        user = self._user(user_id)
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            stored = self.event_subscription(subscription_id, user_id=user)
+            if stored is None or (expected_secret is not None and stored["secret_ref"] != expected_secret):
+                return None
+            self._connection.execute("DELETE FROM mcp_event_subscriptions WHERE id=? AND user_id=?", (subscription_id, user))
+            return str(stored["secret_ref"])
 
     def context_settings(self, *, user_id: str | None = None) -> dict[str, object]:
         user = self._user(user_id)

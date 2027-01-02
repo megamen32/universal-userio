@@ -38,7 +38,7 @@ def test_inbound_replay_accepts_existing_legacy_message_without_duplicate(tmp_pa
     assert len(store.conversation(chat, user_id=entry['user_id'])['messages']) == 1
 
 
-def test_older_native_delivery_after_history_edit_preserves_newer_message(tmp_path):
+def test_older_native_delivery_after_history_edit_preserves_newer_message(tmp_path, caplog):
     import pytest
     from universal_userio.inbound_connector import ingest
     store = SQLiteUserIOStore(tmp_path / 'history-race.sqlite')
@@ -59,8 +59,16 @@ def test_older_native_delivery_after_history_edit_preserves_newer_message(tmp_pa
             'sender':'42','peer_id':'42','body':'original message','direction':'incoming',
             'received_at':2}
     payload={'route_id':'telegram','account_id':account,'message':native}
-    receipt=ingest(service,entry,payload,5)
-    assert receipt['accepted'] is False
+    from universal_userio.inbound_connector import _ingest_locked
+    with caplog.at_level('INFO', logger='universal_userio.inbound_connector'):
+        receipt=ingest(service,entry,payload,5)
+        placeholder = {**payload, 'message': {**native, 'body': '[Voice message]'}}
+        voice_receipt = _ingest_locked(service,entry,placeholder,5)
+    assert receipt['accepted'] is False and voice_receipt['accepted'] is False
+    assert caplog.messages == [
+        'Telegram ingress skipped reason=superseded_native_delivery',
+        'Telegram ingress skipped reason=voice_placeholder_would_replace_transcript',
+    ]
     saved=store.message(mid,source='telegram',user_id=user)
     assert saved['body']=='newer edit' and saved['edited_at']==4
     # Another queued delivery can now progress, but a cross-account replay cannot.

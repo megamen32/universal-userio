@@ -13,6 +13,16 @@ pub(super) const SMALL: usize = 64 * 1024;
 /// Big bodies are read and served one at a time in the whole process: linked accounts share its memory.
 pub(super) static TURN: Mutex<()> = Mutex::new(());
 
+/// Both account and router execute endpoints share one admission and memory bound.
+/// Keep the large-body turn for the complete operation, not just JSON parsing.
+pub(super) fn execute_body(req: &mut Request, execute: impl FnOnce(V) -> (u16, V)) -> (u16, V) {
+    let Some(length) = req.body_length().filter(|n| *n <= REQUEST) else {
+        return (404, V::Null);
+    };
+    let _turn = (length > SMALL).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()));
+    execute(serde_json::from_reader(req.as_reader()).unwrap_or_default())
+}
+
 pub(super) struct File {
     name: String,
     mime: String,

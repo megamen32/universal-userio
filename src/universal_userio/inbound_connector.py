@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .adapters import inbox_message_from_envelope
+from .channels.telegram_media import session_event_attachments
 from .contact_keys import peer_conversation_key
 from .rust_core_binding import store_read_evaluator
 
@@ -411,12 +412,15 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
         # A replay can carry a newer display name; the stored message remains immutable.
         message = replace(message, sender=prior['sender'])
         if (message.body == '[Voice message]' and prior['body'] != '[Voice message]'):
+            logging.getLogger(__name__).warning(
+                "Telegram ingress skipped reason=voice_placeholder_would_replace_transcript")
             return {'conversation_id': cid, 'accepted': False, 'draft': None,
                     'account_id': account, 'message_id': prior['message_id']}
         if _superseded_native_delivery(prior, message, payload['message'].get('received_at')):
             # A newer version of this exact owned message is durable.
             # Acknowledge the queued older delivery without rewriting the edit,
             # attachments, read marks, workspace events or conversation state.
+            logging.getLogger(__name__).warning("Telegram ingress skipped reason=superseded_native_delivery")
             return {'conversation_id': cid, 'accepted': False, 'draft': None,
                     'account_id': account, 'message_id': message.message_id}
     conversation_id, accepted = service.receive(message, route_id=payload['route_id'], user_id=user,
@@ -508,7 +512,7 @@ def _event(service, entry, payload, now):
                         message_id=f"{account}|{peer}:{msg['id']}", body=msg.get('body', msg['message']), direction=direction,
                         received_at=datetime.fromisoformat(msg['date']).timestamp(),
                         provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'],
-                        attachments=msg.get('attachments', []))
+                        attachments=session_event_attachments(msg))
         if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
             existing = store.message(envelope['message_id'], source='telegram', user_id=user)
             if existing is not None and msg.get('body') != '[Voice message]':

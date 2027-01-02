@@ -64,6 +64,15 @@ def _event(number):
          'content':{'msgtype':'m.text','body':str(number)}}
 
 
+def test_matrix_reader_logs_duplicate_events_once_per_poll(caplog):
+ first, second = _event(1), _event(2)
+ with caplog.at_level("INFO", logger="universal_userio.channels.matrix"):
+  messages, cursor = _reader_with_events([first, first, second, second]).poll("c1", limit=2)
+ assert cursor == "c2"
+ assert [m.event_id for m in messages] == ["$e1", "$e2"]
+ assert caplog.messages == ["Matrix projection skipped reason=duplicate_event_id count=2"]
+
+
 def test_limited_sync_fills_exact_gap_before_returning_new_cursor():
  requests=[]
  def runner(req,timeout):

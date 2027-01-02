@@ -1,9 +1,11 @@
 """Validate a trusted connector's complete history page before passive import."""
 import json
 import math
+from time import time
 
 from .adapters import inbox_message_from_envelope
 from .connector_contract import ConnectorError
+from .poll_history_storage import project_retained_poll, validate_aggregate
 from .rust_core_binding import store_read_evaluator, valid_read
 from .source_projection import routing_for
 
@@ -72,6 +74,7 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
         if str(error) == 'unsupported_operation':
             raise ValueError('provider_history_unavailable') from None
         raise
+    seen_at = time()
     messages = page.get('messages')
     relay = connector is not None and getattr(connector, 'relay_evidence', False) is True
     mirror = connector is not None and getattr(connector, 'mirror_evidence', False) is True
@@ -101,10 +104,12 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
                 or page['exhausted'] and (not page['projection_complete'] or page['partial'])
                 or page['exhausted'] != (page['coverage']=='accessible_provider_history'))):
         raise ValueError('invalid_provider_history')
-    if not unique_live_history_ids([_identity_pair(item) for item in messages],
-                                   evaluator=store_read_evaluator(api.store)):
+    evaluator = store_read_evaluator(api.store)
+    if not unique_live_history_ids([_identity_pair(item) for item in messages], evaluator=evaluator):
         raise ValueError('invalid_provider_history')
+    keep_polls = conv['source'] == 'telegram' and not (relay or mirror)
     prepared = []
+    observations = []
     for item in messages:
         if not isinstance(item, dict) or not isinstance(item.get('source'), dict) or not isinstance(item.get('author'), dict):
             raise ValueError('invalid_provider_history')
@@ -134,6 +139,9 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_reply_to':source.get('reply_to_provider_message_id') or ''})
         if normalized['source']['provider_message_id'] != provider_id:
             raise ValueError('invalid_provider_history')
+        if keep_polls and 'poll' in item:
+            poll = validate_aggregate(item, api.user, conv, seen_at, evaluator)
+            observations.append((mid, provider_id, item['at'], poll))
         prepared.append(connector.prepare_projection(item, conv) if relay else inbox_message_from_envelope({'schema':'universal.inbox.message.v1',
             'source':conv['source'], 'message_id':mid, 'sender':author['id'],
             'sender_name':author.get('name') or '', 'body':item['text'], 'received_at':item['at'],
@@ -143,7 +151,13 @@ def refresh_history(api, registry, account_ref, conv, limit, cursor, *, connecto
             'provider_thread_id':source.get('thread_id') or '',
             'attachments':_passive_history_media(api,conv,item,existing),
             'reconciliation':True}, received_at=item['at']))
-    if not mirror:
+    if keep_polls:
+        retained = api.store.ingest_history_page(
+            prepared, conversation=conv, user_id=api.user, account_ref=account_ref,
+            poll_observed_at=seen_at, poll_observations=observations,
+        )
+        page = {**page, 'messages': [project_retained_poll(item, retained) for item in messages]}
+    elif not mirror:
         api.store.ingest_history_page(prepared, conversation=conv, user_id=api.user, account_ref=account_ref)
     if relay or mirror:
         page = {key:value for key,value in page.items() if key not in {'more_stored','page_limit'}}

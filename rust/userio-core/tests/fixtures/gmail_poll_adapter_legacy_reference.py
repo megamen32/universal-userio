@@ -75,6 +75,37 @@ def main():
                   known_message_ids={" <durable-anchor>"}) == (["m2", "m3"], "m3")
     assert f.calls == [("snapshot",), ("envelopes", [3]), ("envelopes", [2, 1]),
                        ("body", 2), ("body", 3)]
+    f = Fixture([1, 2, 3, 4])
+    assert result(f.reader, "m1", limit=10, known_message_ids={"m3"}) == (
+        ["m2", "m4"], "m4")
+    assert f.calls == [("snapshot",), ("envelopes", [4]), ("envelopes", [3, 2, 1]),
+                       ("body", 2), ("body", 4)]
+    f.calls.clear()
+    assert result(f.reader, "m4", limit=10, known_message_ids={"m2", "m3", "m4"}) == (
+        [], "m4")
+    assert f.calls == [("snapshot",), ("envelopes", [4])]
+    f = Fixture([1, 2, 3, 4])
+    assert result(f.reader, "m1", limit=1, known_message_ids={"m3"}) == (["m2"], "m2")
+    assert result(f.reader, "m2", limit=1, known_message_ids={"m2", "m3"}) == (["m4"], "m4")
+    f = Fixture([1, 2, 3, 4])
+    assert result(f.reader, "expunged", limit=10, known_message_ids={"m3", "m1"}) == (
+        ["m4"], "m4")
+    assert f.calls == [("snapshot",), ("envelopes", [4]), ("envelopes", [3, 2, 1]),
+                       ("body", 4)]
+    f = Fixture([1, 2])
+    old_clock = gmail.time.monotonic
+    ticks = iter([0.0, 0.0, 45.0])
+    gmail.time.monotonic = lambda: next(ticks)
+    try:
+        try:
+            f.reader.poll("m1", known_message_ids={"m2"})
+        except RuntimeError as err:
+            assert "exceeded its time budget" in str(err), err
+        else:
+            raise AssertionError("known row must not complete a timed-out cursor scan")
+    finally:
+        gmail.time.monotonic = old_clock
+    assert f.calls == [("snapshot",), ("envelopes", [2])]
     f = Fixture(list(range(1, 15)) + [14], snapshot_size=12)
     assert result(f.reader, None, limit=2) == (["m3", "m4"], "m4")
     assert f.calls == [("snapshot",), ("envelopes", [14]),
@@ -118,7 +149,7 @@ def main():
         raise AssertionError("expected body failure")
     assert f.calls == [("snapshot",), ("envelopes", [3]), ("envelopes", [2, 1]),
                        ("body", 2), ("body", 3)]
-    print("legacy decoded Gmail polling: 12 fixture cases passed; exact effect traces checked")
+    print("legacy decoded Gmail polling: 17 fixture cases passed; exact effect traces checked")
 
 
 if __name__ == "__main__":

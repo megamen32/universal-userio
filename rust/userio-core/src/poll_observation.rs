@@ -145,6 +145,33 @@ impl<'a> PollObservation<'a> {
     }
 }
 
+/// Project only the aggregate, using the canonical scope and receipt time
+/// supplied by the already authorized history reader.
+pub(crate) fn project_fresh(input: &Value) -> Result<Value, &'static str> {
+    if !keys(input, &["scope", "item", "observed_at"])
+        || !keys(&input["item"], &["source", "at", "poll"])
+    {
+        return Err("invalid_poll_observation");
+    }
+    let raw = &input["scope"];
+    let field = |key: &str| raw[key].as_str().ok_or("invalid_poll_scope");
+    let scope = PollObservationScope {
+        user_id: field("user_id")?,
+        account_ref: field("account_ref")?,
+        conversation_id: field("conversation_id")?,
+        peer_id: field("peer_id")?,
+        channel: field("channel")?,
+        message_id: field("message_id")?,
+        provider_message_id: field("provider_message_id")?,
+    };
+    if scope.channel != "telegram" {
+        return Err("invalid_poll_scope");
+    }
+    let observation = PollObservation::parse(scope, &input["item"], &input["observed_at"])?
+        .ok_or("invalid_poll_observation")?;
+    Ok(json!({"poll": observation.aggregate()}))
+}
+
 fn count(value: &Value) -> Result<Option<u64>, &'static str> {
     if value.is_null() {
         Ok(None)

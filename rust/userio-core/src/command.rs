@@ -114,6 +114,12 @@ pub fn execute_pure(request: &Value) -> Value {
             }
             json!({"valid":read_contract::unique_live_history_ids(&input["identities"])})
         }
+        Some("history.project_poll_observation") => {
+            match crate::poll_observation::project_fresh(input) {
+                Ok(value) => value,
+                Err(code) => return error(id, code),
+            }
+        }
         Some("history.validate_stored") => {
             if !keys(input, &["account_ref", "target", "result"]) || !input["target"].is_object() {
                 return error(id, "invalid_request");

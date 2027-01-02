@@ -338,16 +338,8 @@ impl AccountApp {
                 Ok(g) => (200, json!({"version":1,"capabilities":self.offers(&g)})),
                 Err(_) => (503, V::Null),
             }
-        } else if req.method() == &Method::Post
-            && path == "/v1/execute"
-            && req.body_length().is_some_and(|n| n <= media::REQUEST)
-        {
-            let _turn = (req.body_length() > Some(media::SMALL))
-                .then(|| media::TURN.lock().unwrap_or_else(|e| e.into_inner()));
-            (
-                200,
-                self.execute(serde_json::from_reader(req.as_reader()).unwrap_or_default()),
-            )
+        } else if req.method() == &Method::Post && path == "/v1/execute" {
+            media::execute_body(req, |input| (200, self.execute(input)))
         } else {
             (404, V::Null)
         }
@@ -368,17 +360,18 @@ impl Router {
             }) {
                 return (401, V::Null);
             }
-            let input: V = serde_json::from_reader(req.as_reader()).unwrap_or_default();
-            let Some(account) = input["account_ref"]
-                .as_str()
-                .and_then(|r| self.accounts.get(r))
-            else {
-                return (
-                    200,
-                    json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}),
-                );
-            };
-            return (200, account.execute(input));
+            return media::execute_body(req, |input| {
+                let Some(account) = input["account_ref"]
+                    .as_str()
+                    .and_then(|r| self.accounts.get(r))
+                else {
+                    return (
+                        200,
+                        json!({"version":1,"request_id":input["request_id"],"ok":false,"error":{"code":"unknown","effect":"none"}}),
+                    );
+                };
+                (200, account.execute(input))
+            });
         }
         self.accounts[&self.default].answer(req, path)
     }

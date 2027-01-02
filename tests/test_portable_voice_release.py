@@ -72,6 +72,18 @@ def test_image_wires_fixed_matrix_and_fastagent_interpreters():
     assert module.runtime_environment({})['AGENTCALL_FAST_AGENT_BIN']=='/usr/local/bin/fast-agent'
 
 
+def test_portable_image_supplies_the_telegram_worker_interpreter():
+    root = Path(__file__).resolve().parents[1]
+    requirements = root / 'deploy/containers/requirements-portable-voice.txt'
+    assert 'ntgcalls==3.0.6' in requirements.read_text().splitlines()
+
+    portable = (root / 'Dockerfile').read_text().split('AS portable-voice', 1)[1]
+    worker_home = '/opt/universal-userio/telegram-call-runtime'
+    assert f'ln -s /usr/local {worker_home}' in portable
+    assert (f"{worker_home}/bin/python -c "
+            "'from ntgcalls import NTgCalls; import universal_userio.telegram_call_worker'") in portable
+
+
 def test_same_healthy_digest_is_a_noop_for_primary(monkeypatch,tmp_path):
     module=load();calls=[]
     _isolate_host_paths(monkeypatch, tmp_path)
