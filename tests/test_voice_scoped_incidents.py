@@ -14,6 +14,8 @@ import pytest
 from universal_userio.voice import noticeplace_voice_context as context_api
 from universal_userio.voice import agentcall_fast_agent_worker as worker
 
+from universal_userio.voice.agentcall_bridge import incident_brain
+
 
 BINDING = {'call_mode':'qa_scoped', 'voice_transport':'matrix',
            'qa_caller':'@caller:test', 'qa_room':'!room:test',
@@ -214,7 +216,7 @@ def test_real_qa_cli_turn_has_no_global_mcp_route(monkeypatch,tmp_path):
         'id':'synthetic-1','project':'voice-qa','correlation_id':BINDING['correlation_id'],
         'state':'open','title':'HTTP 502'})
     runtime=tmp_path/'runtime'
-    monkeypatch.setattr(bridge,'Path',lambda path:runtime if path=='/run/agentcall/fast-agent' else Path(path))
+    monkeypatch.setattr(incident_brain, 'Path',lambda path:runtime if path=='/run/agentcall/fast-agent' else Path(path))
     assert brain.reply('Что с тестовым инцидентом?')=='Синтетическая карточка: HTTP 502.'
     assert len(calls)==1
 
@@ -244,7 +246,7 @@ def test_received_notification_acks_bound_card_without_model(monkeypatch, tmp_pa
     brain=bridge.FastAgentIncidentBrain(config,BINDING,'Тестовый разговор',runner=model)
     monkeypatch.setattr(brain,'_provider_route',lambda:('test-model','http://local-model','synthetic-provider'))
     runtime=tmp_path/'runtime'
-    monkeypatch.setattr(bridge,'Path',lambda path:runtime if path=='/run/agentcall/fast-agent' else Path(path))
+    monkeypatch.setattr(incident_brain, 'Path',lambda path:runtime if path=='/run/agentcall/fast-agent' else Path(path))
     answer=brain.reply('Получил тестовое уведомление',on_phrase=spoken.append)
     assert attempts==['synthetic-1'] and state['value']=='acknowledged'
     assert spoken==[answer] and 'получен' in answer.casefold()
@@ -428,7 +430,7 @@ def test_recipient_without_notice_can_complete_reply_and_switch_back(monkeypatch
     monkeypatch.setattr(bare_context,'RecipientNoticePlaceVoiceStore',lambda _:no_notice)
     monkeypatch.setattr(bare_context,'NoticePlaceVoiceStore',lambda **kw:pytest.fail('no owner data fallback'))
     runtime=tmp_path/'runtime';runtime.mkdir()
-    monkeypatch.setattr(bridge,'Path',lambda p:runtime if p=='/run/agentcall/fast-agent' else Path(p))
+    monkeypatch.setattr(incident_brain, 'Path',lambda p:runtime if p=='/run/agentcall/fast-agent' else Path(p))
     monkeypatch.setattr(session,'Path',lambda p:runtime if p=='/run/agentcall/fast-agent' else Path(p))
     executable=tmp_path/'bin';executable.touch()
     home=tmp_path/'home';home.mkdir()

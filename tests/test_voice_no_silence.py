@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 import test_voice_answer_first as fixtures
 
+from universal_userio.voice.agentcall_bridge import speech_warmup, tempo, voice_turn
+
 bridge = fixtures.bridge
 VOICE = fixtures.VOICE
 
@@ -18,7 +20,7 @@ def ready_pcm():
 
 
 def test_a_silent_model_is_covered_by_words(monkeypatch):
-    monkeypatch.setattr(bridge, "SILENCE_SECONDS", 0.05)
+    monkeypatch.setattr(voice_turn, "SILENCE_SECONDS", 0.05)
     said = []
 
     class Brain:
@@ -126,18 +128,18 @@ def test_the_next_call_gets_a_worker_that_is_already_started(tmp_path, monkeypat
 
 def test_slow_ffmpeg_never_ends_a_call_and_the_next_one_waits_ready(monkeypatch):
     pcm = bridge.SpeechPCM(b"\1\0" * 2400, 24000)
-    monkeypatch.setattr(bridge, "_TEMPO_SPARES", {})
+    monkeypatch.setattr(tempo, "_TEMPO_SPARES", {})
     assert bridge.live_tempo(pcm, 1.2, 8000).applied_speed == 1.2
     deadline = time.monotonic() + 5
-    while not bridge._TEMPO_SPARES and time.monotonic() < deadline:
+    while not tempo._TEMPO_SPARES and time.monotonic() < deadline:
         time.sleep(0.02)
-    spare, = bridge._TEMPO_SPARES.values()
+    spare, = tempo._TEMPO_SPARES.values()
     assert spare.poll() is None
     spare.communicate()
 
     def slow(*_):
         raise subprocess.TimeoutExpired("ffmpeg", 4)
-    monkeypatch.setattr(bridge, "tempo_pcm", slow)
+    monkeypatch.setattr(tempo, "tempo_pcm", slow)
     kept = bridge.live_tempo(pcm, 1.2, 8000)
     assert kept.sample_rate == 8000 and abs(len(kept) - 1600) <= 4
 
@@ -152,7 +154,7 @@ def test_the_first_model_that_answers_is_enough():
         return reply
 
     async def scenario():
-        with patch.object(bridge.asyncio, "sleep", new=AsyncMock()):
+        with patch.object(asyncio, "sleep", new=AsyncMock()):
             await asyncio.wait_for(bridge.recognition_answers(transcribe, VOICE), 2)
     asyncio.run(scenario())
     assert next(replies, None) is None
@@ -160,7 +162,7 @@ def test_the_first_model_that_answers_is_enough():
 
 def test_dialing_does_not_wait_for_the_large_model(monkeypatch):
     released = threading.Event()
-    monkeypatch.setattr(bridge, "hold_recognition", lambda **_: released.wait(5))
+    monkeypatch.setattr(speech_warmup, "hold_recognition", lambda **_: released.wait(5))
     controller = bridge.CallController(bridge.BackendConfig.from_environment(), {}, transcribe=lambda _pcm: "проверка")
     started = time.monotonic()
     assert controller._warm_recognition(VOICE, started + 5)

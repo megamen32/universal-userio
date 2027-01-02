@@ -26,12 +26,12 @@ class TelegramControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_one_native_transport_uses_the_existing_voice_budget(self):
         controller=fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(), {})
         controller._matrix_transport_busy=True
-        with patch.object(fixtures.bridge.asyncio,'create_subprocess_exec',new_callable=AsyncMock) as spawn:
+        with patch.object(asyncio,'create_subprocess_exec',new_callable=AsyncMock) as spawn:
             with self.assertRaises(RuntimeError):
                 await controller.stream_telegram_transport({},None,None)
             spawn.assert_not_awaited()
         controller._matrix_transport_busy=False; controller._telegram_transport_busy=True
-        with patch.object(fixtures.bridge.asyncio,'create_subprocess_exec',new_callable=AsyncMock) as spawn:
+        with patch.object(asyncio,'create_subprocess_exec',new_callable=AsyncMock) as spawn:
             with self.assertRaises(RuntimeError):
                 await controller.stream_matrix_transport({},None,None)
             spawn.assert_not_awaited()

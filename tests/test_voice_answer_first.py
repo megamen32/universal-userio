@@ -26,6 +26,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from universal_userio.voice.agentcall_bridge import call_speech, recognition, session, voice_turn
+
 
 ROOT = Path(__file__).resolve().parents[1] / "src/universal_userio/voice"
 PATH = ROOT / "agentcall_realtime_bridge.py"
@@ -52,7 +54,7 @@ def voice_env(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCALL_RECORDING_DIRECTORY", str(tmp_path / "recordings"))
     monkeypatch.setenv("EXMANAGER_VOICE_CONFIG_FILE", str(tmp_path / "absent-config"))
     monkeypatch.delenv("EXMANAGER_VOICE_URL", raising=False)
-    monkeypatch.setattr(bridge, "INCOMPLETE_STT_DIRECTORY", tmp_path / "incomplete-stt")
+    monkeypatch.setattr(recognition, "INCOMPLETE_STT_DIRECTORY", tmp_path / "incomplete-stt")
     monkeypatch.syspath_prepend(str(ROOT))
     transcribe = importlib.import_module("agentcall_recording_transcribe")
     monkeypatch.setattr(transcribe, "submit_transcription", lambda *a: {"status": "QUEUED"})
@@ -140,16 +142,17 @@ async def run_prepared_call(transcribe, utterances, *, on_event=None, timeout=30
     )
     config = bridge.BackendConfig.from_environment()
     reader = bridge.BytesReader(bridge.pack_audiosocket_frame(bridge.UUID_KIND, call_id.bytes))
-    with patch.object(bridge, "LocalSpeechPipeline", Pipeline), \
-         patch.object(bridge, "read_audiosocket_frame",
+    with patch.object(session, "LocalSpeechPipeline", Pipeline), \
+         patch.object(session, "read_audiosocket_frame",
                       return_value=(bridge.UUID_KIND, call_id.bytes)), \
-         patch.object(bridge, "pump_audio", side_effect=pump), \
-         patch.object(bridge, "capture_remote_audio", side_effect=capture), \
-         patch.object(bridge, "wait_for_sip_answer", side_effect=ready), \
-         patch.object(bridge, "send_pcm_stream", side_effect=send), \
-         patch.object(bridge, "load_wait_prompts",
+         patch.object(session, "pump_audio", side_effect=pump), \
+         patch.object(session, "capture_remote_audio", side_effect=capture), \
+         patch.object(session, "wait_for_sip_answer", side_effect=ready), \
+         patch.object(session, "send_pcm_stream", side_effect=send), \
+         patch.object(voice_turn, "send_pcm_stream", side_effect=send), \
+         patch.object(session, "load_wait_prompts",
                       return_value=((ACK_TEXT, ANSWER_PCM),)), \
-         patch.object(bridge.CallController, "_synthesize_with_fallback",
+         patch.object(call_speech.CallSpeech, "_synthesize_with_fallback",
                       new=AsyncMock(return_value=ANSWER_PCM)):
         await asyncio.wait_for(
             bridge.handle_call(reader, Writer(), Broker(), config,

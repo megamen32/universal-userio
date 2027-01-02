@@ -106,6 +106,7 @@ jobs:
               - 'src/universal_userio/matrix_calls.py'
               - 'src/universal_userio/matrix_call_worker.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/mcp_dispatch.py'
             local-history-bindings:
               - 'src/universal_userio/**'
@@ -155,6 +156,7 @@ jobs:
               - 'src/universal_userio/matrix_inbound_calls.py'
               - 'src/universal_userio/voice/matrix_call_answer_worker.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/voice/agentcall_dot.py'
               - 'src/universal_userio/voice/agentcall_phone_keys.py'
             max-connector:
@@ -180,6 +182,7 @@ jobs:
               - 'src/universal_userio/question_phone_gateway.py'
               - 'src/universal_userio/voice/agentcall_question_call.py'
               - 'src/universal_userio/voice/agentcall_realtime_bridge.py'
+              - 'src/universal_userio/voice/agentcall_bridge/**'
               - 'src/universal_userio/runtime.py'
               - 'src/universal_userio/noticeplace_calls.py'
               - 'src/universal_userio/http_api.py'

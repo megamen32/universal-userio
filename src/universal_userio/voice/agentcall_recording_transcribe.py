@@ -3,7 +3,6 @@
 The existing systemd service manager owns one bounded job per immutable call.
 It survives gateway restarts; no model/tool turn or phone action is replayed.
 """
-import audioop
 from functools import lru_cache
 import io
 import json
@@ -20,6 +19,7 @@ import wave
 from universal_userio.mesh_task import MeshOutcomeUnknown, MeshTaskConfig, run_task
 from universal_userio.limits import Limits, limits_from_sources
 from universal_userio.rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
+from universal_userio.voice.agentcall_bridge.pcm import is_digital_silence as digital_silence
 
 CHUNK_SECONDS=60
 JOB_SECONDS=1100
@@ -169,10 +169,6 @@ def post_stt(pcm, rate, *, limits: Limits | None = None):
     text=result.get('text')
     if not isinstance(text,str):raise ValueError('STT response missing text')
     return result
-
-
-def digital_silence(pcm):
-    return not pcm or audioop.max(audioop.bias(pcm,2,-audioop.avg(pcm,2)),2)<=1
 
 
 def recognized_segments(value, offset, duration):

@@ -3,6 +3,7 @@
 No GitHub access. Reference availability uses a bounded local Git index read.
 """
 from collections import Counter
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 import shlex
 import subprocess
@@ -23,6 +24,23 @@ def _triggers(workflow):
     # PyYAML parses a bare `on` key as boolean True (YAML 1.1).
     triggers = workflow.get(True) or workflow.get('on') or {}
     return [triggers] if isinstance(triggers, str) else triggers
+
+
+@pytest.mark.parametrize('lane', ['matrix-terminal-receipt', 'question-phone-route', 'isolated-matrix-media'])
+def test_standing_bridge_components_select_the_required_lane(lane):
+    wrapper = yaml.safe_load((WORKFLOW_DIR / 'integration-ci.yml').read_text())
+    paths_job = wrapper['jobs']['paths']
+    lane_filter = next(step for step in paths_job['steps'] if step.get('id') == 'lanes')
+    patterns = yaml.safe_load(lane_filter['with']['filters'])[lane]
+    bridge = ROOT / 'src/universal_userio/voice/agentcall_bridge'
+    components = sorted(path.relative_to(ROOT).as_posix() for path in bridge.rglob('*.py'))
+    assert components
+    # A change to any extracted component selects the same standing lane;
+    # the legacy entrypoint need not change, and the lane has no own PR run.
+    missed = [path for path in components if not any(fnmatchcase(path, pattern) for pattern in patterns)]
+    assert not missed, f'bridge components missing from {lane} CI paths: {missed}'
+    called = yaml.safe_load((WORKFLOW_DIR / f'{lane}.yml').read_text())
+    assert 'pull_request' not in _triggers(called)
 
 
 def _offenders():

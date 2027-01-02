@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from universal_userio.voice.agentcall_bridge import recognition
+
 
 PATH = Path(__file__).resolve().parents[1] / 'src/universal_userio/voice/agentcall_realtime_bridge.py'
 spec = importlib.util.spec_from_file_location('turn_timing_bridge', PATH)
@@ -73,13 +75,13 @@ def test_pending_older_chunk_waits_during_collection_and_stt(monkeypatch, transc
             stt_ready.set()
             assert stt_release.wait(2)
             return transcript
-        monkeypatch.setattr(bridge, 'retain_unrecognized_audio', lambda *_: 'private-test-evidence')
-        recognition = asyncio.create_task(bridge.recognize_remote_audio(
+        monkeypatch.setattr(recognition, 'retain_unrecognized_audio', lambda *_: 'private-test-evidence')
+        recognition_task = asyncio.create_task(bridge.recognize_remote_audio(
             utterances, recognized, SimpleNamespace(transcribe=transcribe), Broker(), 'offline', {}, gate))
         assert await asyncio.to_thread(stt_ready.wait, 2)
         assert frames == [], 'old answer began while STT was still pending'
         stt_release.set()
-        await recognition
+        await recognition_task
         await asyncio.wait_for(reply, 2)
         assert gate.pending == 0
         assert len(frames) == (0 if transcript else 2)
@@ -230,7 +232,7 @@ def test_only_confirmed_speech_interrupts_and_explicit_stop_is_preserved(transcr
         utterances, recognized, stop = asyncio.Queue(), asyncio.Queue(), asyncio.Event()
         await utterances.put(VOICE)
         await utterances.put(None)
-        monkeypatch.setattr(bridge, 'retain_unrecognized_audio', lambda *_: 'private-test-evidence')
+        monkeypatch.setattr(recognition, 'retain_unrecognized_audio', lambda *_: 'private-test-evidence')
         await bridge.recognize_remote_audio(utterances, recognized,
             SimpleNamespace(transcribe=lambda _: transcript), Broker(), 'offline', {}, stop)
         assert stop.is_set() is expected

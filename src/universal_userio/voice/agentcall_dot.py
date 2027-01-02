@@ -5,7 +5,6 @@ It is asked over FastAGI to start the call and answers with a call id once the d
 up; the sound then goes over AudioSocket. Closing the connection hangs up the dot.
 """
 import asyncio
-import audioop
 import math
 import os
 import re
@@ -15,6 +14,13 @@ import time
 import uuid
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels, resample_pcm16
+except ModuleNotFoundError as error:
+    if error.name not in {"universal_userio", "universal_userio.voice"}:
+        raise
+    from agentcall_bridge.pcm import pcm16_levels, resample_pcm16
 
 AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
@@ -198,7 +204,7 @@ class _CallerPCM:
             return body
         if len(body) != 1920:
             return None
-        converted, self.down = audioop.ratecv(body, 2, 1, self.rate, 8000, self.down)
+        converted, self.down = resample_pcm16(body, self.rate, 8000, self.down)
         return converted
 
     def to_caller(self, body):
@@ -209,8 +215,8 @@ class _CallerPCM:
         if self.up is None:
             # Seed one preceding sample so a 20 ms 8 kHz frame yields exactly
             # 20 ms at 48 kHz, including the first frame; keep state thereafter.
-            _, self.up = audioop.ratecv(body[:2], 2, 1, 8000, self.rate, None)
-        converted, self.up = audioop.ratecv(body, 2, 1, 8000, self.rate, self.up)
+            _, self.up = resample_pcm16(body[:2], 8000, self.rate, None)
+        converted, self.up = resample_pcm16(body, 8000, self.rate, self.up)
         return frame(self.kind, converted)
 
 
@@ -245,7 +251,7 @@ async def talk_to_dot(reader, writer, dot: Dot, *, words: bytes = b"", phone=Non
                 if not answered.is_set():
                     picked_up = time.monotonic() - started
                     answered.set()
-                spoken += audioop.rms(body, 2) > 200
+                spoken += pcm16_levels(body)[0] > 200
                 writer.write(payload)
                 await writer.drain()
 

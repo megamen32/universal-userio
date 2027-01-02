@@ -28,6 +28,7 @@ Why this exists (canary mavis09, leaf L04, 24.10.2026):
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 import sqlite3
@@ -204,8 +205,8 @@ async def run():
     # speech_speed=1.0: the canary question must reach the microphone with its
     # own duration, so the outbound gate of the caller holds exactly the
     # question and nothing else.
-    config = voice.replace(config, idle_timeout_seconds=CALLER_IDLE_TIMEOUT_SECONDS,
-                            speech_speed=1.0)
+    config = replace(config, idle_timeout_seconds=CALLER_IDLE_TIMEOUT_SECONDS,
+                     speech_speed=1.0)
     # The first phrase is fixed TTS; the second turn is served by the local
     # fixed-phrase stub, so no LLM ever rewrites the caller's own question.
     first_pcm, first_rate = _load_wav(FIRST_WAV)

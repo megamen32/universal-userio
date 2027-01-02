@@ -2,11 +2,13 @@
 
 Actual voice turn loop with isolated existing fixture; no sockets/providers/device.
 """
+from pathlib import Path
 import types
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 import test_voice_engine_fast_agent as fixtures
+from universal_userio.voice.agentcall_bridge import controller as control, session
 
 
 BRIDGE = types.SimpleNamespace(words={"asked": "Соединяю.", "no_answer": "Не отвечает.", "dot_left": "Ушёл."})
@@ -26,7 +28,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
             class Writer:
                 def close(self):closed.append(True);writer.close()
                 async def wait_closed(self):await writer.wait_closed()
-            with patch.object(fixtures.bridge,'wait_for_sip_answer',cli_answer),patch.object(fixtures.bridge,'request_asterisk_hangup',cli_hangup):
+            with patch.object(session,'wait_for_sip_answer',cli_answer),patch.object(session,'request_asterisk_hangup',cli_hangup):
                 return await original(reader,Writer(),broker,config,prepared,
                     answer_gate=answer if explicit else None,hangup=hangup if explicit else None)
         import sys, types
@@ -78,7 +80,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         talk=AsyncMock(return_value="no_answer")
         redial=Mock(return_value=True)
         module=types.SimpleNamespace(talk_to_dot=talk,wants_assistant=redial)
-        with patch.dict(sys.modules,{"agentcall_dot":module}), patch.object(fixtures.bridge,"qa_guest_promotion",side_effect=AssertionError("named route must remain guest")):
+        with patch.dict(sys.modules,{"agentcall_dot":module}), patch.object(session,"qa_guest_promotion",side_effect=AssertionError("named route must remain guest")):
             events,*_=await self.scenario("incoming_guest",dot=BRIDGE,
                                          phone_listener=listener,named_dot_route=True)
         talk.assert_awaited_once()
@@ -108,7 +110,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
         config=bridge.BackendConfig.from_environment()
         controller=bridge.CallController(config,{})
         pcm=b'\xe8\x03'*30000
-        with patch.object(bridge.Path,'read_bytes',return_value=b'fixture-wav'),patch.object(bridge,'wav_to_native_pcm',return_value=pcm),patch.object(bridge,'load_wait_prompts',return_value=(('Жду.',pcm),)):
+        with patch.object(Path,'read_bytes',return_value=b'fixture-wav'),patch.object(control, 'wav_to_native_pcm',return_value=pcm),patch.object(control, 'load_wait_prompts',return_value=(('Жду.',pcm),)):
             result=controller.prepare_incoming('')
         self.assertTrue(controller.prepared_calls[result['call_id']].host_answered_incoming)
 
@@ -140,7 +142,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
                     wav.setparams((1,2,8000,0,'NONE','not compressed'))
                     wav.writeframes(b'\xe8\x03\x18\xfc'*16000)
             dot=types.SimpleNamespace(phone_dot=lambda:BRIDGE)
-            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
+            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(control,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
                 controller=fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(),{})
                 for caller,mode in (('+79990000001','incoming'),('','incoming_guest')):
                     receipt=controller.prepare_incoming(caller)

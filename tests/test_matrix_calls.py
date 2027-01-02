@@ -265,7 +265,8 @@ def test_voice_config_for_request_applies_endpoint_model_and_key_without_persist
     def respond(url, **kwargs):
         requests.append((url,kwargs))
         return ('{"choices":[{"message":{"content":"Ответ модели"}}]}'.encode(), 'application/json')
-    monkeypatch.setattr(voice, '_request', respond)
+    from universal_userio.voice.agentcall_bridge import speech_pipeline
+    monkeypatch.setattr(speech_pipeline, '_request', respond)
     assert pipeline.reply('Вопрос тестового звонка') == 'Ответ модели'
     request_url, request_kwargs=requests[0]
     assert request_url == 'https://omni.example/v1/chat/completions'

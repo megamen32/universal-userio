@@ -10,6 +10,7 @@ from unittest.mock import patch
 import test_voice_engine_fast_agent as fixtures
 from universal_userio.voice import agentcall_dot as dot
 from universal_userio.voice import phone_dot_routes as routes
+from universal_userio.voice.agentcall_bridge import controller as control
 
 FIRST = "12025550123"
 SECOND = "12025550124"
@@ -93,9 +94,9 @@ class PhoneDotRouteConfiguration(unittest.TestCase):
         bridge = fixtures.bridge
         controller = bridge.CallController(bridge.BackendConfig.from_environment(), {})
         with patch.dict(sys.modules, {"agentcall_dot": dot}), \
-                patch.object(bridge.Path, "read_bytes", return_value=b'fixture'), \
-                patch.object(bridge, "wav_to_native_pcm", return_value=PCM), \
-                patch.object(bridge, "load_wait_prompts", return_value=(("Жду.", PCM),)):
+                patch.object(Path, "read_bytes", return_value=b'fixture'), \
+                patch.object(control, "wav_to_native_pcm", return_value=PCM), \
+                patch.object(control, "load_wait_prompts", return_value=(("Жду.", PCM),)):
             def prepare(caller):
                 receipt = controller.prepare_incoming(caller, host_route_admitted=True)
                 return controller.prepared_calls[receipt["call_id"]]

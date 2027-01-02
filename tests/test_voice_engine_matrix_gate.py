@@ -8,6 +8,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 import test_voice_engine_fast_agent as fixtures
+from universal_userio.voice.agentcall_bridge import session
 
 
 class MatrixGateTests(unittest.IsolatedAsyncioTestCase):
@@ -40,7 +41,7 @@ class MatrixGateTests(unittest.IsolatedAsyncioTestCase):
         original = fixtures.bridge.handle_call
         gate = AsyncMock(return_value=True)
         async def matrix_handle(*args, **kwargs):
-            with patch.object(fixtures.bridge,'wait_for_sip_answer',
+            with patch.object(session,'wait_for_sip_answer',
                               side_effect=AssertionError('Matrix must not wait for SIP')):
                 return await original(*args,**kwargs,answer_gate=gate)
         with patch.object(fixtures.bridge,'handle_call',side_effect=matrix_handle):

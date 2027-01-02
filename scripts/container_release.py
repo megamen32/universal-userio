@@ -118,6 +118,8 @@ BACKEND_NATIVE_CORE_HASH_PATHS = (
     'rust/userio-core/src/mcp_compaction.rs',
     'rust/userio-core-python/Cargo.toml', 'rust/userio-core-python/Cargo.lock',
     'rust/userio-core-python/src/lib.rs',
+    'rust/userio-core/src/voice_audio.rs',
+    'rust/userio-core-python/src/voice_audio.rs',
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/guarded_delivery_resolution.rs',
@@ -225,6 +227,8 @@ BACKEND_MCP_READ_CATALOG_HASH_ADDITIONS = (
 # replacement always hashes the entire current manifest; recovery selects
 # these additions only when the original immutable Git tree actually has them.
 BACKEND_REVISION_ADDED_SOURCES = (
+    'rust/userio-core/src/voice_audio.rs',
+    'rust/userio-core-python/src/voice_audio.rs',
     'rust/userio-core/src/live_history_header.rs',
     'rust/userio-core/src/live_history_identity_plan.rs',
     'rust/userio-core/src/guarded_delivery_resolution.rs',
