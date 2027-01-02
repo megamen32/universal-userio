@@ -143,6 +143,63 @@ assert all(call[2] == 1 for call in calls)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_clean_process_dot_import_preserves_shared_pcm_and_dependency_errors(self):
+        # Exercise only imports. The flat deployment ships the voice directory
+        # without the package root; no phone, transport, or native calls run.
+        script = """
+import sys
+import types
+from pathlib import Path
+
+def deny_external_effects(event, args):
+    if event.startswith("socket.") or event in {"subprocess.Popen", "os.system"}:
+        raise AssertionError("real external effect")
+sys.addaudithook(deny_external_effects)
+voice = Path(sys.argv[1])
+sys.path.insert(0, str(voice))
+mode = sys.argv[2]
+
+if mode == "missing-inner-dependency":
+    class MissingDependency:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "universal_userio":
+                raise ModuleNotFoundError(name="synthetic_pcm_dependency")
+    sys.meta_path.insert(0, MissingDependency())
+    try:
+        import agentcall_dot
+    except ModuleNotFoundError as exc:
+        assert exc.name == "synthetic_pcm_dependency", exc.name
+    else:
+        raise AssertionError("an internal missing dependency was hidden")
+else:
+    if mode == "package":
+        # Load the actual PCM module without initializing unrelated UserIO
+        # services: these namespace shells stand in for the installed package.
+        for name, directory in (
+            ("universal_userio", voice.parent),
+            ("universal_userio.voice", voice),
+        ):
+            package = types.ModuleType(name)
+            package.__path__ = [str(directory)]
+            sys.modules[name] = package
+        from universal_userio.voice.agentcall_bridge import pcm
+    else:
+        from agentcall_bridge import pcm
+    import agentcall_dot
+    assert agentcall_dot.pcm16_levels is pcm.pcm16_levels
+    assert agentcall_dot.resample_pcm16 is pcm.resample_pcm16
+    if mode == "package":
+        assert "agentcall_bridge.pcm" not in sys.modules
+"""
+        for mode in ("standalone", "package", "missing-inner-dependency"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", "-B", "-c", script, str(VOICE), mode],
+                    cwd=directory, check=False, capture_output=True, text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_direct_urllib_users_explicitly_import_request(self):
         # Do not let import order accidentally hide a direct dependency.
         for name in ("speech_http", "provider", "speech_pipeline"):

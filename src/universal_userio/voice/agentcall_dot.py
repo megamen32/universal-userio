@@ -15,7 +15,12 @@ import uuid
 from pathlib import Path
 from typing import NamedTuple
 
-from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels, resample_pcm16
+try:
+    from universal_userio.voice.agentcall_bridge.pcm import pcm16_levels, resample_pcm16
+except ModuleNotFoundError as error:
+    if error.name != "universal_userio":
+        raise
+    from agentcall_bridge.pcm import pcm16_levels, resample_pcm16
 
 AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
