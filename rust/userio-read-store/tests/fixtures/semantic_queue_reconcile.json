@@ -1,0 +1,196 @@
+{
+  "owner": "fixture-a",
+  "fingerprint": "namespace-a",
+  "limit": 200,
+  "messages": [
+    {
+      "owner": "fixture-a",
+      "rowid": 4,
+      "body_kind": "whitespace",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 5,
+      "body_kind": "nonempty",
+      "deleted": true
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 7,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 8,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-b",
+      "rowid": 9,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 10,
+      "body_kind": "blank",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 11,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "rowid": 0,
+      "body_kind": "nonempty",
+      "deleted": false
+    }
+  ],
+  "hints": [
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 8,
+      "operation": "upsert",
+      "revision": 3,
+      "created_at": 2
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 4,
+      "operation": "upsert",
+      "revision": 1,
+      "created_at": 0
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 5,
+      "operation": "upsert",
+      "revision": 2,
+      "created_at": 0
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 7,
+      "operation": "delete",
+      "revision": 4,
+      "created_at": 1
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 9,
+      "operation": "upsert",
+      "revision": 5,
+      "created_at": 2
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 10,
+      "operation": "upsert",
+      "revision": 6,
+      "created_at": 3
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 11,
+      "operation": "upsert",
+      "revision": 7,
+      "created_at": 3
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 0,
+      "operation": "upsert",
+      "revision": 1,
+      "created_at": 4
+    },
+    {
+      "owner": "fixture-b",
+      "fingerprint": "namespace-a",
+      "rowid": 9,
+      "operation": "upsert",
+      "revision": 1,
+      "created_at": -1
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-other",
+      "rowid": 4,
+      "operation": "upsert",
+      "revision": 1,
+      "created_at": -1
+    }
+  ],
+  "current": [
+    {
+      "rowid": 4,
+      "revision": 1
+    },
+    {
+      "rowid": 5,
+      "revision": 2
+    },
+    {
+      "rowid": 7,
+      "revision": 5
+    },
+    {
+      "rowid": 8,
+      "revision": null
+    },
+    {
+      "rowid": 9,
+      "revision": null
+    },
+    {
+      "rowid": 10,
+      "revision": 6
+    },
+    {
+      "rowid": 11,
+      "revision": 8
+    },
+    {
+      "rowid": 0,
+      "revision": 1
+    }
+  ],
+  "expected_pending": [
+    4,
+    5,
+    7,
+    8,
+    9,
+    10,
+    11,
+    0
+  ],
+  "expected_upserts": [
+    4,
+    8,
+    11
+  ],
+  "expected_reset": [
+    4
+  ],
+  "expected_nonupsert_candidates": [
+    5,
+    10,
+    0
+  ],
+  "expected_applied": 1,
+  "expected_deferred": 2
+}

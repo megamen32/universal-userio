@@ -1,0 +1,111 @@
+{
+  "initial": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 2 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH 21 22\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "UID FETCH 21 (BODY.PEEK[])",
+        "response": "* 1 FETCH (UID 21 BODY[] {98}\r\nFrom: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n)\r\nA0005 OK FETCH\r\n"
+      },
+      {
+        "command": "UID FETCH 22 (BODY.PEEK[])",
+        "response": "* 1 FETCH (UID 22 BODY[] {98}\r\nFrom: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n)\r\nA0006 OK FETCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0007 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [
+      "email:fixture:42:21",
+      "email:fixture:42:22"
+    ],
+    "candidate": "42:22"
+  },
+  "existing": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 2 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH 21 22\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "UID FETCH 22 (BODY.PEEK[])",
+        "response": "* 1 FETCH (UID 22 BODY[] {98}\r\nFrom: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n)\r\nA0005 OK FETCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0006 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [
+      "email:fixture:42:22"
+    ],
+    "candidate": "42:22"
+  },
+  "reset": {
+    "greeting": "* OK fictional IMAP ready\r\n",
+    "turns": [
+      {
+        "command": "CAPABILITY",
+        "response": "* CAPABILITY IMAP4rev1\r\nA0001 OK CAPABILITY\r\n"
+      },
+      {
+        "command": "LOGIN fixture@gmail.invalid \"fixture-password\"",
+        "response": "A0002 OK LOGIN\r\n"
+      },
+      {
+        "command": "EXAMINE INBOX",
+        "response": "* 2 EXISTS\r\n* OK [UIDVALIDITY 42] fixture\r\nA0003 OK [READ-ONLY] EXAMINE\r\n"
+      },
+      {
+        "command": "UID SEARCH ALL",
+        "response": "* SEARCH 21 22\r\nA0004 OK SEARCH\r\n"
+      },
+      {
+        "command": "UID FETCH 21 (BODY.PEEK[])",
+        "response": "* 1 FETCH (UID 21 BODY[] {98}\r\nFrom: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n)\r\nA0005 OK FETCH\r\n"
+      },
+      {
+        "command": "UID FETCH 22 (BODY.PEEK[])",
+        "response": "* 1 FETCH (UID 22 BODY[] {98}\r\nFrom: sender@example.invalid\r\nSubject: fixture\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n)\r\nA0006 OK FETCH\r\n"
+      },
+      {
+        "command": "LOGOUT",
+        "response": "* BYE logout\r\nA0007 OK LOGOUT\r\n"
+      }
+    ],
+    "received": [
+      "email:fixture:42:21",
+      "email:fixture:42:22"
+    ],
+    "candidate": "42:22"
+  }
+}

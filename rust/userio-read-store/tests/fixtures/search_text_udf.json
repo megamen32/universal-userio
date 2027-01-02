@@ -1,0 +1,34 @@
+[
+  {
+    "input": null,
+    "expected": ""
+  },
+  {
+    "input": "",
+    "expected": ""
+  },
+  {
+    "input": "Straße ＴＥＳＴ ﬃ İ Σς",
+    "expected": "strasse test ffi i σσ"
+  },
+  {
+    "input": "ЁЖ ёж",
+    "expected": "еж еж"
+  },
+  {
+    "input": "ref: +000 (000) 0000 / @Toy_Ref",
+    "expected": "ref 0000000000 toy_ref"
+  },
+  {
+    "input": "A\u0000B",
+    "expected": "a b"
+  },
+  {
+    "input": "I İ Ꭰ ꭰ",
+    "expected": "i i Ꭰ Ꭰ"
+  },
+  {
+    "input": "１２３４５６７",
+    "expected": "1234567"
+  }
+]

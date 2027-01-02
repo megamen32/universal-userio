@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import uuid
 
 import pytest
-from universal_userio import call_audio, telegram_calls
+from universal_userio import call_audio, telegram_calls, telegram_terminal_receipt as terminal
 from test_telegram_fenced_generation import setup, direct_args, fenced, close, GEN, DEST
 
 
@@ -19,6 +19,7 @@ from test_telegram_fenced_generation import setup, direct_args, fenced, close, G
     'wrong_counter', 'wrong_account', 'wrong_recipient', 'wrong_type', 'false_discard',
     'generic_status', 'close_timeout', 'worker_error', 'accepted_request',
     'user_stop', 'tampered_counter', 'tampered_status', 'sync_failure',
+    'native_exact', 'native_peer_refused', 'native_discard_refused', 'native_discard_malformed',
 ])
 def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_call(
         setup, monkeypatch, mode):
@@ -34,6 +35,31 @@ def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_cal
                  account_id=DEST['account_ref'], recipient_id=DEST['target'],
                  call_id='11', request_id='rpc-00000002', discarded=True)
     seen = []
+    selected = []
+    if mode.startswith('native_'):
+        def evaluate(raw):
+            request = json.loads(raw)
+            operation = request['operation']
+            selected.append(operation)
+            input = request['input']
+            if operation == 'telegram.validate_call_peer':
+                assert input['caller'] == DEST['account_ref'].split(':')[1]
+                assert input['target'] == DEST['target']
+                assert input['receipt']['id'] == '11'
+                value = {'valid': mode != 'native_peer_refused'}
+            elif operation == 'telegram.validate_discard_receipt':
+                assert input['expected'] == exact
+                assert input['receipt'] == exact
+                value = {'valid': mode != 'native_discard_refused'}
+                if mode == 'native_discard_malformed':
+                    value = {'valid': 1}
+            elif operation == 'telegram.validate_terminal_missed':
+                value = {'valid': True}
+            else:
+                raise AssertionError('unexpected core operation')
+            return json.dumps(dict(version=1, request_id=request['request_id'], ok=True,
+                                   result=value)).encode()
+        monkeypatch.setattr(terminal, 'configured_read_evaluator', lambda: evaluate)
     stop = threading.Event()
     class FakeProvider:
         def _request(self, method, path, payload=None):
@@ -90,6 +116,10 @@ def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_cal
                     emit({'event':'telegram_rpc','request_id':'1','method':'phone.requestCall',
                           'params':{'user_id':DEST['target']}})
                 elif frame.get('type') == 'rpc_result' and frame['request_id'] == '1':
+                    if mode == 'native_peer_refused':
+                        assert frame.get('error') is True
+                        reader.feed_eof()
+                        return
                     assert frame['result']['id'] == '11'
                     if mode == 'eof':
                         reader.feed_eof()
@@ -125,7 +155,7 @@ def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_cal
     result = fenced(service)
     assert result['call_id'] == call_id and result['request_id'] == request_id
     assert result['store_generation'] == GEN
-    if mode == 'exact_proposed_receipt':
+    if mode in ('exact_proposed_receipt', 'native_exact'):
         # Desired future contract: root explicitly confirms a matching durable
         # provider Missed receipt, not a generic true/local-ended/EOF signal.
         assert result['safe_to_fallback'] is True
@@ -143,5 +173,12 @@ def test_only_exact_same_admission_terminal_proof_may_qualify_healthy_missed_cal
     assert len([p for m,path,p in seen if path.endswith('/rpc')
                 and p['method']=='phone.requestCall']) == 1
     assert len([p for m,path,p in seen if path.endswith('/rpc')
-                and p['method']=='phone.discardCall']) == (0 if mode=='eof' else 1)
+                and p['method']=='phone.discardCall']) == (0 if mode in ('eof', 'native_peer_refused') else 1)
     original_provider._request.assert_not_called()
+
+    if mode.startswith('native_'):
+        assert selected[0] == 'telegram.validate_call_peer'
+        if mode != 'native_peer_refused':
+            assert selected[1] == 'telegram.validate_discard_receipt'
+        if mode != 'native_exact':
+            assert 'telegram.validate_terminal_missed' not in selected

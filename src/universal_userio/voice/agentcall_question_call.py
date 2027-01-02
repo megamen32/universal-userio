@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import array
 import asyncio
-from collections import deque
 from dataclasses import dataclass
 import json
 import math
@@ -165,16 +164,18 @@ class QuestionCalls:
 
     def __init__(self, settings: Settings, deps: Deps, *, audio_port_of: Callable[[], int]):
         self.settings, self.deps, self.audio_port_of = settings, deps, audio_port_of
-        self.pending: dict[str, asyncio.Future] = {}
-        self.finished: deque = deque(maxlen=256)
+        from universal_userio.voice.agentcall_question_custody import create_question_custody
+        self._custody = create_question_custody()
+        self.pending: dict[str, tuple[int, asyncio.Future]] = {}
 
     def expects(self, call_id: str) -> bool:
-        return call_id in self.pending or call_id in self.finished
+        return self._custody.expects(call_id)
 
     async def attach(self, call_id: str, reader, writer) -> None:
-        """Hand an AudioSocket to its waiting call; a late one is hung up."""
-        waiter = self.pending.get(call_id)
-        if waiter is None or waiter.done():
+        """Hand exactly one AudioSocket to its waiting call; a late one is hung up."""
+        pending = self.pending.get(call_id)
+        if (pending is None or pending[1].done()
+                or not self._custody.claim_attachment(call_id, pending[0])):
             try:
                 writer.write(frame(HANGUP))
                 await writer.drain()
@@ -182,7 +183,7 @@ class QuestionCalls:
                 pass
             return await _close(writer)
         done = asyncio.get_running_loop().create_future()
-        waiter.set_result((reader, writer, done))
+        pending[1].set_result((reader, writer, done))
         await done
 
     async def serve(self, request: dict, reader, writer) -> None:
@@ -215,8 +216,11 @@ class QuestionCalls:
             await asyncio.to_thread(deps.prepare_line, max(0.0, wait))
             if deps.clock() >= not_after:
                 return await _send(control, {'event': 'refused', 'reason': 'not_after_passed'})
+        token = self._custody.reserve(call_id)
+        if token is None:
+            return await _send(control, {'event': 'refused', 'reason': 'duplicate_call_id'})
         waiter = asyncio.get_running_loop().create_future()
-        self.pending[call_id] = waiter
+        self.pending[call_id] = (token, waiter)
         try:
             try:
                 await deps.originate(originate_command(call_id, settings.target, self.audio_port_of()))
@@ -226,19 +230,33 @@ class QuestionCalls:
                 audio_reader, audio, done = await asyncio.wait_for(asyncio.shield(waiter), settings.ring_seconds)
             except asyncio.TimeoutError:
                 return await _send(control, {'event': 'no_answer'})
-        finally:
-            self.pending.pop(call_id, None)
-            self.finished.append(call_id)
-        try:
             await self.converse(control_reader, control, audio_reader, audio)
         finally:
+            # Release the exact reservation, not the UUID's possible future
+            # generation. Even an uncertain originate may have attached its
+            # stream before failing or being cancelled; close that owned stream.
             try:
-                audio.write(frame(HANGUP))
-                await audio.drain()
-            except (ConnectionError, OSError):
-                pass
-            await _close(audio)
-            done.set_result(None)
+                if self.pending.get(call_id) == (token, waiter):
+                    self.pending.pop(call_id)
+                if not self._custody.finish(call_id, token):
+                    raise RuntimeError('question call custody lost')
+            finally:
+                if waiter.done() and not waiter.cancelled():
+                    _, audio, done = waiter.result()
+                    try:
+                        try:
+                            audio.write(frame(HANGUP))
+                            await audio.drain()
+                        except (ConnectionError, OSError):
+                            pass
+                    finally:
+                        try:
+                            await _close(audio)
+                        finally:
+                            if not done.done():
+                                done.set_result(None)
+                else:
+                    waiter.cancel()
 
     async def converse(self, control_reader, control, audio_reader, audio) -> None:
         inbox, hung = asyncio.Queue(), asyncio.Event()
@@ -269,13 +287,21 @@ class QuestionCalls:
         if hung.is_set():
             return {'event': 'hangup'}
         try:
+            from universal_userio.voice.agentcall_playback_transport import create_playback_packetizer
+            packetizer = create_playback_packetizer(8000, AUDIO, FRAME_BYTES, frame, pad_final=False)
             pcm = await asyncio.wait_for(self.deps.synthesize(text), self.settings.say_seconds)
+            packetizer.push(pcm)
         except Exception:
             return {'event': 'error', 'reason': 'speech_output_failed'}
         for start in range(0, len(pcm), FRAME_BYTES):
             if hung.is_set():
                 return {'event': 'hangup'}
-            audio.write(frame(AUDIO, bytes(pcm[start:start + FRAME_BYTES])))
+            packet = packetizer.next_packet()
+            if packet is None and len(pcm) - start < FRAME_BYTES:
+                packet = packetizer.finish_packet()
+            if packet is None:
+                raise ValueError('question playback packet missing')
+            audio.write(packet)
             await audio.drain()
             await asyncio.sleep(self.settings.frame_seconds)
         return {'event': 'said'}
@@ -283,7 +309,9 @@ class QuestionCalls:
     async def listen(self, inbox: asyncio.Queue, hung: asyncio.Event) -> dict:
         """One DTMF digit, one recognised utterance, silence or hangup; bounded."""
         loop = asyncio.get_running_loop()
-        deadline, said = loop.time() + self.settings.listen_seconds, Utterance()
+        from universal_userio.voice.agentcall_question_listen import create_question_utterance
+        deadline = loop.time() + self.settings.listen_seconds
+        said = create_question_utterance(Utterance, endpoint, self.settings)
         while not (hung.is_set() and inbox.empty()):
             try:
                 kind, data = await asyncio.wait_for(inbox.get(), deadline - loop.time())
@@ -292,16 +320,21 @@ class QuestionCalls:
             if kind == 'hangup':
                 inbox.put_nowait((kind, data))  # stays hung up for the next step
                 return {'event': 'hangup'}
-            if kind == 'dtmf' and data:
-                return {'event': 'input', 'method': 'dtmf', 'value': data}
-            said, ended = endpoint(said, data, self.settings)
-            if ended:
-                text, said = await self.recognise(said.pcm), Utterance()
+            if kind == 'dtmf':
+                if data:
+                    return {'event': 'input', 'method': 'dtmf', 'value': data}
+                # An empty/non-ASCII digit from the existing wire decoder
+                # is no input, not a PCM frame.
+                continue
+            pcm = said.push(data)
+            if pcm is not None:
+                text = await self.recognise(pcm)
                 if text:
                     return {'event': 'input', 'method': 'speech', 'value': text}
         if hung.is_set() and inbox.empty():
             return {'event': 'hangup'}
-        text = await self.recognise(said.pcm) if said.pcm else ''
+        remaining = said.pending_pcm()
+        text = await self.recognise(remaining) if remaining else ''
         return {'event': 'input', 'method': 'speech', 'value': text} if text else {'event': 'silence'}
 
     async def recognise(self, pcm: bytes) -> str:

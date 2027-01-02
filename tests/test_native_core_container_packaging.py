@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 MARKER = 'deploy/containers/check_userio_core.py'
 PACKAGE_PATHS = ('setup.cfg', 'MANIFEST.in')
+FACADE_PATHS = ('rust/userio-mcp-facade/Cargo.toml', 'rust/userio-mcp-facade/Cargo.lock',
+                'rust/userio-mcp-facade/src/lib.rs')
 UNICODE_ATTRIBUTION_PATHS = tuple(
     f'rust/userio-core/tests/fixtures/unicode-15.0.0/{name}'
     for name in ('CaseFolding.txt', 'LICENSE', 'PROVENANCE.md', 'CaseFolding.part2.txt', 'CaseFolding.part3.txt')
@@ -40,9 +42,10 @@ class CoreContainerPackaging(unittest.TestCase):
             git(root, 'init', '-q', '-b', 'main')
             git(root, 'config', 'user.email', 'fixture@example.invalid')
             git(root, 'config', 'user.name', 'Fixture')
-            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, *PACKAGE_PATHS, MARKER,
+            paths = [*runtime_release._REQUIRED_PATHS, *CRATE_PATHS, *PACKAGE_PATHS, *FACADE_PATHS, MARKER,
                      'src/universal_userio/service.py', 'rust/userio-core/target/cache',
-                     'rust/userio-core/tests/fixture.txt', 'rust/unrelated/Cargo.toml']
+                     'rust/userio-core/tests/fixture.txt', 'rust/unrelated/Cargo.toml',
+                     'rust/userio-mcp-facade/tests/mcp_facade.rs', 'rust/userio-mcp-facade/target/cache']
             for name in paths:
                 p = root / name
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -59,10 +62,10 @@ class CoreContainerPackaging(unittest.TestCase):
             with tarfile.open(dest) as archive:
                 names = archive.getnames()
                 identity = json.load(archive.extractfile('deploy/containers/release.json'))
-                for name in (*CRATE_PATHS, *PACKAGE_PATHS, MARKER):
+                for name in (*CRATE_PATHS, *PACKAGE_PATHS, *FACADE_PATHS, MARKER):
                     self.assertIn(name, names)
                     self.assertEqual(archive.extractfile(name).read(), ('committed ' + name).encode())
-                for name in paths[-3:]:
+                for name in paths[-5:]:
                     self.assertNotIn(name, names)
             new = runtime_release.build_manifest(root, revision=rev, container_native=True)
             self.assertEqual({e['path']: e['sha256'] for e in new['entries']}[CRATE_PATHS[1]],
@@ -158,7 +161,7 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertIn("python3 -m tools.select_image_targets", workflow)
         self.assertIn("fromJSON(needs.changes.outputs.targets)", workflow)
         for relative, expected in (
-                ("rust/userio-core/src/command.rs", ("backend", "voice", "portable-voice")),
+                ("rust/userio-core/src/command.rs", ("backend", "voice", "portable-voice", "native-server")),
                 ("rust/userio-core-python/Cargo.lock", ("backend", "voice", "portable-voice")),
                 ("rust/userio-core/tests/fixtures/read_contract_v1.json", ()),
                 ("rust/userio-core-python/README.md", ())):
@@ -172,11 +175,30 @@ class CoreContainerPackaging(unittest.TestCase):
         self.assertEqual(actual, listed)
 
 
+    def test_voice_receive_and_telemost_archive_resume_are_provenance_inputs(self):
+        for name in ("voice_incoming_receive.rs", "voice_incoming_receive_tests.rs",
+                     "telemost_archive_resume.rs", "telemost_watch_tracks.rs",
+                     "telemost_stop_receipt.rs"):
+            path = "rust/userio-core/src/" + name
+            with self.subTest(path=path):
+                self.assertTrue(runtime_release.native_core_source(path))
+                self.assertEqual(container_release.BACKEND_NATIVE_CORE_HASH_PATHS.count(path), 1)
+                self.assertEqual(container_release.BACKEND_REVISION_ADDED_SOURCES.count(path), 1)
+
+    def test_matrix_inbound_intake_is_revision_added_provenance(self):
+        path = "rust/userio-core/src/matrix_inbound_intake.rs"
+        self.assertTrue(runtime_release.native_core_source(path))
+        self.assertEqual(container_release.BACKEND_NATIVE_CORE_HASH_PATHS.count(path), 1)
+        self.assertEqual(container_release.BACKEND_REVISION_ADDED_SOURCES.count(path), 1)
+
     def test_next_adapter_sources_are_revision_added_provenance(self):
         names = (
-            'adapter_read_sdk', 'dion_history_adapter', 'dion_history_connector_v1',
+            'adapter_read_sdk', 'chatgpt_body_projection', 'dion_history_adapter', 'dion_history_connector_v1',
             'email_read_adapter', 'gmail_poll_adapter', 'mail_read_sdk_bridge',
             'matrix_adapter_core', 'matrix_yandex_adapter_commands', 'max_catalog_projection',
+            'native_email_read', 'sms_message_projection', 'read_startup_paths',
+            'native_himalaya_read', 'mcp_control', 'sms_gateway_inbound', 'sms_gateway_http_transport',
+            'native_himalaya_sender', 'sms_gateway_timestamp',
             'telegram_sdk_read', 'telegram_whatsapp_projection_commands', 'telegram_whatsapp_sdk',
             'telemost_metadata_adapter', 'telemost_metadata_http_bridge', 'telemost_metadata_projection',
             'vk_message_text', 'whatsapp_read_adapter', 'yandex_messenger_adapter_core',
@@ -832,7 +854,12 @@ class CoreContainerPackaging(unittest.TestCase):
 
     def test_linked_native_sources_recover_only_after_their_revision_addition(self):
         additions = tuple("rust/userio-core/src/" + name + ".rs" for name in
-                          ("archive_wav", "contact_projection", "scheduling", "limits"))
+                          ("archive_wav", "contact_projection", "scheduling", "limits")) + (
+            "rust/userio-read-store/src/configured_telegram_voice_retry.rs",
+            "rust/userio-read-store/src/configured_telegram_voice_download.rs",
+            "rust/userio-read-store/src/configured_telegram_registry_voice_http.rs",
+            "rust/userio-read-store/src/private_path_writer_wal_staged_voice_download_tests.rs",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
             root.mkdir()
@@ -851,7 +878,7 @@ class CoreContainerPackaging(unittest.TestCase):
 
             marker_only = commit((*CRATE_PATHS, MARKER), "original native package")
             partial = commit(additions[:1], "first linked source")
-            complete = commit(additions[1:], "remaining linked sources")
+            complete = commit((*additions[1:], container_release.NATIVE_READ_STORE_MARKER), "remaining linked sources")
             with patch.object(container_release, "ROOT", root):
                 old_paths = set(container_release.backend_recovery_hash_paths(marker_only, {}))
                 partial_paths = set(container_release.backend_recovery_hash_paths(partial, {}))

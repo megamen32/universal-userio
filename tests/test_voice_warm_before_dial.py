@@ -29,7 +29,8 @@ def run(monkeypatch, *, transcribe, tempo=None, limit="30"):
 
     async def originate(call_id):
         order.append("dial")
-        order.append(prepared.pop(call_id).greeting_pcm)
+        from universal_userio.voice.agentcall_prepared_registry import consume_prepared_call
+        order.append(consume_prepared_call(controller.prepared_calls, call_id).greeting_pcm)
 
     def heard(pcm):
         order.append("listen")

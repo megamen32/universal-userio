@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import signal
 import socket
@@ -36,8 +37,38 @@ def _own_id(client: MaxClient) -> str:
     return str(((getattr(client, "profile", None) or {}).get("profile") or {}).get("contact", {}).get("id") or "")
 
 
+def _attachment_display(typ, item, evaluator):
+    # Only ordinary display-field presence crosses the pure ABI. Opaque
+    # values, provider identity, attachment tokens and URLs stay in Python.
+    if evaluator is None:
+        display = {"kind": typ or "unknown"}
+        for src, dst in (("name", "filename"), ("fileName", "filename"),
+                         ("mimeType", "content_type"), ("size", "size")):
+            if src in item:
+                display[dst] = item[src]
+        return display
+    present = [key for key in ("name", "fileName", "mimeType", "size") if key in item]
+    result = evaluate_result(evaluator, "max.project_attachment_display",
+                             {"kind": typ, "present": present})
+    fields = result.get("fields") if type(result) is dict else None
+    expected = ({"filename"} if "name" in present or "fileName" in present else set())
+    expected |= ({"content_type"} if "mimeType" in present else set())
+    expected |= ({"size"} if "size" in present else set())
+    allowed = {"filename": {"name", "fileName"}, "content_type": {"mimeType"}, "size": {"size"}}
+    if (type(result) is not dict or set(result) != {"kind", "fields"}
+            or result["kind"] != (typ or "unknown")
+            or type(fields) is not dict or set(fields) != expected
+            or any(type(src) is not str or src not in allowed[dst] or src not in present
+                   for dst, src in fields.items())
+            or (fields.get("filename") == "name" and "fileName" in present)):
+        raise CoreBindingError()
+    return {"kind": result["kind"], **{dst: item[fields[dst]]
+            for dst in ("filename", "content_type", "size") if dst in fields}}
+
+
 def message_envelope(row: dict, *, chat_id: str, own_id: str, kind: str = "direct",
-                     reconciliation: bool = False, title: str = "") -> dict | None:
+                     reconciliation: bool = False, title: str = "",
+                     attachment_evaluator=None) -> dict | None:
     """Retain the provider origin; attachment tokens are never projected."""
     if row.get("id") is None:
         return None
@@ -50,11 +81,10 @@ def message_envelope(row: dict, *, chat_id: str, own_id: str, kind: str = "direc
             "chat_id": chat_id, "message_id": str(row["id"]),
         }}
         for src, dst in [("fileId", "attachment_id"), ("photoId", "attachment_id"),
-                         ("videoId", "attachment_id"), ("audioId", "attachment_id"), ("stickerId", "attachment_id"),
-                         ("name", "filename"), ("fileName", "filename"),
-                         ("mimeType", "content_type"), ("size", "size")]:
+                         ("videoId", "attachment_id"), ("audioId", "attachment_id"), ("stickerId", "attachment_id")]:
             if src in item:
                 att[dst] = item[src]
+        att.update(_attachment_display(typ, item, attachment_evaluator))
         if typ == "sticker":
             # This is the public sticker thumbnail, not a signed file token.
             url = str(item.get("url") or "")
@@ -156,22 +186,75 @@ def resolve_chat_metadata(client: MaxClient, chat_id: str) -> tuple[str, str]:
     return kind, name
 
 
+def _group_sender_batches(rows, cache, retry_at, now, evaluator):
+    if evaluator is None:
+        # REMOVE_AFTER 2027-03-31: retain the Python rollback until the
+        # compiled native provider lookup planning acceptance.
+        ids = sorted({str(row.get('sender')) for row in rows
+                      if str(row.get('sender')).isdigit() and not cache.get(str(row.get('sender')))
+                      and retry_at.get(str(row.get('sender')), 0) <= now})
+        return [ids[i:i+100] for i in range(0, len(ids), 100)]
+    # Only ordinary normalized sender IDs of these already fetched rows and
+    # their same-client presence/deadline facts cross the local pure ABI.
+    if type(now) not in (int,float) or not math.isfinite(now) or now < 0:
+        raise CoreBindingError()
+    observed = {}
+    for row in rows:
+        sender = str(row.get('sender'))
+        if not sender.isdigit():
+            continue
+        if not sender.isascii() or len(sender) > 20 or int(sender) > 2**64-1:
+            raise CoreBindingError()
+        retry = retry_at.get(sender, 0)
+        try:
+            valid_retry = type(retry) in (int,float) and math.isfinite(retry) and retry >= 0
+        except OverflowError:
+            valid_retry = False
+        if not valid_retry:
+            raise CoreBindingError()
+        observed[sender] = {'sender_id':sender, 'cached':bool(cache.get(sender)), 'retry_at':retry}
+        if len(observed) > 2048:
+            raise CoreBindingError()
+    result = evaluate_result(evaluator, 'max.plan_group_sender_lookup',
+                             {'now':now, 'senders':list(observed.values())})
+    if type(result) is not dict or set(result) != {'batches'} or type(result['batches']) is not list:
+        raise CoreBindingError()
+    batches = result['batches']
+    # Preserve the actual admitted page's contact lookup extent despite a
+    # malformed local result: no foreign, cached, premature, duplicate,
+    # missing or reordered sender and no oversized/partial earlier batch.
+    eligible = {sender for sender, item in observed.items()
+                if not item['cached'] and item['retry_at'] <= now}
+    seen = set()
+    previous = None
+    for i, batch in enumerate(batches):
+        if (type(batch) is not list or not 1 <= len(batch) <= 100
+                or (i+1 < len(batches) and len(batch) != 100)):
+            raise CoreBindingError()
+        for sender in batch:
+            if (type(sender) is not str or sender not in eligible or sender in seen
+                    or (previous is not None and sender <= previous)):
+                raise CoreBindingError()
+            seen.add(sender)
+            previous = sender
+    if seen != eligible:
+        raise CoreBindingError()
+    return batches
+
+
 def group_sender_names(client: MaxClient, rows: list[dict], cache: dict[str, str],
-                       retry_at: dict[str, float] | None = None) -> None:
+                       retry_at: dict[str, float] | None = None, *, evaluator=None) -> None:
     retry_at = {} if retry_at is None else retry_at
     now = time.monotonic()
     own = ((getattr(client, 'profile', None) or {}).get('profile') or {}).get('contact') or {}
     own_name = next((str(n.get('name')) for n in own.get('names') or [] if n.get('name')), '')
     if own.get('id') is not None and own_name:
         cache[str(own['id'])] = own_name
-    ids = sorted({str(row.get('sender')) for row in rows
-                  if str(row.get('sender')).isdigit() and not cache.get(str(row.get('sender')))
-                  and retry_at.get(str(row.get('sender')), 0) <= now})
-    if not ids or not hasattr(client, 'contacts'):
+    if not hasattr(client, 'contacts'):
         return
     try:
-        for offset in range(0, len(ids), 100):
-            batch = ids[offset:offset+100]
+        batches = _group_sender_batches(rows, cache, retry_at, now, evaluator)
+        for batch in batches:
             for value in batch:
                 retry_at[value] = now + 30
             users = client.contacts([int(value) for value in batch])
@@ -189,7 +272,7 @@ def group_sender_names(client: MaxClient, rows: list[dict], cache: dict[str, str
 def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
              route_id: str = "max", account_id: str = "max",
              stop: threading.Event | None = None, author_names: dict[str, str] | None = None,
-             author_retry: dict[str, float] | None = None) -> int:
+             author_retry: dict[str, float] | None = None, attachment_evaluator=None) -> int:
     delivered = 0
     own = _own_id(client)
     chats, titles = chat_catalog(client)
@@ -205,10 +288,11 @@ def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
             "channel" if str(chat.get("type")) == "CHANNEL" else "direct")
         rows = sorted(client.history(chat_id, backward=depth), key=lambda m: m.get("time") or 0)
         if kind in {'group','channel'}:
-            group_sender_names(client, rows, author_names, author_retry)
+            group_sender_names(client, rows, author_names, author_retry, evaluator=attachment_evaluator)
         for row in rows:
             envelope = message_envelope(row, chat_id=chat_id, own_id=own, kind=kind,
-                                        reconciliation=True, title=titles.get(chat_id, ""))
+                                        reconciliation=True, title=titles.get(chat_id, ""),
+                                        attachment_evaluator=attachment_evaluator)
             if envelope is not None:
                 if kind in {'group','channel'}:
                     envelope['sender_name'] = author_names.get(str(row.get('sender')), '')
@@ -218,7 +302,8 @@ def backfill(sink: MaxIngressClient, client: MaxClient, *, depth: int = 30,
 
 
 def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max",
-             account_id: str = "max", depth: int = 30, stop: threading.Event | None = None) -> None:
+             account_id: str = "max", depth: int = 30, stop: threading.Event | None = None,
+             attachment_evaluator=None) -> None:
     stop = stop or threading.Event()
     delay = 3
     ready = False
@@ -244,7 +329,7 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
                          for c in login.get("chats", []) if c.get("id") is not None}
                 _, titles = chat_catalog(client)
                 if depth:
-                    backfill(sink, client, depth=depth, route_id=route_id, account_id=account_id, stop=stop, author_names=author_names, author_retry=author_retry)
+                    backfill(sink, client, depth=depth, route_id=route_id, account_id=account_id, stop=stop, author_names=author_names, author_retry=author_retry, attachment_evaluator=attachment_evaluator)
                 ready, delay = True, 3
                 address_unreachable = False
                 log.info("MAX identity and history ready")
@@ -266,13 +351,14 @@ def run_loop(sink: MaxIngressClient, client: MaxClient, *, route_id: str = "max"
             row = dict((payload or {}).get("message") or payload)
             envelope = message_envelope(row, chat_id=message["chat_id"], own_id=_own_id(client),
                                         kind=kinds.get(message["chat_id"], "unknown"),
-                                        title=titles.get(message["chat_id"], ""))
+                                        title=titles.get(message["chat_id"], ""),
+                                        attachment_evaluator=attachment_evaluator)
             if envelope is not None:
                 if kinds.get(chat_id) in {'group','channel'}:
                     if len(author_names) + len(author_retry) > 2000:
                         author_names.clear()
                         author_retry.clear()
-                    group_sender_names(client, [row], author_names, author_retry)
+                    group_sender_names(client, [row], author_names, author_retry, evaluator=attachment_evaluator)
                     envelope['sender_name'] = author_names.get(str(row.get('sender')), '')
                 sink.send_max_message(envelope=envelope, account_id=account_id, route_id=route_id)
         except (TimeoutError, OSError, RuntimeError, ValueError, websocket.WebSocketException) as error:
@@ -300,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=os.environ.get("USERIO_LOG_LEVEL", "INFO"))
     route = os.environ.get("USERIO_MAX_ROUTE_ID", "max").strip() or "max"
     account = os.environ.get("USERIO_MAX_ACCOUNT_ID", "max").strip() or "max"
+    attachment_evaluator = configured_read_evaluator()
     client = _client_from_env(None)
     sink = MaxIngressClient(os.environ.get("USERIO_INGRESS_URL", "http://127.0.0.1:18093"),
                             os.environ["USERIO_API_TOKEN"])
@@ -309,9 +396,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.once:
             client.connect()
-            backfill(sink, client, depth=args.backfill, route_id=route, account_id=account, stop=stop)
+            backfill(sink, client, depth=args.backfill, route_id=route, account_id=account, stop=stop, attachment_evaluator=attachment_evaluator)
         else:
-            run_loop(sink, client, route_id=route, account_id=account, depth=args.backfill, stop=stop)
+            run_loop(sink, client, route_id=route, account_id=account, depth=args.backfill, stop=stop, attachment_evaluator=attachment_evaluator)
     finally:
         client.close()
     return 0

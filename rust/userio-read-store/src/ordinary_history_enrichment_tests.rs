@@ -6,7 +6,9 @@ fn fixture() -> ReadStore {
 }
 
 pub(super) fn fixture_with_extra(extra: &str) -> ReadStore {
-    let db = Connection::open_in_memory().unwrap();
+    fixture_on(Connection::open_in_memory().unwrap(), extra)
+}
+pub(super) fn fixture_on(db: Connection, extra: &str) -> ReadStore {
     db.execute_batch(
         "CREATE TABLE conversations(user_id TEXT,id TEXT,conversation_key TEXT,route_id TEXT,
          source TEXT,sender TEXT,updated_at REAL,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,

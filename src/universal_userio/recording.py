@@ -17,6 +17,7 @@ import uuid
 import wave
 
 from .contracts import InboxMessage
+from .rust_core_binding import configured_read_evaluator, evaluate_result
 
 BYTES_PER_SECOND = 16000 * 2
 LIVE_MIN_SECONDS = 45
@@ -74,18 +75,30 @@ class SharedRecorder:
             os.fsync(output.fileno())
         os.replace(temporary, path)
 
+    def _recording_destination(self, record):
+        return {"account_ref": record.get("account_ref", self.source),
+                "provider": record.get("provider", self.source),
+                "display_name": self.sender_name,
+                "credential_ref": record.get("credential_ref", self.source + ":recorder"),
+                "route_id": record.get("route_id", self.route_id),
+                "title": record.get("conversation_title", "Recorded meeting")}
+
+    def _completion_note(self, record):
+        return ""
+
     def _emit(self, record, body, suffix):
         if self.service is None:
             return
+        destination = self._recording_destination(record)
         store = getattr(self.service, "_store", None)
         if self.register_recording_account and store is not None and hasattr(store, "register_account"):
             store.register_account(
-                account_id=record.get("account_ref", self.source),
-                provider=record.get("provider", self.source),
-                display_name=self.sender_name,
+                account_id=destination["account_ref"],
+                provider=destination["provider"],
+                display_name=destination["display_name"],
                 can_read=True,
                 can_reply=False,
-                credential_ref=record.get("credential_ref", self.source + ":recorder"),
+                credential_ref=destination["credential_ref"],
                 user_id=record["owner"],
             )
         message = InboxMessage(
@@ -98,14 +111,14 @@ class SharedRecorder:
             direction="system",
             conversation_kind="group",
             peer_id=record["id"],
-            conversation_title=record.get("conversation_title", "Recorded meeting"),
+            conversation_title=destination["title"],
             reconciliation=True,
         )
         conversation_id, _ = self.service.receive(
             message,
-            route_id=record.get("route_id", self.route_id),
+            route_id=destination["route_id"],
             user_id=record["owner"],
-            account_ref=record.get("account_ref", self.source),
+            account_ref=destination["account_ref"],
         )
         record["conversation_id"] = conversation_id
 
@@ -156,6 +169,23 @@ class SharedRecorder:
                     track["live_transcription_error"] = type(error).__name__
                     self._save(record)
 
+    @staticmethod
+    def _archive_resume_frame(cursor, frames):
+        # The existing pure ABI name is retained for compatibility; byte/frame
+        # conversion is shared by all transports, not a second recorder.
+        if type(cursor) is not int or cursor < 0 or cursor % 2 or cursor // 2 > frames:
+            raise ValueError("invalid recording cursor")
+        evaluator = configured_read_evaluator()
+        if evaluator is None:  # explicit Python rollback only
+            return cursor // 2
+        result = evaluate_result(evaluator, "telemost.plan_archive_resume",
+                                 {"pending_offset": cursor, "total_frames": frames})
+        frame = result.get("start_frame") if type(result) is dict else None
+        if (type(result) is not dict or set(result) != {"start_frame"}
+                or type(frame) is not int or not 0 <= frame <= frames or frame * 2 != cursor):
+            raise ValueError("invalid_core_response")
+        return frame
+
     def _archive(self, record):
         from .messenger_max_media import transcribe
 
@@ -177,19 +207,22 @@ class SharedRecorder:
                     digest.update(data)
             if digest.hexdigest() != track["sha256"]:
                 raise ValueError("recording SHA mismatch")
-            os.replace(temporary, path)
-            track["archived"] = True
-            track.setdefault("transcripts", [])
             try:
-                with wave.open(str(path), "rb") as audio:
+                with wave.open(str(temporary), "rb") as audio:
                     if (
                         audio.getnchannels(),
                         audio.getsampwidth(),
                         audio.getframerate(),
                     ) != (1, 2, 16000):
                         raise ValueError("invalid recording format")
-                    cursor = int(track.get("pending_offset", 0))
-                    audio.setpos(min(cursor // 2, audio.getnframes()))
+                    cursor = track.get("pending_offset", 0)
+                    frame = self._archive_resume_frame(cursor, audio.getnframes())
+                    audio.setpos(frame)
+                    # Verify both the immutable file and exact cursor before
+                    # publishing anything over an existing verified archive.
+                    os.replace(temporary, path)
+                    track["archived"] = True
+                    track.setdefault("transcripts", [])
                     offset = cursor / BYTES_PER_SECOND
                     while pcm := audio.readframes(16000 * ARCHIVE_CHUNK_SECONDS):
                         recognized = transcribe(
@@ -224,6 +257,8 @@ class SharedRecorder:
                     transcription_status="failed",
                     transcription_error=type(error).__name__,
                 )
+            finally:
+                temporary.unlink(missing_ok=True)
             self._save(record)
         tracks = [track for track in record.get("tracks", []) if track.get("bytes", 0) > 44]
         self._emit(
@@ -234,7 +269,7 @@ class SharedRecorder:
                 if tracks
                 and all(track.get("transcription_status") == "ready" for track in tracks)
                 else "Расшифровка пока недоступна."
-            ),
+            ) + self._completion_note(record),
             "completed",
         )
         self._save(record)

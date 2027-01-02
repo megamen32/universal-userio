@@ -1,0 +1,179 @@
+{
+  "cases": [
+    {
+      "name": "csv",
+      "title": "fixture.csv",
+      "legacy_mime": "text/csv",
+      "legacy_filename": "fixture.csv",
+      "accepted": true
+    },
+    {
+      "name": "uppercase Unicode basename",
+      "title": "résumé.PDF",
+      "legacy_mime": "application/pdf",
+      "legacy_filename": "résumé.PDF",
+      "accepted": true
+    },
+    {
+      "name": "standard Office existing",
+      "title": "таблица.XLSX",
+      "legacy_mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "legacy_filename": "таблица.XLSX",
+      "accepted": true
+    },
+    {
+      "name": "standard Office existing",
+      "title": "contract.DOCX",
+      "legacy_mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "legacy_filename": "contract.DOCX",
+      "accepted": true
+    },
+    {
+      "name": "compression alias",
+      "title": "archive.TGZ",
+      "legacy_mime": "application/x-tar",
+      "legacy_filename": "archive.TGZ",
+      "accepted": true
+    },
+    {
+      "name": "compression suffix",
+      "title": "archive.tar.gz",
+      "legacy_mime": "application/x-tar",
+      "legacy_filename": "archive.tar.gz",
+      "accepted": true
+    },
+    {
+      "name": "SVG alias",
+      "title": "diagram.svgz",
+      "legacy_mime": "image/svg+xml",
+      "legacy_filename": "diagram.svgz",
+      "accepted": true
+    },
+    {
+      "name": "bare encoding",
+      "title": "fixture.gz",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "fixture.gz",
+      "accepted": true
+    },
+    {
+      "name": "no title",
+      "title": null,
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "file-5",
+      "accepted": true
+    },
+    {
+      "name": "empty title",
+      "title": "",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "file-5",
+      "accepted": true
+    },
+    {
+      "name": "missing extension",
+      "title": "fixture",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "fixture",
+      "accepted": true
+    },
+    {
+      "name": "dotfile",
+      "title": ".fixture",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": ".fixture",
+      "accepted": true
+    },
+    {
+      "name": "trailing dot",
+      "title": "fixture.",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "fixture.",
+      "accepted": true
+    },
+    {
+      "name": "unverified suffix refused, although reference falls back: unknown",
+      "title": "fixture.syntheticzz",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "fixture.syntheticzz",
+      "accepted": false
+    },
+    {
+      "name": "unverified suffix refused, although reference falls back: Unicode extension",
+      "title": "файл.тхт",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "файл.тхт",
+      "accepted": false
+    },
+    {
+      "name": "version-dependent WebP (absent in declared legacy runtime, present in 3.13+)",
+      "title": "fixture.webp",
+      "legacy_mime": "application/octet-stream",
+      "legacy_filename": "fixture.webp",
+      "accepted": false
+    },
+    {
+      "name": "markdown stable in configured 3.12 and both active registries",
+      "title": "fixture.md",
+      "legacy_mime": "text/markdown",
+      "legacy_filename": "fixture.md",
+      "accepted": true
+    },
+    {
+      "name": "registry conflict",
+      "title": "fixture.xml",
+      "legacy_mime": "application/xml",
+      "legacy_filename": "fixture.xml",
+      "accepted": false
+    },
+    {
+      "name": "version conflict",
+      "title": "fixture.js",
+      "legacy_mime": "text/javascript",
+      "legacy_filename": "fixture.js",
+      "accepted": false
+    },
+    {
+      "name": "OS only archive suffix",
+      "title": "fixture.7z",
+      "legacy_mime": "application/x-7z-compressed",
+      "legacy_filename": "fixture.7z",
+      "accepted": false
+    },
+    {
+      "name": "OS only uppercase compression",
+      "title": "fixture.GZ",
+      "legacy_mime": "application/gzip",
+      "legacy_filename": "fixture.GZ",
+      "accepted": false
+    },
+    {
+      "name": "data URL dynamic MIME",
+      "title": "data:text/html,fixture",
+      "legacy_mime": "text/html",
+      "legacy_filename": "data:text/html,fixture",
+      "accepted": false
+    },
+    {
+      "name": "path URL",
+      "title": "https://fixture.vk.com/a.pdf",
+      "legacy_mime": "application/pdf",
+      "legacy_filename": "https://fixture.vk.com/a.pdf",
+      "accepted": false
+    },
+    {
+      "name": "relative path",
+      "title": "../fixture.pdf",
+      "legacy_mime": "application/pdf",
+      "legacy_filename": "../fixture.pdf",
+      "accepted": false
+    },
+    {
+      "name": "control filename",
+      "title": "fixture\n.pdf",
+      "legacy_mime": "application/pdf",
+      "legacy_filename": "fixture\n.pdf",
+      "accepted": false
+    }
+  ]
+}

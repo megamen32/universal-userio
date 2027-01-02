@@ -124,6 +124,34 @@ pub(crate) fn decode_phone_archive_receipt(
     })
 }
 
+/// Exact historical SSH importer description, never an owner claim or v1
+/// receipt. Only the claim-fenced same-owner history observer may consume it.
+#[cfg(feature = "audited-writer-sqlite")]
+pub(super) fn validate_legacy_archive_receipt(
+    raw: &[u8],
+    configured_recording_host: &str,
+) -> Result<(), ReceiptDecodeError> {
+    if raw.is_empty() || raw.len() > MAX_BYTES || !configured_host(configured_recording_host) {
+        return Err(ReceiptDecodeError);
+    }
+    let UniqueObject(fields) = serde_json::from_slice(raw).map_err(|_| ReceiptDecodeError)?;
+    if fields.len() != 2 {
+        return Err(ReceiptDecodeError);
+    }
+    let host = fields
+        .get("host")
+        .and_then(Value::as_str)
+        .ok_or(ReceiptDecodeError)?;
+    let fp = fields
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .ok_or(ReceiptDecodeError)?;
+    if (host != configured_recording_host && host != "server-44") || !fingerprint(fp) {
+        return Err(ReceiptDecodeError);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

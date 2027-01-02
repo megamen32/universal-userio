@@ -6,7 +6,8 @@
 //! SDK history semantics and grants no access to a mailbox.
 
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+pub use userio_core::SmsChatSummary;
+pub use userio_core::sms_message_projection::{SmsChatMessage, SmsProjectionError, UtcDate};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SmsInboundRequest;
@@ -22,45 +23,6 @@ pub struct SmsInboundRow {
 pub trait SmsReadEffects {
     type Error;
     fn inbound(&mut self, request: SmsInboundRequest) -> Result<Vec<SmsInboundRow>, Self::Error>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SmsChatSummary {
-    pub id: String,
-    pub title: String,
-    pub username: Option<String>,
-    pub kind: &'static str,
-    pub unread_count: u64,
-}
-
-/// Exact UTC timestamp at the SDK datetime's microsecond resolution. A zero
-/// input timestamp is absent; a nonzero timestamp rounding to zero is present.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UtcDate {
-    pub unix_seconds: i64,
-    pub microsecond: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SmsChatMessage {
-    pub chat_id: String,
-    pub id: u64,
-    pub text: String,
-    pub sender_id: Option<String>,
-    pub date: Option<UtcDate>,
-    pub media_type: Option<String>,
-    pub filename: Option<String>,
-    pub caption: Option<String>,
-    pub buttons: Vec<Vec<String>>,
-    pub out: bool,
-    pub reply_to_msg_id: Option<u64>,
-    pub provider_message_id: Option<String>,
-    pub provider_reply_to_message_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SmsProjectionError {
-    InvalidTimestamp,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -82,66 +44,18 @@ fn normalized_sender(sender: &str) -> &str {
     sender.trim_start_matches('+')
 }
 
-fn utc_date(received_at: f64) -> Result<Option<UtcDate>, SmsProjectionError> {
-    if received_at == 0.0 {
-        return Ok(None);
-    }
-    // datetime.fromtimestamp in UTC accepts years 1..9999; check the range
-    // again after rounding. Split the whole seconds before multiplying the
-    // fractional portion, avoiding precision loss at contemporary epochs.
-    const MIN: i64 = -62_135_596_800;
-    const MAX: i64 = 253_402_300_799;
-    let whole = received_at.trunc();
-    if !whole.is_finite() || whole < (MIN - 1) as f64 || whole > (MAX + 1) as f64 {
-        return Err(SmsProjectionError::InvalidTimestamp);
-    }
-    let micros = ((received_at - whole) * 1_000_000.0).round_ties_even() as i64;
-    let unix_seconds = whole as i64 + micros.div_euclid(1_000_000);
-    if !(MIN..=MAX).contains(&unix_seconds) {
-        return Err(SmsProjectionError::InvalidTimestamp);
-    }
-    Ok(Some(UtcDate {
-        unix_seconds,
-        microsecond: micros.rem_euclid(1_000_000) as u32,
-    }))
-}
-
 pub fn project_message(row: SmsInboundRow) -> Result<SmsChatMessage, SmsProjectionError> {
-    let sender = normalized_sender(&row.sender).to_owned();
-    Ok(SmsChatMessage {
-        chat_id: sender.clone(),
-        id: stable_ref_id(&row.message_id),
-        text: row.body,
-        sender_id: Some(sender),
-        date: utc_date(row.received_at)?,
-        media_type: None,
-        filename: None,
-        caption: None,
-        buttons: Vec::new(),
-        out: false,
-        reply_to_msg_id: None,
-        provider_message_id: None,
-        provider_reply_to_message_id: None,
-    })
+    userio_core::sms_message_projection::project_message(
+        normalized_sender(&row.sender).to_owned(), stable_ref_id(&row.message_id),
+        row.body, row.received_at,
+    )
 }
 
 pub fn project_chat_summaries(rows: Vec<SmsInboundRow>) -> Vec<SmsChatSummary> {
-    let mut seen = HashSet::new();
-    let mut summaries = Vec::new();
-    for row in rows {
-        let sender = normalized_sender(&row.sender);
-        if sender.is_empty() || !seen.insert(sender.to_owned()) {
-            continue;
-        }
-        summaries.push(SmsChatSummary {
-            id: sender.to_owned(),
-            title: sender.to_owned(),
-            username: None,
-            kind: "dm",
-            unread_count: 0,
-        });
-    }
-    summaries
+    userio_core::project_sms_sender_summaries(
+        rows.into_iter()
+            .map(|row| normalized_sender(&row.sender).to_owned()),
+    )
 }
 
 fn effective_limit(limit: Option<i64>) -> i64 {

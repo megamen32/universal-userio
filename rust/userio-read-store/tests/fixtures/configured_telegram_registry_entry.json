@@ -1,0 +1,14 @@
+[
+{"entries":[],"declared":["fixture"],"expected":{"error":"missing"}},
+{"entries":[],"declared":[],"expected":{"error":"missing"}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","adapter":"fixture"}],"declared":["fixture"],"expected":{"error":"local"}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":"opaque-endpoint-shape","token_file":"opaque-reference-shape"}],"declared":["fixture"],"expected":{"slot":0,"max_bytes":2097152,"max_index":99}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":"opaque-endpoint-shape","token_file":"opaque-reference-shape"}],"declared":[],"expected":{"slot":0,"max_bytes":2097152,"max_index":99}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","adapter":"fixture"},{"user_id":"fictional-owner","account_ref":"fictional-account","url":"opaque-endpoint-shape","token_file":"opaque-reference-shape"},{"user_id":"fictional-owner","account_ref":"other","adapter":"fixture"},{"user_id":"other","account_ref":"fictional-account","adapter":"fixture"},{"user_id":"fictional-owner","account_ref":"fictional-account","adapter":"fixture"}],"declared":["fixture"],"expected":{"error":"ambiguous"}},
+{"entries":[{"user_id":" ","account_ref":"fictional-account","adapter":"fixture"},{"user_id":"fictional-owner","account_ref":" ","adapter":"fixture"}],"declared":["fixture"],"expected":{"error":"missing"}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":" ","token_file":"opaque-reference-shape"}],"declared":["fixture"],"expected":{"slot":0,"max_bytes":2097152,"max_index":99}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":" ","token_file":"opaque-reference-shape"}],"declared":[],"expected":{"slot":0,"max_bytes":2097152,"max_index":99}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","adapter":"fixture","http_download_max_bytes":1,"http_download_max_index":0}],"declared":["fixture"],"expected":{"error":"local"}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":"opaque-endpoint-shape","token_file":"opaque-reference-shape","http_download_max_bytes":20971520,"http_download_max_index":99}],"declared":["fixture"],"expected":{"slot":0,"max_bytes":20971520,"max_index":99}},
+{"entries":[{"user_id":"fictional-owner","account_ref":"fictional-account","url":"opaque-endpoint-shape","token_file":"opaque-reference-shape","http_download_max_bytes":20971520,"http_download_max_index":99}],"declared":[],"expected":{"slot":0,"max_bytes":20971520,"max_index":99}}
+]

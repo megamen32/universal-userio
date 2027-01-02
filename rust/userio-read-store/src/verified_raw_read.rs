@@ -36,6 +36,23 @@ impl<'a, 'r> VerifiedRawReadFact<'a, 'r> {
             decision,
         }
     }
+    /// The opaque cross-crate service ticket uses only this original bound
+    /// request and capability from its existing admission decision. No second
+    /// externally supplied capability can disagree with the actual decision.
+    pub(crate) fn bound_request(
+        &self,
+    ) -> (&'r str, &'r str, crate::workspace_chat_policy::ReadCapabilityFact) {
+        use crate::workspace_chat_policy::ReadCapabilityFact;
+        let read = match &self.decision {
+            VerifiedReadDecision::DirectOwner { capabilities, .. } if capabilities.read => {
+                ReadCapabilityFact::Enabled
+            }
+            VerifiedReadDecision::DirectOwner { .. } => ReadCapabilityFact::Disabled,
+            _ => ReadCapabilityFact::Unverified,
+        };
+        (self.method, self.raw_target, read)
+    }
+
     /// Supplemental exact negative HTTP envelope for an already observed
     /// ordinary GET refusal. This does not change the existing generic
     /// OwnerGetReply path, create a cookie effect, or admit any request.
@@ -105,6 +122,21 @@ where
         Ok(request) => request,
         Err(_) => return error(400, "invalid request target"),
     };
+    if parsed.path == "/v1/workspace/events" {
+        // Only the already custody-opened service store is eligible. The
+        // existing workspace handler consumes this exact verified admission
+        // and rechecks the raw/query/read facts and bounded cursor itself.
+        // List/phone effects are neither necessary nor substituted here.
+        let Some(opened) = context else {
+            return error(503, "read service unavailable");
+        };
+        return crate::workspace_events_read::serve_workspace_events(
+            opened.store(),
+            method,
+            raw_target,
+            Some(&admission),
+        );
+    }
     serve_private_read_with_context(request, Some(&admission), owner_dependencies, identity, context)
 }
 
@@ -135,7 +167,7 @@ fn verified_raw_request<'a, 'r, 't>(
     Ok((admission, parsed))
 }
 
-fn serve_verified_context_wire<'a, 'r>(
+pub(crate) fn serve_verified_context_wire<'a, 'r>(
     method: &str,
     raw_target: &str,
     fact: VerifiedRawReadFact<'a, 'r>,

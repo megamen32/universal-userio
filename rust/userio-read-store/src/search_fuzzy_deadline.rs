@@ -22,6 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use userio_core::search_fuzzy_driver::{
+    drive_scoped_fuzzy_candidates, FuzzyDriverCandidate, FuzzyDriverError, FuzzyDriverPage,
+};
+
 const FUZZY_BUDGET: Duration = Duration::from_secs(2);
 const VM_INSTRUCTIONS: i32 = 100;
 
@@ -29,6 +33,7 @@ const VM_INSTRUCTIONS: i32 = 100;
 pub(crate) enum FuzzyDeadlineError {
     Deadline,
     Busy,
+    RankingUnavailable,
     Page(FuzzyPageError),
 }
 
@@ -90,6 +95,77 @@ impl FuzzyDeadlineReader {
     ) -> Result<Vec<FuzzyTextCandidate>, FuzzyDeadlineError> {
         self.run(Instant::now, |store| {
             store.indexed_fuzzy_text_page(owner, scope, tokens, limit, offset)
+        })
+    }
+
+    /// Compose the existing owned reader with the exact pure rank coordinator
+    /// on a single read snapshot. Only untrusted index rank metadata leaves
+    /// this stage. No new reader constructor or selected runtime binding:
+    /// a future caller still needs actual same-store/owner custody and final
+    /// independently revalidated current rows.
+    pub(crate) fn rank_indexed_candidates(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        scope: FuzzyTextScope<'_>,
+        tokens: &[&str],
+        seen_exact_message_rows: &[i64],
+        offset: usize,
+        limit: usize,
+    ) -> Result<FuzzyDriverPage, FuzzyDeadlineError> {
+        if self.deadline.expired_at(Instant::now()) {
+            return Err(FuzzyDeadlineError::Deadline);
+        }
+        let snapshot = self
+            .store
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| map_page_error(FuzzyPageError::Storage(error), false))?;
+        let ranked = drive_scoped_fuzzy_candidates(
+            tokens,
+            seen_exact_message_rows,
+            offset,
+            limit,
+            |request| {
+                self.indexed_page(
+                    owner,
+                    FuzzyTextScope {
+                        source: scope.source,
+                        account_ref: scope.account_ref,
+                        conversation_ids: scope.conversation_ids,
+                    },
+                    tokens,
+                    i64::try_from(request.limit)
+                        .map_err(|_| FuzzyDeadlineError::RankingUnavailable)?,
+                    i64::try_from(request.offset)
+                        .map_err(|_| FuzzyDeadlineError::RankingUnavailable)?,
+                )
+                .map(|batch| {
+                    batch
+                        .into_iter()
+                        .map(|row| FuzzyDriverCandidate {
+                            document_id: row.document_id,
+                            message_rowid: row.message_rowid,
+                            indexed_text: row.indexed_text,
+                        })
+                        .collect()
+                })
+            },
+            || !self.deadline.expired_at(Instant::now()),
+        );
+        // A read transaction is discarded on all paths; no public effects
+        // or partial rank page on failed cleanup/expiry.
+        snapshot
+            .rollback()
+            .map_err(|error| map_page_error(FuzzyPageError::Storage(error), false))?;
+        if self.deadline.expired_at(Instant::now()) {
+            return Err(FuzzyDeadlineError::Deadline);
+        }
+        ranked.map_err(|error| match error {
+            FuzzyDriverError::Read(error) => error,
+            FuzzyDriverError::Deadline => FuzzyDeadlineError::Deadline,
+            FuzzyDriverError::InvalidReceipt | FuzzyDriverError::RankRejected => {
+                FuzzyDeadlineError::RankingUnavailable
+            }
         })
     }
 
@@ -202,6 +278,31 @@ mod tests {
             |_| -> Result<(), FuzzyPageError> { panic!("expired query ran") },
         );
         assert!(matches!(expired, Err(FuzzyDeadlineError::Deadline)));
+    }
+
+    #[test]
+    fn owned_reader_composes_scoped_index_pages_and_exact_suppression() {
+        let reader = fixture(Instant::now());
+        let owner = AdmittedOwner::from_admission("fixture-a").unwrap();
+        let rank = reader
+            .rank_indexed_candidates(&owner, scope(), &["alphanim"], &[11], 0, 5)
+            .unwrap();
+        assert_eq!(rank.rows.len(), 1);
+        assert_eq!(rank.rows[0].document_id, 102);
+        assert_eq!(rank.rows[0].message_rowid, 12);
+        assert_eq!(rank.rows[0].distance, 1);
+        assert_eq!(rank.rows[0].score, 0.5);
+        assert!(reader.store.connection.is_autocommit());
+        assert!(matches!(
+            reader.rank_indexed_candidates(&owner, scope(), &["alpha"], &[], 0, 5),
+            Err(FuzzyDeadlineError::RankingUnavailable)
+        ));
+        assert!(reader.store.connection.is_autocommit());
+        let expired = fixture(Instant::now() - FUZZY_BUDGET);
+        assert!(matches!(
+            expired.rank_indexed_candidates(&owner, scope(), &["alphanim"], &[], 0, 5),
+            Err(FuzzyDeadlineError::Deadline)
+        ));
     }
 
     #[test]

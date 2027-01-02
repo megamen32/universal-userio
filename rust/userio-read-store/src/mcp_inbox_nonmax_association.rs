@@ -87,6 +87,33 @@ pub(super) fn read_task_scopes(
     Ok(scopes)
 }
 
+/// Actual stored task scopes and receipts, bound to the existing owner and
+/// current transaction. The exact MAX positive link additionally requires
+/// its existing canonical operation, receipt, scope and outgoing mirror
+/// witnesses. Unproven candidates still refuse the whole page.
+pub(super) fn resolve_verified_reply(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    row: &InboxRow,
+    current: &CurrentRow,
+) -> Result<Value, AssociationUnavailable> {
+    use crate::{
+        contact_draft_base_schema::validate_draft_read_snapshot,
+        task_mandate_operations_base_schema::qualification_claims::validate_task_reply_scope_read_snapshot,
+    };
+    use AssociationUnavailable::ScopeEvidenceUnavailable;
+    if db.is_autocommit()
+        || !db
+            .is_readonly("main")
+            .map_err(|_| ScopeEvidenceUnavailable)?
+    {
+        return Err(ScopeEvidenceUnavailable);
+    }
+    validate_task_reply_scope_read_snapshot(db).map_err(|_| ScopeEvidenceUnavailable)?;
+    validate_draft_read_snapshot(db).map_err(|_| ScopeEvidenceUnavailable)?;
+    resolve(db, owner, row, current)
+}
+
 pub(super) fn resolve(
     db: &Connection,
     owner: &AdmittedOwner<'_>,

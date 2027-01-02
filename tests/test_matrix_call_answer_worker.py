@@ -123,10 +123,8 @@ def test_the_control_stream_dispatches_the_answer_action(monkeypatch):
     controller.event_broker = bridge.EventBroker(Path('/unused-test-events.sock'))
     controller.config = object()
     controller.prepared_calls = {}
-    controller._matrix_transport_busy = False
-    controller._telegram_transport_busy = False
-    controller.draining = False
-    controller.active_admissions = 0
+    from universal_userio.voice.agentcall_gateway_lifecycle import create_voice_gateway_lifecycle
+    controller._voice_lifecycle = create_voice_gateway_lifecycle()
 
     request = {"action": "matrix_answer_transport",
                "call": {"call_id": "c1", "room_id": "!r:chat.bezrabotnyi.com", "caller": CALLER},

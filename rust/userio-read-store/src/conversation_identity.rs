@@ -3,7 +3,7 @@
 //! One same-owner alias hop and four stored fields; no provider inference.
 
 use crate::{AdmittedOwner, ReadStore};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationIdentity {
@@ -24,25 +24,36 @@ impl ReadStore {
         owner: &AdmittedOwner<'_>,
         conversation_id: &str,
     ) -> rusqlite::Result<Option<ConversationIdentity>> {
-        self.connection
-            .query_row(
-                "SELECT id,source,account_ref,peer_id FROM conversations
-                 WHERE user_id=?1 AND id=COALESCE(
-                     (SELECT canonical_id FROM phone_conversation_aliases
-                      WHERE user_id=?1 AND old_id=?2), ?2)",
-                params![owner.user_id(), conversation_id],
-                |row| {
-                    Ok(ConversationIdentity {
-                        id: row.get(0)?,
-                        source: row.get(1)?,
-                        account_ref: row.get(2)?,
-                        peer_id: row.get(3)?,
-                    })
-                },
-            )
-            .optional()
+        lookup_conversation_identity(&self.connection, owner, conversation_id)
     }
 }
+
+/// Same fixed query for the read store and the caller-owned write transaction.
+/// No second alias hop, caller-supplied owner or broader lookup.
+pub(crate) fn lookup_conversation_identity(
+    connection: &Connection,
+    owner: &AdmittedOwner<'_>,
+    conversation_id: &str,
+) -> rusqlite::Result<Option<ConversationIdentity>> {
+    connection
+        .query_row(
+            include_str!("conversation_identity_lookup.sql"),
+            params![owner.user_id(), conversation_id],
+            |row| {
+                Ok(ConversationIdentity {
+                    id: row.get(0)?,
+                    source: row.get(1)?,
+                    account_ref: row.get(2)?,
+                    peer_id: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+}
+
+#[path = "conversation_account_pin.rs"]
+#[allow(dead_code)] // Wait for the operation-admitted writable runtime.
+pub(crate) mod account_pin;
 
 #[cfg(test)]
 mod tests {

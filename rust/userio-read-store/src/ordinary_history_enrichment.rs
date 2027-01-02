@@ -2,7 +2,7 @@
 //! Same immutable admitted owner, raw alias and SQLite snapshot for every
 //! selected message/header. No expiry, draft response, provider edit, audio,
 //! attachment download, read acknowledgement, or new authority.
-use super::{ordinary_stored_history_in_snapshot, OrdinaryStoredHistory, OrdinaryStoredMessage};
+use super::{OrdinaryStoredHistory, OrdinaryStoredMessage};
 use crate::{workspace_chat_policy::ReadCapabilityFact, AdmittedOwner, ReadStore};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -80,7 +80,7 @@ fn display_name(
     owner: &AdmittedOwner<'_>,
     header: &Header,
 ) -> Result<String, OrdinaryEnrichmentError> {
-    let chat_key = if matches!(header.source.as_str(), "max" | "vk" | "yandex")
+    let chat_key = if matches!(header.source.as_str(), "max" | "phone" | "vk" | "yandex")
         && !header.account_ref.is_empty()
         && !header.peer_id.is_empty()
     {
@@ -324,10 +324,24 @@ fn enriched_history_in_snapshot(
     connection: &Connection,
     admitted: &AdmittedOrdinaryHistory<'_, '_>,
 ) -> Result<EnrichedStoredHistory, OrdinaryEnrichmentError> {
-    let result = match ordinary_stored_history_in_snapshot(
+    enriched_detail_in_snapshot(connection, admitted, false)
+}
+fn enriched_mcp_history_in_snapshot(
+    connection: &Connection,
+    admitted: &AdmittedOrdinaryHistory<'_, '_>,
+) -> Result<EnrichedStoredHistory, OrdinaryEnrichmentError> {
+    enriched_detail_in_snapshot(connection, admitted, true)
+}
+fn enriched_detail_in_snapshot(
+    connection: &Connection,
+    admitted: &AdmittedOrdinaryHistory<'_, '_>,
+    include_phone: bool,
+) -> Result<EnrichedStoredHistory, OrdinaryEnrichmentError> {
+    let result = match super::stored_history_in_snapshot(
         connection,
         admitted.owner,
         admitted.raw_conversation_id,
+        include_phone,
     )? {
         OrdinaryStoredHistory::Missing => EnrichedStoredHistory::Missing,
         OrdinaryStoredHistory::UnsupportedPhone => EnrichedStoredHistory::UnsupportedPhone,
@@ -336,10 +350,27 @@ fn enriched_history_in_snapshot(
             messages,
         } => {
             let header = read_header(connection, admitted.owner, &conversation_id)?;
-            if header.source == "phone" || header.id != conversation_id {
+            if (header.source == "phone" && !include_phone) || header.id != conversation_id {
                 return Err(OrdinaryEnrichmentError::InvalidStoredFacts);
             }
-            let projected_header = project_header(connection, admitted.owner, &header)?;
+            let mut projected_header = project_header(connection, admitted.owner, &header)?;
+            if header.source == "phone" {
+                let cursor = match messages.first() {
+                    None => json!({"oldest_id":"","has_more":false}),
+                    Some(first) => {
+                        if !first.received_at.is_finite() || first.message_id.is_empty() {
+                            return Err(OrdinaryEnrichmentError::InvalidStoredFacts);
+                        }
+                        let more=connection.query_row("SELECT 1 FROM main.messages WHERE user_id=?1 AND conversation_id=?2 AND deleted_at IS NULL AND (received_at<?3 OR (received_at=?3 AND message_id<?4)) LIMIT 1",
+                            params![admitted.owner.user_id(),conversation_id,first.received_at,first.message_id],|_|Ok(())).optional()?.is_some();
+                        json!({"oldest_id":first.message_id,"has_more":more})
+                    }
+                };
+                projected_header
+                    .as_object_mut()
+                    .ok_or(OrdinaryEnrichmentError::InvalidStoredFacts)?
+                    .insert("phone_history".into(), cursor);
+            }
             let messages = messages
                 .into_iter()
                 .map(|message| project_message(connection, admitted.owner, &header, message))
@@ -354,7 +385,7 @@ fn enriched_history_in_snapshot(
 }
 
 #[path = "ordinary_history_completion.rs"]
-mod completion;
+pub(crate) mod completion;
 
 #[cfg(test)]
 #[path = "ordinary_history_enrichment_tests.rs"]

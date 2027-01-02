@@ -1,0 +1,133 @@
+[
+  {
+    "marker": null,
+    "limit": 0,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ]
+    ]
+  },
+  {
+    "marker": "0",
+    "limit": 1,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ]
+    ]
+  },
+  {
+    "marker": "0",
+    "limit": 2,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ],
+      [
+        "c1",
+        "contact",
+        null,
+        "other local name"
+      ]
+    ]
+  },
+  {
+    "marker": "0",
+    "limit": 3,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ],
+      [
+        "c1",
+        "contact",
+        null,
+        "other local name"
+      ],
+      [
+        "c1",
+        "message",
+        3,
+        "strasse first"
+      ]
+    ]
+  },
+  {
+    "marker": "0",
+    "limit": 4,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ],
+      [
+        "c1",
+        "contact",
+        null,
+        "other local name"
+      ],
+      [
+        "c1",
+        "message",
+        3,
+        "strasse first"
+      ],
+      [
+        "c2",
+        "message",
+        8,
+        "body second"
+      ]
+    ]
+  },
+  {
+    "marker": "0",
+    "limit": 10001,
+    "expected": [
+      [
+        "c2",
+        "contact",
+        null,
+        "alias е nick s first last"
+      ],
+      [
+        "c1",
+        "contact",
+        null,
+        "other local name"
+      ],
+      [
+        "c1",
+        "message",
+        3,
+        "strasse first"
+      ],
+      [
+        "c2",
+        "message",
+        8,
+        "body second"
+      ]
+    ]
+  },
+  {
+    "marker": "1",
+    "limit": 10,
+    "expected": "marker"
+  }
+]

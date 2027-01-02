@@ -1,0 +1,456 @@
+#[test]
+fn exact_audited_wal_policy_on_stage_uses_same_connection_and_durable_backup() {
+    if !isolated_child("exact_audited_wal_policy_on_stage_uses_same_connection_and_durable_backup")
+    {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    let policy = select(Some("9_991"), Some("321"), Some("2097152"));
+    let staged = stage_fixture_wal(db, &path, &backup.0, 123, policy).unwrap();
+    let value = |name| {
+        staged
+            .connection
+            .pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(
+        staged
+            .connection
+            .pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    assert_eq!(
+        (
+            value("busy_timeout"),
+            value("synchronous"),
+            value("wal_autocheckpoint"),
+            value("journal_size_limit")
+        ),
+        (9_991, 1, 321, 2097152)
+    );
+    assert_eq!(
+        fs::metadata(source.0.join("candidate.sqlite3-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        fs::metadata(source.0.join("candidate.sqlite3-shm"))
+            .unwrap()
+            .len(),
+        32768
+    );
+    let (name, receipt, _, _) = staged.backup.evidence();
+    assert!(backup.0.join(receipt).is_file());
+    staged
+        .connection
+        .execute("INSERT INTO fixture VALUES('new stage only')", [])
+        .unwrap();
+    let old =
+        Connection::open_with_flags(backup.0.join(name), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        old.query_row("SELECT count(*) FROM fixture", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT count(*) FROM fixture", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn refuses_active_stage_before_mode_or_backup() {
+    if !isolated_child("refuses_active_stage_before_mode_or_backup") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("BEGIN IMMEDIATE; INSERT INTO fixture VALUES('uncommitted');")
+        .unwrap();
+    assert!(matches!(
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)),
+        Err(StagedWalError::BeforeRefused)
+    ));
+    assert_eq!(fs::read_dir(&backup.0).unwrap().count(), 0);
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            .unwrap(),
+        "delete"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM fixture", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn retained_wal_rehearses_actual_constructor_and_preserves_original_stage() {
+    if !isolated_child("retained_wal_rehearses_actual_constructor_and_preserves_original_stage") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("PRAGMA user_version=17").unwrap();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let receipt = staged.rehearse_constructor().unwrap();
+    use crate::ordinary_base_order_observation::postbase::{MissingPostBasePhase, PostBaseStage};
+    assert!(receipt.observed.contains(&PostBaseStage::SemanticV2));
+    assert!(receipt
+        .missing
+        .contains(&MissingPostBasePhase::WritableCustody));
+    assert_eq!(receipt.additives.base.unchanged_marker, 17);
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "preserved"
+    );
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        fs::metadata(source.0.join("candidate.sqlite3-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn retained_wal_rehearsal_refuses_late_incompatible_schema_without_source_mutation() {
+    if !isolated_child(
+        "retained_wal_rehearsal_refuses_late_incompatible_schema_without_source_mutation",
+    ) {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE search_vector_meta(unexpected TEXT)")
+        .unwrap();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    assert!(matches!(
+        staged.rehearse_constructor(),
+        Err(StagedRehearsalError::Ordinary(_))
+    ));
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(
+        fs::metadata(source.0.join("candidate.sqlite3-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn actual_retained_file_constructor_rolls_back_without_authorizing_other_file() {
+    if !isolated_child("actual_retained_file_constructor_rolls_back_without_authorizing_other_file")
+    {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let other = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("PRAGMA user_version=17").unwrap();
+    let mut other_db = other.connection();
+    let mut tx = other_db.transaction().unwrap();
+    assert!(crate::auth_base_schema::stage_auth_schema(&mut tx).is_err());
+    tx.rollback().unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let receipt = staged.stage_file_constructor().unwrap();
+    use crate::ordinary_base_order_observation::postbase::{MissingPostBasePhase, PostBaseStage};
+    assert!(receipt.observed.contains(&PostBaseStage::SemanticV2));
+    assert!(receipt
+        .missing
+        .contains(&MissingPostBasePhase::WritableCustody));
+    assert_eq!(receipt.additives.base.unchanged_marker, 17);
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT value FROM fixture", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "preserved"
+    );
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    let mut tx = other_db.transaction().unwrap();
+    assert!(crate::auth_base_schema::stage_auth_schema(&mut tx).is_err());
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_retained_file_constructor_refuses_attachment_and_late_error() {
+    if !isolated_child("actual_retained_file_constructor_refuses_attachment_and_late_error") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE search_vector_meta(unexpected TEXT)")
+        .unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    staged
+        .connection
+        .execute_batch("ATTACH ':memory:' AS other")
+        .unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::StageChanged)
+    ));
+    staged.connection.execute_batch("DETACH other").unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::Ordinary(_))
+    ));
+    assert_eq!(staged.connection.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn retained_constructor_owns_scalar_before_existing_trigger_and_cleans_on_rollback() {
+    if !isolated_child(
+        "retained_constructor_owns_scalar_before_existing_trigger_and_cleans_on_rollback",
+    ) {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch(
+        "CREATE TABLE conversations (
+        user_id TEXT NOT NULL,id TEXT NOT NULL,conversation_key TEXT NOT NULL,
+        route_id TEXT NOT NULL,source TEXT NOT NULL,sender TEXT NOT NULL,
+        identity_id TEXT,response_mode TEXT NOT NULL DEFAULT 'approve',updated_at REAL NOT NULL,
+        PRIMARY KEY(user_id,id),UNIQUE(user_id,conversation_key));
+        INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,updated_at)
+        VALUES('fictional','chat','sms:chat','route','sms','Example',1);
+        CREATE TRIGGER fixture_existing_text AFTER UPDATE ON conversations BEGIN
+            SELECT userio_search_text(new.sender);
+        END;",
+    )
+    .unwrap();
+    let mut staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let registered = |db: &Connection| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='userio_search_text')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!registered(&staged.connection));
+    assert!(staged.stage_file_constructor().is_ok());
+    assert!(!registered(&staged.connection));
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT sender FROM conversations", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "Example"
+    );
+    staged
+        .connection
+        .create_scalar_function(
+            "userio_search_text",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| Ok("fixture-other"),
+        )
+        .unwrap();
+    assert!(matches!(
+        staged.stage_file_constructor(),
+        Err(StagedRehearsalError::Scalar)
+    ));
+    assert_eq!(
+        staged
+            .connection
+            .query_row("SELECT userio_search_text('x')", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "fixture-other"
+    );
+}
+
+#[test]
+fn existing_owner_selected_stage_commits_exact_native_constructor_only() {
+    if !isolated_child("existing_owner_selected_stage_commits_exact_native_constructor_only") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    db.execute_batch("CREATE TABLE users (
+        id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_salt BLOB NOT NULL,password_hash BLOB NOT NULL,password_iterations INTEGER NOT NULL,
+        role TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,
+        auth_kind TEXT NOT NULL DEFAULT 'password');
+        CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT INTO users VALUES('fictional-owner','fixture',X'01',X'02',1,'owner',1,1,'password');
+        INSERT INTO settings VALUES('service_owner_user_id','fictional-owner');").unwrap();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    let activated = staged.activate_selected().unwrap();
+    assert_eq!(activated.marker(), 1);
+    #[cfg(feature = "raw-http-transport")]
+    {
+        let mut primary = activated.attach_read_store().unwrap();
+        primary.with_connected_owner(|store, owner, writer| {
+            assert_eq!(owner.current_identity(store).unwrap().user_id(), "fictional-owner");
+            assert!(!owner.matches_presented_authorization("Bearer fictional-owner"));
+            assert!(!owner.matches_presented_authorization(""));
+            let second = crate::ReadStore { connection: Connection::open_in_memory().unwrap() };
+            assert!(owner.current_identity(&second).is_err());
+            assert!(!writer.is_readonly("main").unwrap());
+            assert_eq!(writer.query_row("SELECT value FROM settings WHERE key='service_owner_user_id'", [], |r| r.get::<_, String>(0)).unwrap(), "fictional-owner");
+        }).unwrap();
+        #[cfg(all(feature = "max-native-provider-config", feature = "gmail-native-imap"))]
+        {
+            use crate::configured_owner_principal::configured_connected_worker::{
+                ConnectedPollWorker, SlotOutcome,
+            };
+            // The real provider dispatcher has nothing to call before any
+            // selected account exists. This actual stage needs no network.
+            let (summary, durable) = ConnectedPollWorker::default().iteration(&mut primary, || 0.0).unwrap();
+            assert_eq!(summary.selected, 0);
+            assert_eq!(durable.durable_pages, 0);
+            primary.with_primary(|_, writer| writer.execute_batch("
+                INSERT INTO users VALUES('other-user','other-display',X'03',X'04',1,'user',2,2,'password');
+                INSERT INTO provider_accounts VALUES
+                  ('fictional-owner','email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa','email','fixture',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1),
+                  ('fictional-owner','max:2','max','fixture',1,0,'connector:bbbbbbbbbbbbbbbbbbbbbbbb',1),
+                  ('fictional-owner','max:3','max','fixture',0,0,'connector:cccccccccccccccccccccccc',1),
+                  ('fictional-owner','vk:1','vk','fixture',1,0,'connector:dddddddddddddddddddddddd',1),
+                  ('foreign','max:4','max','fixture',1,0,'connector:eeeeeeeeeeeeeeeeeeeeeeee',1),
+                  ('other-user','max:2','max','fixture',1,0,'connector:ffffffffffffffffffffffff',1);
+            ").unwrap()).unwrap();
+            let mut worker = ConnectedPollWorker::default();
+            let mut actual = Vec::new();
+            // The actual activated stage + retained scope supply exact slots.
+            // Provider effects are replaced only in this fixture: no sockets.
+            let first = worker.iteration_with(&mut primary, || 1.0, |store, owner, slot, writer| {
+                let identity = owner.current_identity(store).unwrap();
+                assert_eq!(owner.observe_current_writer_identity(writer).unwrap().user_id(), identity.user_id());
+                assert!(!owner.matches_presented_authorization("Bearer fictional-owner"));
+                let alien_writer = Connection::open_in_memory().unwrap();
+                assert!(owner.observe_current_writer_identity(&alien_writer).is_err());
+                actual.push(format!("{}:{}",identity.user_id(),slot.account_id()));
+                if identity.user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Failed } else { SlotOutcome::Completed }
+            }).unwrap();
+            if cfg!(feature="vk-native-provider-config") {
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "fictional-owner:vk:1", "other-user:max:2"]);
+                assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,3,1,2));
+            }else{
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:max:2", "other-user:max:2"]);
+                assert_eq!((first.selected, first.completed, first.failed, first.skipped), (6,2,1,3));
+            }
+            assert_eq!(first.wait.as_secs(), 15);
+            actual.clear();
+            let second = worker.iteration_with(&mut primary, || 60.9, |store, owner, slot, _| {
+                actual.push(format!("{}:{}",owner.current_identity(store).unwrap().user_id(),slot.account_id())); SlotOutcome::Completed
+            }).unwrap();
+            if cfg!(feature="vk-native-provider-config"){
+                assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fictional-owner:vk:1", "other-user:max:2"]);
+            }else{assert_eq!(actual, ["fictional-owner:email:aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "other-user:max:2"]);}
+            assert_eq!(second.deferred, 1);
+            let fatal = worker.iteration_with(&mut primary, || 61.0, |store, owner, slot, _| {
+                if owner.current_identity(store).unwrap().user_id()=="fictional-owner" && slot.account_id()=="max:2" { SlotOutcome::Fatal } else { SlotOutcome::Completed }
+            });
+            assert!(fatal.is_err());
+            assert!(worker.iteration_with(&mut primary, || 100.0, |_, _, _, _| panic!("uncertain writer must not run again")).is_err());
+            #[cfg(feature="matrix-native-provider-config")]
+            {
+                use crate::configured_owner_principal::{configured_connected_worker::SelectedSlot,configured_post_ingress_consumer::consume_selected_listener_queue};
+                primary.with_primary(|_,writer| {
+                    writer.execute_batch(include_str!("inbound_listener_queue_schema.sql")).unwrap();
+                    writer.execute_batch("
+                      INSERT INTO provider_accounts VALUES('other-user','matrix:0000000000000000000000000001','matrix','@owner:fixture.invalid',1,0,'connector:aaaaaaaaaaaaaaaaaaaaaaaa',1);
+                      INSERT INTO conversations(user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref)
+                        VALUES('other-user','fixture-room','matrix:0000000000000000000000000001:!room:fixture.invalid','matrix-read-only','matrix:0000000000000000000000000001','@a:fixture.invalid',NULL,'approve',1,'unknown','!room:fixture.invalid','matrix:0000000000000000000000000001');
+                      INSERT INTO messages(user_id,source,message_id,conversation_id,sender,body,direction,received_at)
+                        VALUES('other-user','matrix:0000000000000000000000000001','!room:fixture.invalid:$event','fixture-room','@a:fixture.invalid','fictional','incoming',1);
+                      INSERT INTO post_ingress_listener_queue(user_id,source,account_ref,message_id,conversation_id,created_at)
+                        VALUES('other-user','matrix:0000000000000000000000000001','matrix:0000000000000000000000000001','!room:fixture.invalid:$event','fixture-room',1);
+                    ").unwrap();
+                }).unwrap();
+                let mut selected_matrix=0;
+                let summary=ConnectedPollWorker::default().iteration_with(&mut primary,||1.0,|store,owner,slot,writer|{
+                    if matches!(&slot,SelectedSlot::Matrix(_)) {
+                        assert_eq!(owner.current_identity(store).unwrap().user_id(),"other-user");
+                        let receipt=consume_selected_listener_queue(store,owner,writer,2.0).unwrap();
+                        assert_eq!((receipt.retired,receipt.pending),(1,0));
+                        selected_matrix+=1;
+                    }
+                    SlotOutcome::Completed
+                }).unwrap();
+                assert_eq!(selected_matrix,1);
+                assert_eq!(summary.selected,7);
+            }
+        }
+        drop(primary);
+    }
+    #[cfg(not(feature = "raw-http-transport"))]
+    drop(activated);
+    let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        read.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        read.query_row(
+            "SELECT value FROM settings WHERE key='service_owner_user_id'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "fictional-owner"
+    );
+    assert_eq!(read.query_row("SELECT count(*) FROM main.sqlite_schema WHERE name IN ('conversations','search_documents')", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+}
+
+#[test]
+fn selected_stage_cannot_activate_without_actual_existing_owner() {
+    if !isolated_child("selected_stage_cannot_activate_without_actual_existing_owner") {
+        return;
+    }
+    let source = Fixture::new();
+    let backup = Fixture::new();
+    let path = source.0.join("candidate.sqlite3");
+    let db = source.connection();
+    let staged =
+        stage_fixture_wal(db, &path, &backup.0, 123, select(Some("9_991"), None, None)).unwrap();
+    assert!(staged.activate_selected().is_err());
+    let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        read.query_row(
+            "SELECT count(*) FROM main.sqlite_schema WHERE name='users' OR name='conversations'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}

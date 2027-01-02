@@ -1,0 +1,3 @@
+CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
+CREATE TABLE workspace_claims(user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,worker_id TEXT NOT NULL,lease_token_hash TEXT NOT NULL,status TEXT NOT NULL,lease_expires_at REAL NOT NULL,attempts INTEGER NOT NULL,claimed_at REAL NOT NULL,updated_at REAL NOT NULL,completed_at REAL,last_error TEXT,PRIMARY KEY(user_id,event_seq));
+CREATE TABLE workspace_claim_log(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT NOT NULL,event_seq INTEGER NOT NULL,worker_id TEXT NOT NULL,action TEXT NOT NULL,at REAL NOT NULL,detail TEXT);

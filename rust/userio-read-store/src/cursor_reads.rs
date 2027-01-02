@@ -43,10 +43,13 @@ impl ReadStore {
     }
 }
 
-// Private source synchronization cursor metadata; no route or authority.
+// Source synchronization cursor metadata; the configured route consumes its exact receipt.
 #[allow(dead_code)]
 #[path = "source_cursor_read.rs"]
 mod source_cursor_read;
+pub(crate) use source_cursor_read::ConfiguredCursorReadError;
+#[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+pub(crate) use source_cursor_read::SourceCursorSnapshot;
 
 #[cfg(test)]
 mod tests {

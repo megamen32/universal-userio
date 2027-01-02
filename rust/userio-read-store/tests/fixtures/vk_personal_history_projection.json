@@ -1,0 +1,504 @@
+{
+  "cases": [
+    {
+      "name": "actual source and authors, bounded reverse order",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 2,
+      "rows": [
+        {
+          "id": 903,
+          "peer_id": 111,
+          "from_id": 42,
+          "date": 1760000903,
+          "text": "outgoing synthetic",
+          "out": 1,
+          "reaction_id": 3,
+          "reactions": [
+            {
+              "reaction_id": 3,
+              "count": 2
+            }
+          ]
+        },
+        {
+          "id": 902,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000902,
+          "text": "incoming fixture",
+          "out": 0,
+          "update_time": 1760001000,
+          "reply_message": {
+            "id": 901
+          },
+          "reaction_id": 0
+        },
+        {
+          "id": 901,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000901,
+          "text": "lookahead only"
+        }
+      ],
+      "valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "902",
+              "message_id": "vk:42|111:902",
+              "channel": "vk",
+              "direction": "incoming",
+              "conversation_kind": "direct",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "111",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "incoming fixture",
+            "at": 1760000902.0,
+            "edited_at": 1760001000.0,
+            "media": [],
+            "reaction_info": {
+              "own_reaction_id": 0,
+              "reactions": []
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          },
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "903",
+              "message_id": "vk:42|111:903",
+              "channel": "vk",
+              "direction": "outgoing",
+              "conversation_kind": "direct",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "42",
+              "name": "",
+              "username": "",
+              "role": "owner"
+            },
+            "text": "outgoing synthetic",
+            "at": 1760000903.0,
+            "edited_at": 0.0,
+            "media": [],
+            "reaction_info": {
+              "own_reaction_id": 3,
+              "reactions": [
+                {
+                  "reaction_id": 3,
+                  "count": 2
+                }
+              ]
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          }
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAic3ludGhldGljLXZrLXJlYWQiLCAib2Zmc2V0IjogMn0=",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "group author and legacy blank reply",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "2000000111"
+      },
+      "limit": 2,
+      "rows": [
+        {
+          "id": 801,
+          "peer_id": 2000000111,
+          "from_id": 777,
+          "date": 1760000801,
+          "text": "group fixture",
+          "out": false,
+          "reply_message": {
+            "id": 800
+          }
+        }
+      ],
+      "valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "2000000111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "801",
+              "message_id": "vk:42|2000000111:801",
+              "channel": "vk",
+              "direction": "incoming",
+              "conversation_kind": "group",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "777",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "group fixture",
+            "at": 1760000801.0,
+            "edited_at": 0.0,
+            "media": [],
+            "reaction_info": {
+              "own_reaction_id": 0,
+              "reactions": []
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "negative peer and unsupported attachment placeholder",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "-111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 701,
+          "peer_id": -111,
+          "from_id": -111,
+          "date": 1760000701,
+          "text": "",
+          "attachments": [
+            {
+              "type": "video"
+            }
+          ]
+        }
+      ],
+      "valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "-111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "701",
+              "message_id": "vk:42|-111:701",
+              "channel": "vk",
+              "direction": "incoming",
+              "conversation_kind": "direct",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "-111",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "[Вложение VK]",
+            "at": 1760000701.0,
+            "edited_at": 0.0,
+            "media": [],
+            "reaction_info": {
+              "own_reaction_id": 0,
+              "reactions": []
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      }
+    },
+    {
+      "name": "ordinary photo and doc",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 601,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000601,
+          "text": "",
+          "attachments": [
+            {
+              "type": "photo",
+              "photo": {
+                "owner_id": -7,
+                "id": 2,
+                "access_key": "synthetic_key",
+                "sizes": [
+                  {
+                    "url": "https://fixture.userapi.com/small.jpg",
+                    "width": 1,
+                    "height": 10
+                  },
+                  {
+                    "url": "https://fixture.userapi.com/large.jpg",
+                    "width": 10,
+                    "height": 10
+                  }
+                ]
+              }
+            },
+            {
+              "type": "doc",
+              "doc": {
+                "owner_id": 111,
+                "id": 3,
+                "title": "fixture.pdf",
+                "size": 123,
+                "url": "https://fixture.vk.com/file.pdf"
+              }
+            }
+          ]
+        }
+      ],
+      "valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "601",
+              "message_id": "vk:42|111:601",
+              "channel": "vk",
+              "direction": "incoming",
+              "conversation_kind": "direct",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "111",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "[Вложение VK]",
+            "at": 1760000601.0,
+            "edited_at": 0.0,
+            "media": [
+              {
+                "idx": 0,
+                "kind": "image",
+                "attachment_id": "photo-7_2_synthetic_key",
+                "provider_ref": "photo-7_2_synthetic_key",
+                "filename": "photo-2.jpg",
+                "content_type": "image/jpeg",
+                "src": "https://fixture.userapi.com/large.jpg",
+                "size": null
+              },
+              {
+                "idx": 1,
+                "kind": "doc",
+                "attachment_id": "doc111_3",
+                "provider_ref": "doc111_3",
+                "filename": "fixture.pdf",
+                "content_type": "application/pdf",
+                "src": "https://fixture.vk.com/file.pdf",
+                "size": 123
+              }
+            ],
+            "reaction_info": {
+              "own_reaction_id": 0,
+              "reactions": []
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      }
+    },
+    {
+      "name": "foreign selected peer denied",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 501,
+          "peer_id": 112,
+          "from_id": 112,
+          "date": 1760000501,
+          "text": "foreign fixture"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "invalid selected global id denied",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 0,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000000,
+          "text": "malformed fixture"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "empty ordinary text denied",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 401,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000401,
+          "text": ""
+        }
+      ],
+      "valid": false
+    },
+    {
+      "name": "lookahead not projected",
+      "scope": {
+        "account_ref": "vk:42",
+        "conversation_id": "synthetic-vk-read",
+        "peer_id": "111"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": 301,
+          "peer_id": 111,
+          "from_id": 111,
+          "date": 1760000301,
+          "text": "selected fixture"
+        },
+        {
+          "id": 0
+        }
+      ],
+      "valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "vk:42",
+              "peer_id": "111",
+              "conversation_id": "synthetic-vk-read",
+              "provider_message_id": "301",
+              "message_id": "vk:42|111:301",
+              "channel": "vk",
+              "direction": "incoming",
+              "conversation_kind": "direct",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "111",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "selected fixture",
+            "at": 1760000301.0,
+            "edited_at": 0.0,
+            "media": [],
+            "reaction_info": {
+              "own_reaction_id": 0,
+              "reactions": []
+            },
+            "reaction_readback": {
+              "status": "ready"
+            }
+          }
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJ2azo0MiIsICJwZWVyX2lkIjogIjExMSIsICJjb252ZXJzYXRpb25faWQiOiAic3ludGhldGljLXZrLXJlYWQiLCAib2Zmc2V0IjogMX0=",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      }
+    }
+  ]
+}

@@ -16,7 +16,7 @@ FIXTURES=ROOT/"rust/userio-read-store/tests/fixtures"
 SOURCE=ROOT/"rust/userio-read-store/src/mcp_inbox_list.rs"
 
 
-def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
+def fixture(*, scope_fixture=False, max_fixture=False, mutation=None, attachment_hashes=None):
     store=SQLiteUserIOStore.__new__(SQLiteUserIOStore)
     store._lock=RLock()
     store._in_memory=True
@@ -39,15 +39,33 @@ def fixture(*, scope_fixture=False, max_fixture=False, mutation=None):
             "operation": (FIXTURES/"mcp_inbox_max_operation_mismatch.sql").read_text(),
         }
         store._connection.executescript("PRAGMA query_only=OFF; "+changes[mutation]+"; PRAGMA query_only=ON;")
+    if attachment_hashes is not None:
+        # Construct only the actual normalized legacy operation and update its
+        # exact persisted claim hash. Synthetic metadata, no attachment reads.
+        import hashlib
+        from universal_userio.task_mandates import TaskMandates
+        row=store._connection.execute("SELECT operation_json,mandate_version FROM task_mandate_operations WHERE user_id='a' AND mandate_id='m-max'").fetchone()
+        normalized=json.loads(row["operation_json"])
+        raw={k:v for k,v in normalized.items() if k not in {"mandate_version","content_sha256","attachment_sha256"}}
+        raw["body"]=store._connection.execute("SELECT body FROM drafts WHERE user_id='a' AND id='draft-max'").fetchone()[0]
+        raw["attachments"]=attachment_hashes
+        operation=TaskMandates._normalize_operation(raw,row["mandate_version"])
+        encoded=json.dumps(operation,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
+        digest=hashlib.sha256(encoded.encode()).hexdigest()
+        store._connection.execute("PRAGMA query_only=OFF")
+        store._connection.execute("UPDATE task_mandate_operations SET operation_json=?,operation_hash=? WHERE user_id='a' AND mandate_id='m-max'",(encoded,digest))
+        store._connection.execute("UPDATE task_mandate_draft_claims SET operation_hash=? WHERE user_id='a' AND mandate_id='m-max'",(digest,))
+        store._connection.commit()
+        store._connection.execute("PRAGMA query_only=ON")
     store.capability_enabled=lambda capability, **kw: capability=="read" and kw.get("user_id")=="a"
     return store
 
 
-def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None, compact=False):
+def reference(arguments, *, scope_fixture=False, max_fixture=False, mutation=None, compact=False, attachment_hashes=None):
     # The private Rust page is the full body, not the public compact transport.
     # None deliberately exercises the transport's actual default.
     transport = {} if compact is None else {"compact": compact}
-    store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation)
+    store=fixture(scope_fixture=scope_fixture,max_fixture=max_fixture,mutation=mutation,attachment_hashes=attachment_hashes)
     service=UserIOService.__new__(UserIOService)
     service._store=store
     surface=UserIOMcpSurface(store,service,principal=UserPrincipal("a","fixture","owner",read_only=True))
@@ -242,3 +260,133 @@ def test_inbox_requires_actual_readonly_or_test_only_query_only_before_rows():
     assert body.index('is_readonly("main")') < body.index("unchecked_transaction()")
     assert body.index("#[cfg(test)]") < body.index('"PRAGMA query_only"') < body.index("unchecked_transaction()")
     assert body.index("if !readonly") < body.index("unchecked_transaction()") < body.index("unread_rows(")
+
+def test_native_primary_transport_dispatches_exact_bounded_no_reply_inbox():
+    source=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
+    assert 'Some("userio.inbox.list_new")' in source
+    assert 'Self::StoredInbox => "userio.inbox.list_new"' in source
+    assert "owner_primary_mcp_inbox_in_snapshot(" in (SOURCE.parent/"primary_mcp_read_body.rs").read_text()
+    post=source.split("match (tool, arguments.as_object())",1)[1].split("if !inbound",1)[0]
+    assert "PrimaryReadTool::StoredInbox" in post
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "PrivateInboxPage::PendingAssociation" in body
+    assert "inspect_core_read_schema()" in body
+
+def test_primary_nonmax_reply_validates_same_snapshot_scope_schema():
+    source=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    assert "resolve_verified_reply" in source
+    assert "validate_task_reply_scope_read_snapshot" in source
+    assert "validate_draft_read_snapshot" in source
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "nonmax_association::resolve_verified_reply" in body
+
+def test_verified_nonmax_fixture_uses_exact_legacy_schema_and_owner_scope_sql():
+    import re
+    import sqlite3
+    base=(SOURCE.parent.parent/"tests/fixtures")
+    ddl=(base/"mcp_inbox_verified_reply_schema.sql").read_text()
+    legacy=(ROOT/"src/universal_userio/store.py").read_text()
+    for statement in re.findall(r"CREATE (?:TABLE|INDEX) IF NOT EXISTS .*?;",ddl,re.S):
+        assert statement in legacy
+    db=sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys=ON")
+    for table in json.loads((base/"core_read_schema.json").read_text()):
+        db.execute(table["ddl"])
+    db.executescript(ddl)
+    raw=(SOURCE.parent/"native_raw_configured_transport_tests/inbox.rs").read_text().split("fn actual_primary_inbox_nonmax_reply_requires_exact_current_task_scope_schema",1)[1]
+    sql=re.search(r'db\.execute_batch\("(INSERT INTO conversations.*?)"\)',raw,re.S).group(1)
+    db.executescript(sql)
+    resolver=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    scoped=re.search(r'const TASK_SCOPES_SQL: &str =\s*"(.*?)";',resolver,re.S).group(1)
+    assert len(db.execute(scoped,("fictional-other-owner","scoped","telegram:10","telegram")).fetchall())==1
+    assert not db.execute(scoped,("fictional-other-owner","orphan","telegram:10","telegram")).fetchall()
+    assert len(db.execute(scoped,("fictional-configured-owner","orphan","telegram:10","telegram")).fetchall())==1
+
+def test_primary_max_reply_uses_same_snapshot_schema_and_exact_link_resolver():
+    source=(SOURCE.parent/"mcp_inbox_nonmax_association.rs").read_text()
+    assert "resolve_verified_reply" in source
+    assert "validate_task_reply_scope_read_snapshot" in source
+    assert "validate_draft_read_snapshot" in source
+    body=SOURCE.read_text().split("fn owner_primary_mcp_inbox_in_snapshot",1)[1]
+    assert "nonmax_association::resolve_verified_reply" in body
+    assert "PrivateInboxPage::PendingAssociation" in body
+
+def test_exact_legacy_max_receipt_link_on_full_native_scope_fixture():
+    store=SQLiteUserIOStore.__new__(SQLiteUserIOStore)
+    store._lock=RLock()
+    store._in_memory=True
+    store._core_read_evaluator=None
+    db=store._connection=sqlite3.connect(":memory:")
+    db.row_factory=sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        for table in json.loads((FIXTURES/"core_read_schema.json").read_text()):
+            db.execute(table["ddl"])
+        db.executescript((FIXTURES/"mcp_inbox_verified_reply_schema.sql").read_text())
+        db.executescript((FIXTURES/"mcp_inbox_verified_max_rows.sql").read_text())
+        # Legacy message() hydrates attachments even though the receipt
+        # comparison uses only body/direction/conversation. No rows needed.
+        import re
+        legacy=(ROOT/"src/universal_userio/store.py").read_text()
+        attachment_ddl=re.search(r"CREATE TABLE IF NOT EXISTS message_attachments\b.*?;",legacy,re.S).group(0)
+        db.executescript(attachment_ddl)
+        service=UserIOService.__new__(UserIOService)
+        service._store=store
+        owner="fictional-other-owner"
+        expected={"status":"linked","reason":"exact_replied_to_operation","task_id":"task-max",
+                  "operation_id":"fixture-operation-0001","contact_id":"contact-max","source_namespace":"namespace-max",
+                  "source_id":"source-max","provider_message_id":"92001"}
+        result=service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)
+        assert result==expected
+        db.execute("UPDATE messages SET body='mismatched mirror' WHERE user_id=? AND message_id='max:fixture|200:92001'",(owner,))
+        result=service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)
+        assert result["status"]!="linked"
+        # The real legacy outgoing mirror body is truncated to 65536
+        # codepoints. A longer otherwise canonical receipt cannot link.
+        import hashlib
+        long_body="я"*65537
+        operation=json.loads(db.execute("SELECT operation_json FROM task_mandate_operations WHERE user_id=?",(owner,)).fetchone()[0])
+        operation["content_sha256"]=hashlib.sha256(long_body.encode()).hexdigest()
+        canonical=json.dumps(operation,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+        digest=hashlib.sha256(canonical.encode()).hexdigest()
+        db.execute("UPDATE task_mandate_operations SET operation_json=?, operation_hash=? WHERE user_id=?",(canonical,digest,owner))
+        db.execute("UPDATE task_mandate_draft_claims SET operation_hash=? WHERE user_id=?",(digest,owner))
+        db.execute("UPDATE drafts SET body=? WHERE user_id=?",(long_body,owner))
+        db.execute("UPDATE messages SET body=? WHERE user_id=? AND message_id='max:fixture|200:92001'",(long_body,owner))
+        assert service.task_reply_association_for_message(conversation_id="max-chat",message_id="max:fixture|200:92002",user_id=owner)["status"]!="linked"
+        max_source=(SOURCE.parent/"mcp_inbox_max_association.rs").read_text()
+        assert "receipt.body.chars().take(65_537).count() > 65_536" in max_source
+    finally:
+        db.close()
+
+def test_exact_legacy_unread_resource_and_native_retained_dispatch():
+    store=fixture()
+    service=UserIOService.__new__(UserIOService)
+    service._store=store
+    surface=UserIOMcpSurface(store,service,principal=UserPrincipal("a","fixture","owner",read_only=True))
+    try:
+        # Legacy resource read has no task association contract unlike
+        # tools/call; no resolver may be invoked here.
+        with patch.object(service,"task_reply_association_for_message",side_effect=AssertionError("resource must not resolve")):
+            reply=surface.read_resource("userio://inbox/unread",principal=surface._principal)
+        content=reply["contents"][0]
+        assert content["uri"]=="userio://inbox/unread" and content["mimeType"]=="application/json"
+        assert json.loads(content["text"])=={"messages":store.new_messages(limit=100,user_id="a")}
+    finally:
+        store._connection.close()
+    src=(SOURCE.parent/"primary_mcp_admission.rs").read_text()
+    assert "UnreadResource" in src and "userio://inbox/unread" in src
+    assert "owner_primary_mcp_unread_resource_in_snapshot(" in (SOURCE.parent/"primary_mcp_read_body.rs").read_text()
+    assert '"contents"' in src and 'read capability disabled' in src
+
+def test_actual_max_attachment_receipt_metadata_reference():
+    import pytest
+    from universal_userio.task_mandates import TaskMandateError
+    args={"channel":"max","limit":1}
+    baseline=reference(args,max_fixture=True)
+    assert baseline["body"]["messages"][0]["task_reply_association"]["status"]=="linked"
+    for hashes in (["1"*64],["2"*64]*8):
+        assert reference(args,max_fixture=True,attachment_hashes=hashes)==baseline
+    for hashes in (["A"*64],["not-a-hash"],["3"*64]*9,[123]):
+        with pytest.raises(TaskMandateError):
+            fixture(max_fixture=True,attachment_hashes=hashes)

@@ -1,11 +1,11 @@
 //! Internal partial adapter for the existing public account projection.
 //! The admitted owner and exact public row come from the trusted list boundary.
-//! This method reads only the already-public account columns for that owner/id;
-//! it does not select, derive or inspect raw credential references.
-//! A metadata class dependent on a missing verified binding fact is unavailable,
-//! never a fabricated Other class or partial successful account-list response.
+//! Public account columns and the existing display-only binding category come
+//! from the exact admitted owner/account row. No raw credential reference
+//! leaves SQLite; only the legacy public Gmail alias may be projected.
+//! Missing or changed evidence still refuses the entire account list.
 use super::{
-    owner_account_classifier::{disconnect_without_binding, source_without_binding},
+    owner_account_classifier::{classify_public_account, disconnect_without_binding, source_without_binding, VerifiedBindingKind},
     PublicAccountMetadata, PublicAccountRow,
 };
 use crate::{AdmittedOwner, ReadStore};
@@ -25,7 +25,82 @@ impl From<rusqlite::Error> for PublicAccountFactsError {
     }
 }
 
+// Exact legacy prefix semantics, with binary comparison even if a fixture or
+// database declares a different collation. This is display classification,
+// never a provider binding, credential lookup, or capability decision.
+const BINDING_FACT_QUERY: &str = r#"
+SELECT id,provider,display_name,can_read,can_reply,enabled,
+    CASE
+        WHEN typeof(credential_ref)!='text' THEN NULL
+        WHEN substr(credential_ref,1,length('telegram-qr:account-')) COLLATE BINARY='telegram-qr:account-' THEN 'telegram_qr_account'
+        WHEN substr(credential_ref,1,length('chatgpt-session:')) COLLATE BINARY='chatgpt-session:' THEN 'chatgpt_session'
+        WHEN substr(credential_ref,1,length('himalaya:')) COLLATE BINARY='himalaya:' THEN 'himalaya'
+        WHEN substr(credential_ref,1,length('connector:')) COLLATE BINARY='connector:' THEN 'connector'
+        WHEN substr(credential_ref,1,length('sms-agent:')) COLLATE BINARY='sms-agent:' THEN 'sms_agent'
+        WHEN credential_ref COLLATE BINARY='sms-native:default' THEN 'sms_native_default'
+        WHEN substr(credential_ref,1,length('sms-native:')) COLLATE BINARY='sms-native:' THEN 'sms_native_other'
+        WHEN substr(credential_ref,1,length('env:')) COLLATE BINARY='env:' THEN 'environment'
+        WHEN substr(credential_ref,1,length('telemost:')) COLLATE BINARY='telemost:' THEN 'telemost'
+        ELSE 'other'
+    END AS binding_kind,
+    CASE WHEN provider COLLATE BINARY='gmail' AND typeof(credential_ref)='text'
+          AND substr(credential_ref,1,length('himalaya:')) COLLATE BINARY='himalaya:'
+         THEN substr(credential_ref,length('himalaya:')+1) ELSE '' END AS public_alias
+FROM main.provider_accounts WHERE user_id COLLATE BINARY=?1 AND id COLLATE BINARY=?2
+"#;
+
 impl ReadStore {
+    /// Existing account-list display metadata, with a binding observation only
+    /// when the binding-independent public result is insufficient.
+    pub(crate) fn public_metadata_for_account(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        row: &PublicAccountRow,
+    ) -> Result<PublicAccountMetadata, PublicAccountFactsError> {
+        match self.public_metadata_without_binding(owner, row) {
+            Err(PublicAccountFactsError::BindingFactRequired) => (),
+            result => return result,
+        }
+        let mut stmt = self.connection.prepare(BINDING_FACT_QUERY)?;
+        let mut records = stmt.query(params![owner.user_id(), row.id])?;
+        let record = records.next()?.ok_or(PublicAccountFactsError::NotFound)?;
+        let stored = PublicAccountRow {
+            id: record.get(0)?,
+            provider: record.get(1)?,
+            display_name: record.get(2)?,
+            can_read: record.get::<_, i64>(3)? != 0,
+            can_reply: record.get::<_, i64>(4)? != 0,
+            enabled: record.get::<_, i64>(5)? != 0,
+        };
+        let category: Option<String> = record.get(6)?;
+        let alias: String = record.get(7)?;
+        if records.next()?.is_some()
+            || stored.id != row.id
+            || stored.provider != row.provider
+            || stored.display_name != row.display_name
+            || stored.can_read != row.can_read
+            || stored.can_reply != row.can_reply
+            || stored.enabled != row.enabled
+        {
+            return Err(PublicAccountFactsError::InvalidScope);
+        }
+        use VerifiedBindingKind as Kind;
+        let binding = match category.as_deref() {
+            Some("telegram_qr_account") => Kind::TelegramQrAccount,
+            Some("chatgpt_session") => Kind::ChatGptSession,
+            Some("himalaya") => Kind::Himalaya { public_alias: &alias },
+            Some("connector") => Kind::Connector,
+            Some("sms_agent") => Kind::SmsAgent,
+            Some("sms_native_default") => Kind::SmsNativeDefault,
+            Some("sms_native_other") => Kind::SmsNativeOther,
+            Some("environment") => Kind::Environment,
+            Some("telemost") => Kind::Telemost,
+            Some("other") => Kind::Other,
+            _ => return Err(PublicAccountFactsError::BindingFactRequired),
+        };
+        Ok(classify_public_account(owner, &stored, binding))
+    }
+
     /// Produce the complete public metadata only when every required field is
     /// independent of the unavailable binding facts. The existing account
     /// visibility/capability filter still belongs to the outer list adapter.

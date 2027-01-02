@@ -1,0 +1,1 @@
+INSERT OR IGNORE INTO main.conversations (user_id,id,conversation_key,route_id,source,sender,identity_id,response_mode,updated_at,conversation_kind,peer_id,account_ref) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)

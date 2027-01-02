@@ -1,0 +1,146 @@
+{
+  "owner": "fixture-a",
+  "fingerprint": "namespace-a",
+  "checkpoint": 2,
+  "limit": 3,
+  "priority_ids": [
+    " p ",
+    "",
+    "q",
+    "p"
+  ],
+  "messages": [
+    {
+      "owner": "fixture-a",
+      "conversation": "p",
+      "rowid": 1,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "p",
+      "rowid": 2,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "p",
+      "rowid": 3,
+      "body_kind": "nonempty",
+      "deleted": true
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "other",
+      "rowid": 4,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "p",
+      "rowid": 5,
+      "body_kind": "nonempty",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "p",
+      "rowid": 6,
+      "body_kind": "spaces",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-a",
+      "conversation": "q",
+      "rowid": 7,
+      "body_kind": "tab",
+      "deleted": false
+    },
+    {
+      "owner": "fixture-b",
+      "conversation": "p",
+      "rowid": 8,
+      "body_kind": "nonempty",
+      "deleted": false
+    }
+  ],
+  "states": [
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 2,
+      "state": "indexed"
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-other",
+      "rowid": 5,
+      "state": "indexed"
+    },
+    {
+      "owner": "fixture-b",
+      "fingerprint": "namespace-a",
+      "rowid": 8,
+      "state": "indexed"
+    },
+    {
+      "owner": "fixture-a",
+      "fingerprint": "namespace-a",
+      "rowid": 5,
+      "state": "partial"
+    }
+  ],
+  "priority_result": {
+    "indexed": 1,
+    "chunks": 2,
+    "failed": 1,
+    "partial": 1,
+    "complete_through": 1,
+    "stopped": 1
+  },
+  "tail_result": {
+    "indexed": 2,
+    "chunks": 4,
+    "failed": 0,
+    "partial": 0,
+    "complete_through": 5,
+    "stopped": 0
+  },
+  "expected_priority": [
+    1,
+    5,
+    7
+  ],
+  "expected_tail": [
+    4,
+    5
+  ],
+  "expected_result": {
+    "indexed": 3,
+    "chunks": 6,
+    "failed": 1,
+    "partial": 1,
+    "complete_through": 5,
+    "stopped": 0,
+    "priority_indexed": 1
+  },
+  "exhausted_priority_result": {
+    "indexed": 2,
+    "chunks": 4,
+    "failed": 0,
+    "partial": 0,
+    "complete_through": 5,
+    "stopped": 0
+  },
+  "exhausted_result": {
+    "indexed": 0,
+    "chunks": 0,
+    "failed": 0,
+    "partial": 0,
+    "stopped": 0,
+    "priority_indexed": 2
+  }
+}

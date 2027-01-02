@@ -1,0 +1,10 @@
+{
+  "ordinary_with_attachment": {
+    "raw": "From: sender@example.invalid\r\nSubject: fixture\r\nDate: Tue, 1 Oct 2024 12:00:00 +0000\r\nContent-Type: multipart/mixed; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/plain\r\n\r\nhello\r\n--fixture\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=hidden.txt\r\n\r\nfictional attachment payload\r\n--fixture--\r\n",
+    "body": "Тема: fixture\n\nhello"
+  },
+  "attachment_only": {
+    "raw": "From: sender@example.invalid\r\nSubject: attached\r\nDate: Tue, 1 Oct 2024 12:00:00 +0000\r\nContent-Type: multipart/mixed; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fixture.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nZmljdGlvbmFsIGF0dGFjaG1lbnQgcGF5bG9hZA==\r\n--fixture--\r\n",
+    "body": "Тема: attached\n\n[письмо без текста]"
+  }
+}

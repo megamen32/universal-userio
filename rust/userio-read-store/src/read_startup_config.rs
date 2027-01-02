@@ -8,25 +8,11 @@
 use crate::context_model_labels::{
     ModelLabelSnapshotUnavailable, PublicContextModelLabels, TrustedPublicModelLabelSnapshot,
 };
-use std::path::{Path, PathBuf};
-
-const MAX_PATH_BYTES: usize = 4096;
-const DEFAULT_RELEASE_FILE: &str = "/opt/universal-userio/.userio-release.json";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReadStartupError {
-    DatabasePathRequired,
-    InvalidDatabasePath,
-}
-
-impl ReadStartupError {
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::DatabasePathRequired => "USERIO_DB_PATH is required",
-            Self::InvalidDatabasePath => "invalid USERIO_DB_PATH",
-        }
-    }
-}
+use std::path::Path;
+pub(crate) use userio_core::read_startup_paths::ReadStartupPathError as ReadStartupError;
+use userio_core::read_startup_paths::ReadStartupPaths;
+#[cfg(test)]
+use userio_core::read_startup_paths::MAX_READ_STARTUP_PATH_BYTES as MAX_PATH_BYTES;
 
 /// Parsing paths cannot certify dependencies, policy, identity, authorization
 /// or service readiness. Existing private bootstrap /readyz stays unavailable
@@ -37,13 +23,8 @@ pub(crate) enum ReadDependencyState {
 }
 
 pub(crate) struct ReadStartupConfig {
-    database: PathBuf,
-    release_file: Option<PathBuf>,
+    paths: ReadStartupPaths,
     context_model_labels: Result<PublicContextModelLabels, ModelLabelSnapshotUnavailable>,
-}
-
-fn bounded_path(value: &str) -> bool {
-    value.len() <= MAX_PATH_BYTES && !value.contains('\0')
 }
 
 impl ReadStartupConfig {
@@ -68,34 +49,30 @@ impl ReadStartupConfig {
         supplied_release_file: Option<&str>,
         public_model_labels: TrustedPublicModelLabelSnapshot<'_>,
     ) -> Result<Self, ReadStartupError> {
-        let database = supplied_database.unwrap_or("");
-        if !bounded_path(database) {
-            return Err(ReadStartupError::InvalidDatabasePath);
+        let paths = ReadStartupPaths::parse(supplied_database, supplied_release_file)?;
+        Ok(Self::from_selected_paths(paths, public_model_labels))
+    }
+
+    /// The process-selected path and optional public labels are deliberately
+    /// still unverified as a deployment, policy, identity or readiness.
+    pub(crate) fn from_selected_paths(
+        paths: ReadStartupPaths,
+        public_model_labels: TrustedPublicModelLabelSnapshot<'_>,
+    ) -> Self {
+        Self {
+            paths,
+            context_model_labels: PublicContextModelLabels::from_startup_snapshot(
+                public_model_labels,
+            ),
         }
-        let database = database
-            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
-        if database.is_empty() {
-            return Err(ReadStartupError::DatabasePathRequired);
-        }
-        let release = supplied_release_file.unwrap_or(DEFAULT_RELEASE_FILE);
-        // Optional metadata failure must not invalidate an ordinary DB config.
-        // Overlong/NUL paths are defensive non-parity refusals; never substitute
-        // the default for an invalid explicit selection.
-        let release_file =
-            (!release.is_empty() && bounded_path(release)).then(|| PathBuf::from(release));
-        Ok(Self {
-            database: PathBuf::from(database),
-            release_file,
-            context_model_labels: PublicContextModelLabels::from_startup_snapshot(public_model_labels),
-        })
     }
 
     pub(crate) fn database_path(&self) -> &Path {
-        &self.database
+        self.paths.database_path()
     }
 
     pub(crate) fn release_file(&self) -> Option<&Path> {
-        self.release_file.as_deref()
+        self.paths.release_file()
     }
 
     pub(crate) fn context_model_labels(
@@ -117,13 +94,20 @@ mod tests {
     #[test]
     fn missing_context_snapshot_is_distinct_from_known_unset_at_startup() {
         let config = ReadStartupConfig::parse(Some("fixture-db"), None).unwrap();
-        assert_eq!(config.context_model_labels(), Err(ModelLabelSnapshotUnavailable));
+        assert_eq!(
+            config.context_model_labels(),
+            Err(ModelLabelSnapshotUnavailable)
+        );
         assert_eq!(config.dependency_state(), ReadDependencyState::Unverified);
         let explicit = ReadStartupConfig::parse_with_model_labels(
             Some("fixture-db"),
             None,
-            TrustedPublicModelLabelSnapshot::Known { text: None, image: None },
-        ).unwrap();
+            TrustedPublicModelLabelSnapshot::Known {
+                text: None,
+                image: None,
+            },
+        )
+        .unwrap();
         let labels = explicit.context_model_labels().unwrap();
         assert_eq!(labels.text(), "MiniMax-M2.7");
         assert_eq!(labels.image(), "MiniMax-M3.1-Flash");

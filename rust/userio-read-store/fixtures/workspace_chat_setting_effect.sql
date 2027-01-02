@@ -1,0 +1,13 @@
+CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,sender TEXT,conversation_kind TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
+CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
+CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,updated_at REAL,PRIMARY KEY(user_id,conversation_kind));
+CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,source TEXT,reason TEXT,created_at REAL,updated_at REAL,PRIMARY KEY(user_id,conversation_id));
+CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,reason TEXT,created_at REAL,updated_at REAL,PRIMARY KEY(user_id,conversation_id));
+CREATE TABLE workspace_events(user_id TEXT,conversation_id TEXT,eligible INTEGER);
+INSERT INTO conversations VALUES('a','chat','phone','account','peer','A','group',1),('a','direct','telegram','account2','p2','Direct','direct',2),('b','chat','phone','account','peer','B','group',1);
+INSERT INTO phone_conversation_aliases VALUES('a','alias','chat');
+INSERT INTO user_preferences VALUES('a','capability:send','1',1),('b','capability:send','1',1),('a','ai_disabled_account:account','1',1);
+INSERT INTO workspace_exclusions VALUES('a','chat','old-source','old',1,1),('b','chat','phone','foreign',1,1);
+INSERT INTO workspace_chat_rules VALUES('a','chat','allow','prior',1,1),('b','chat','ignore','foreign',1,1);
+INSERT INTO workspace_events VALUES('a','chat',1),('a','chat',0),('a','direct',1),('b','chat',1);

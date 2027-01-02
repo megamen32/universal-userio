@@ -1,0 +1,401 @@
+{
+  "cases": [
+    {
+      "name": "first unsorted bounded page, Unicode cursor",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "",
+      "pairs": [
+        [
+          "m3",
+          3000
+        ],
+        [
+          "m1",
+          1000
+        ],
+        [
+          "m4",
+          4000
+        ],
+        [
+          "m2",
+          2000
+        ]
+      ],
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          4,
+          null
+        ],
+        "ids": [
+          "m3",
+          "m4"
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMzAwMH0=",
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "inclusive continuation removes boundary and future rows",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMzAwMH0=",
+      "pairs": [
+        [
+          "boundary",
+          3000
+        ],
+        [
+          "m29",
+          2900
+        ],
+        [
+          "m28",
+          2800
+        ],
+        [
+          "m27",
+          2700
+        ]
+      ],
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          4,
+          3000
+        ],
+        "ids": [
+          "m28",
+          "m29"
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMjgwMH0=",
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "timestamp tie at selected boundary suppresses cursor",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "",
+      "pairs": [
+        [
+          "new",
+          4000
+        ],
+        [
+          "tie-a",
+          3000
+        ],
+        [
+          "tie-b",
+          3000
+        ]
+      ],
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          4,
+          null
+        ],
+        "ids": [
+          "tie-a",
+          "new"
+        ],
+        "next_cursor": "",
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "stable timestamp ties in page reversed in legacy chronology",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 3,
+      "cursor": "",
+      "pairs": [
+        [
+          "new",
+          4000
+        ],
+        [
+          "tie-a",
+          3000
+        ],
+        [
+          "tie-b",
+          3000
+        ],
+        [
+          "older",
+          2000
+        ]
+      ],
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          5,
+          null
+        ],
+        "ids": [
+          "tie-b",
+          "tie-a",
+          "new"
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMzAwMH0=",
+        "page_limit": 3
+      }
+    },
+    {
+      "name": "ceiling retains inclusive and lookahead slots",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 100,
+      "cursor": "",
+      "generated_count": 100,
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          100,
+          null
+        ],
+        "ids": [
+          "fixture-2",
+          "fixture-3",
+          "fixture-4",
+          "fixture-5",
+          "fixture-6",
+          "fixture-7",
+          "fixture-8",
+          "fixture-9",
+          "fixture-10",
+          "fixture-11",
+          "fixture-12",
+          "fixture-13",
+          "fixture-14",
+          "fixture-15",
+          "fixture-16",
+          "fixture-17",
+          "fixture-18",
+          "fixture-19",
+          "fixture-20",
+          "fixture-21",
+          "fixture-22",
+          "fixture-23",
+          "fixture-24",
+          "fixture-25",
+          "fixture-26",
+          "fixture-27",
+          "fixture-28",
+          "fixture-29",
+          "fixture-30",
+          "fixture-31",
+          "fixture-32",
+          "fixture-33",
+          "fixture-34",
+          "fixture-35",
+          "fixture-36",
+          "fixture-37",
+          "fixture-38",
+          "fixture-39",
+          "fixture-40",
+          "fixture-41",
+          "fixture-42",
+          "fixture-43",
+          "fixture-44",
+          "fixture-45",
+          "fixture-46",
+          "fixture-47",
+          "fixture-48",
+          "fixture-49",
+          "fixture-50",
+          "fixture-51",
+          "fixture-52",
+          "fixture-53",
+          "fixture-54",
+          "fixture-55",
+          "fixture-56",
+          "fixture-57",
+          "fixture-58",
+          "fixture-59",
+          "fixture-60",
+          "fixture-61",
+          "fixture-62",
+          "fixture-63",
+          "fixture-64",
+          "fixture-65",
+          "fixture-66",
+          "fixture-67",
+          "fixture-68",
+          "fixture-69",
+          "fixture-70",
+          "fixture-71",
+          "fixture-72",
+          "fixture-73",
+          "fixture-74",
+          "fixture-75",
+          "fixture-76",
+          "fixture-77",
+          "fixture-78",
+          "fixture-79",
+          "fixture-80",
+          "fixture-81",
+          "fixture-82",
+          "fixture-83",
+          "fixture-84",
+          "fixture-85",
+          "fixture-86",
+          "fixture-87",
+          "fixture-88",
+          "fixture-89",
+          "fixture-90",
+          "fixture-91",
+          "fixture-92",
+          "fixture-93",
+          "fixture-94",
+          "fixture-95",
+          "fixture-96",
+          "fixture-97",
+          "fixture-98",
+          "fixture-99"
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMTAwMn0=",
+        "page_limit": 98
+      }
+    },
+    {
+      "name": "exhausted inclusive page",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMzAwMH0=",
+      "pairs": [
+        [
+          "boundary",
+          3000
+        ]
+      ],
+      "valid": true,
+      "expected": {
+        "request": [
+          "42",
+          4,
+          3000
+        ],
+        "ids": [],
+        "next_cursor": "",
+        "page_limit": 2
+      }
+    },
+    {
+      "name": "cross account cursor",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6b3RoZXIiLCAiY29udmVyc2F0aW9uX2lkIjogImZpeHR1cmUtXHUwNDQ3XHUwNDMwXHUwNDQyLVx1ZDgzY1x1ZGYzMSIsICJwZWVyX2lkIjogIjQyIiwgImJlZm9yZSI6IDMwMDB9",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "cross peer cursor",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDMiLCAiYmVmb3JlIjogMzAwMH0=",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "cross conversation cursor",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1vdGhlciIsICJwZWVyX2lkIjogIjQyIiwgImJlZm9yZSI6IDMwMDB9",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "zero before",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMH0=",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "boolean before",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogdHJ1ZX0=",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "floating before",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1cdTA0NDdcdTA0MzBcdTA0NDItXHVkODNjXHVkZjMxIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMzAwMC4wfQ==",
+      "pairs": [],
+      "valid": false
+    },
+    {
+      "name": "malformed base64",
+      "scope": {
+        "account_ref": "max:fixture",
+        "conversation_id": "fixture-чат-🌱",
+        "peer_id": "42"
+      },
+      "limit": 2,
+      "cursor": "not-base64",
+      "pairs": [],
+      "valid": false
+    }
+  ]
+}

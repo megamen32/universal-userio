@@ -2,7 +2,7 @@
 #[path = "../src/matrix_adapter_core.rs"] mod matrix_adapter_core;
 #[path = "../src/yandex_messenger_adapter_core.rs"] mod yandex_messenger_adapter_core;
 #[path = "../src/matrix_yandex_adapter_commands.rs"] mod matrix_yandex_adapter_commands;
-use matrix_yandex_adapter_commands::{matrix_project_room, yandex_project_chat};
+use matrix_yandex_adapter_commands::{evaluate_gap_page, matrix_project_room, yandex_project_chat};
 use serde_json::{json, Value};
 
 fn room_event(id: Option<&str>, sender: Option<&str>, kind: &str, body: Option<&str>, original: Option<&str>) -> Value {
@@ -51,4 +51,23 @@ fn yandex_returns_only_existing_ingress_projection_shape() {
     }]}));
     input["messages"][0]["timestamp"]=Value::Bool(true);
     assert!(yandex_project_chat(&input).is_err());
+}
+
+
+#[test]
+fn matrix_gap_dto_preserves_bounded_continuation_and_refusal() {
+    let mut input = json!({"limit":4,"received_count":1,"chunk_count":1,"end_kind":"next"});
+    assert_eq!(evaluate_gap_page(&input), Ok(json!({"complete":false})));
+    input["end_kind"] = json!("stop");
+    assert_eq!(evaluate_gap_page(&input), Ok(json!({"complete":true})));
+    input["chunk_count"] = json!(4);
+    assert_eq!(evaluate_gap_page(&input), Ok(json!({"error":"history_batch_limit"})));
+    input["chunk_count"] = json!(true);
+    assert_eq!(evaluate_gap_page(&input), Err("invalid_input"));
+    input["chunk_count"] = json!(1);
+    input["cursor"] = json!("foreign");
+    assert_eq!(evaluate_gap_page(&input), Err("invalid_input"));
+    input.as_object_mut().unwrap().remove("cursor");
+    input.as_object_mut().unwrap().remove("end_kind");
+    assert_eq!(evaluate_gap_page(&input), Err("invalid_input"));
 }

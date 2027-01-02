@@ -46,12 +46,33 @@ fn hex(byte: u8) -> Option<u8> {
 /// decode, invalid percent syntax remains literal, invalid UTF-8 is replaced
 /// as in Python's unquote_plus(errors="replace"). Never recursively decode.
 fn decode_form(value: &str) -> String {
+    decode_percent(value, true)
+}
+
+/// One Python unquote pass over an already validated path component; plus
+/// remains literal, unlike query form decoding. No routing/authority implied.
+pub(crate) fn decode_path(value: &str) -> String {
+    decode_percent(value, false)
+}
+
+/// Legacy source-cursor metadata decodes one complete path suffix, not a
+/// conversation component. Preserve literal plus/slash and malformed escapes.
+pub(crate) fn decode_source_cursor_path(path: &str) -> Option<String> {
+    let source = path.strip_prefix("/v1/source-cursors/")?;
+    Some(
+        decode_path(source)
+            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+            .to_owned(),
+    )
+}
+
+fn decode_percent(value: &str, form: bool) -> String {
     let source = value.as_bytes();
     let mut decoded = Vec::with_capacity(source.len());
     let mut i = 0;
     while i < source.len() {
         match source[i] {
-            b'+' => decoded.push(b' '),
+            b'+' if form => decoded.push(b' '),
             b'%' if i + 2 < source.len() => {
                 if let (Some(a), Some(b)) = (hex(source[i + 1]), hex(source[i + 2])) {
                     decoded.push(a * 16 + b);
@@ -154,5 +175,23 @@ mod tests {
             parse_read_target("/v1/conversations/%252F/phone-history?before=%252F").unwrap();
         assert_eq!(parsed.path, "/v1/conversations/%252F/phone-history");
         assert_eq!(parsed.query_pairs(), [("before", "%2F")]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn source_cursor_path_selection_one_unquote_and_python_strip() {
+    for (path, expected) in [
+        ("/v1/source-cursors/%20mail%20", Some("mail")),
+        ("/v1/source-cursors//matrix%2F", Some("/matrix/")),
+        ("/v1/source-cursors/%252F", Some("%2F")),
+        ("/v1/source-cursors/foo+bar", Some("foo+bar")),
+        ("/v1/source-cursors/%GG", Some("%GG")),
+        ("/v1/source-cursors/%FF", Some("�")),
+        ("/v1/source-cursors/%E3%80%80%20", Some("")),
+        ("/v1/source-cursors/", Some("")),
+        ("/v1/other/mail", None),
+    ] {
+        assert_eq!(decode_source_cursor_path(path).as_deref(), expected, "{path}");
     }
 }

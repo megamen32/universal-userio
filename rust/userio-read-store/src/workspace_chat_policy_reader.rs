@@ -5,8 +5,8 @@
 use crate::{
     conversations::ConversationListRow,
     workspace_chat_policy::{
-        project_workspace_policy_for_scope, ConversationKind, ExplicitRule, LegacyExclusion, PolicyAction,
-        ReadCapabilityFact, VerifiedWorkspacePolicyFacts, WorkspacePolicyScope,
+        project_workspace_policy_for_scope, ConversationKind, ExplicitRule, LegacyExclusion,
+        PolicyAction, ReadCapabilityFact, VerifiedWorkspacePolicyFacts, WorkspacePolicyScope,
         WorkspaceProjectionError,
     },
     AdmittedOwner, ReadStore,
@@ -123,6 +123,44 @@ impl ReadStore {
         Ok(result)
     }
 
+    /// Reuse the fixed existing policy projection for an actual current
+    /// search row in the caller's retained read transaction. No nested
+    /// snapshot, alias fallback or broad metadata getter. The caller must
+    /// already hold its verified read fact and independently scoped row.
+    pub(crate) fn workspace_policy_for_search_row_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        row: &crate::search_final_rows::SearchFinalRow,
+        snapshot: &rusqlite::Transaction<'_>,
+        read: ReadCapabilityFact,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || row.admitted_owner != owner.user_id()
+        {
+            return Err(WorkspacePolicyReadError::InvalidStoredFacts);
+        }
+        let canonical = row
+            .conversation_id
+            .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        if canonical.is_empty()
+            || canonical.chars().count() > 128
+            || canonical != row.conversation_id
+        {
+            return Err(WorkspacePolicyReadError::InvalidConversationId);
+        }
+        let scope = WorkspacePolicyScope {
+            owner: owner.user_id(),
+            conversation_id: &row.conversation_id,
+            source: &row.source,
+            account_ref: &row.account_ref,
+            peer_id: &row.peer_id,
+            chat_name: &row.sender,
+        };
+        read_snapshot(snapshot, owner, &row.conversation_id, Some(scope), read)
+    }
+
     /// The already-verified direct owner has selected this exact decoded ID.
     /// Legacy resolve_conversation_id does one owner-scoped alias lookup before
     /// trimming/validating the selected ID. The canonical SELECT also excludes
@@ -136,27 +174,48 @@ impl ReadStore {
     ) -> Result<Value, WorkspacePolicyReadError> {
         require_verified_read(read)?;
         let snapshot = self.connection.unchecked_transaction()?;
+        let result = Self::workspace_policy_for_conversation_id_in_snapshot(
+            owner, decoded_id, read, &snapshot,
+        )?;
+        snapshot.commit()?;
+        Ok(result)
+    }
+
+    /// The caller retains the actual same-store read admission and snapshot.
+    pub(crate) fn workspace_policy_for_conversation_id_in_snapshot(
+        owner: &AdmittedOwner<'_>,
+        decoded_id: &str,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, WorkspacePolicyReadError> {
+        require_verified_read(read)?;
         let resolved: Option<String> = snapshot.query_row(
             "SELECT canonical_id FROM phone_conversation_aliases WHERE user_id=?1 AND old_id=?2",
             params![owner.user_id(), decoded_id],
             |r| r.get(0),
         ).optional()?;
-        let canonical = resolved.as_deref().unwrap_or(decoded_id)
+        let canonical = resolved
+            .as_deref()
+            .unwrap_or(decoded_id)
             .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
         if canonical.is_empty() || canonical.chars().count() > 128 {
             return Err(WorkspacePolicyReadError::InvalidConversationId);
         }
-        let result = read_snapshot(&snapshot, owner, canonical, None, read)?;
-        snapshot.commit()?;
-        Ok(result)
+        read_snapshot(snapshot, owner, canonical, None, read)
     }
 }
 
-fn require_verified_read(read: ReadCapabilityFact) -> Result<(), WorkspacePolicyReadError> {
+pub(crate) fn require_verified_read(
+    read: ReadCapabilityFact,
+) -> Result<(), WorkspacePolicyReadError> {
     match read {
         ReadCapabilityFact::Enabled => Ok(()),
-        ReadCapabilityFact::Disabled => Err(WorkspaceProjectionError::ReadCapabilityDisabled.into()),
-        ReadCapabilityFact::Unverified => Err(WorkspaceProjectionError::ReadCapabilityUnverified.into()),
+        ReadCapabilityFact::Disabled => {
+            Err(WorkspaceProjectionError::ReadCapabilityDisabled.into())
+        }
+        ReadCapabilityFact::Unverified => {
+            Err(WorkspaceProjectionError::ReadCapabilityUnverified.into())
+        }
     }
 }
 
@@ -166,6 +225,20 @@ fn read_snapshot(
     conversation_id: &str,
     expected_scope: Option<WorkspacePolicyScope<'_>>,
     read: ReadCapabilityFact,
+) -> Result<Value, WorkspacePolicyReadError> {
+    read_snapshot_with_revision(db, owner, conversation_id, expected_scope, read, None)
+}
+
+/// A bounded caller-owned list snapshot may supply the already-observed
+/// exact owner revision from this same transaction. Existing callers
+/// continue to observe it in the original place below.
+fn read_snapshot_with_revision(
+    db: &Connection,
+    owner: &AdmittedOwner<'_>,
+    conversation_id: &str,
+    expected_scope: Option<WorkspacePolicyScope<'_>>,
+    read: ReadCapabilityFact,
+    observed_revision: Option<i64>,
 ) -> Result<Value, WorkspacePolicyReadError> {
     let uid = owner.user_id();
     // Same exact owner-scoped workspace_chat_rules joins. List callers also
@@ -237,7 +310,10 @@ fn read_snapshot(
         params![uid, stored.kind],
         |r| Ok(r.get::<_, i64>(0)? != 0),
     ).optional()?;
-    let revision = policy_revision(preference(db, uid, "workspace_policy_revision")?.as_deref())?;
+    let revision = match observed_revision {
+        Some(revision) => revision,
+        None => policy_revision(preference(db, uid, "workspace_policy_revision")?.as_deref())?,
+    };
     let account_pref_is_one = if stored.account_ref.is_empty() {
         false
     } else {
@@ -259,8 +335,36 @@ fn read_snapshot(
         account_pref_is_one,
         revision,
     };
-    Ok(project_workspace_policy_for_scope(owner, expected_scope.unwrap_or(scope), facts)?)
+    Ok(project_workspace_policy_for_scope(
+        owner,
+        expected_scope.unwrap_or(scope),
+        facts,
+    )?)
 }
+
+#[path = "workspace_policy_chat_list.rs"]
+#[allow(dead_code)]
+pub(crate) mod chat_list;
+
+#[path = "workspace_exclusions_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod exclusions;
+
+#[path = "workspace_claim_log_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod claim_log;
+
+#[path = "workspace_claim_transition.rs"]
+#[allow(dead_code)]
+pub(crate) mod claim_transition;
+#[path = "workspace_automatic_claim.rs"]
+pub(crate) mod automatic_claim;
+#[path = "workspace_automatic_claim_context.rs"]
+pub(crate) mod automatic_claim_context;
+
+#[path = "workspace_triage_begin.rs"]
+#[allow(dead_code)]
+pub(crate) mod triage_begin;
 
 #[cfg(test)]
 mod tests {
@@ -520,3 +624,13 @@ mod tests {
         );
     }
 }
+
+// Private existing workspace.policy.get read-only defaults and revision.
+#[allow(dead_code)]
+#[path = "workspace_policy_defaults_read.rs"]
+pub(crate) mod defaults;
+
+// Private existing primary MCP workspace.policy.evaluate display response.
+#[allow(dead_code)]
+#[path = "workspace_policy_evaluate_mcp.rs"]
+pub(crate) mod mcp_evaluate;

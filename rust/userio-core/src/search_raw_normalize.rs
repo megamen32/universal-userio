@@ -9,15 +9,21 @@ use crate::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-fn nfkc_full_casefold(raw: &str) -> String {
-    let mut result = String::with_capacity(raw.len());
-    for ch in raw.nfkc() {
+/// Reuse the pinned default full casefold without deciding whether a caller
+/// requires NFKC. Search and contact identity have different normalization.
+pub fn default_full_casefold(chars: impl Iterator<Item = char>, capacity: usize) -> String {
+    let mut result = String::with_capacity(capacity);
+    for ch in chars {
         match DEFAULT_FULL_CASE_FOLD.binary_search_by_key(&ch, |entry| entry.0) {
             Ok(index) => result.push_str(DEFAULT_FULL_CASE_FOLD[index].1),
             Err(_) => result.push(ch),
         }
     }
     result
+}
+
+fn nfkc_full_casefold(raw: &str) -> String {
+    default_full_casefold(raw.nfkc(), raw.len())
 }
 
 pub fn normalize_search_text(raw: &str) -> String {

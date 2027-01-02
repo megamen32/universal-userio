@@ -24,20 +24,17 @@ class Config:
     request_timeout: int = 5
 
 
-@dataclass
-class Entry:
-    account_ref: str = 'fixture'
-    peer_ref: str = 'fixture'
-    peer_label: str = 'fixture'
-
-
 class Controller:
     def __init__(self, config, prepared, *, originate):
         self.prepared, self.originate = prepared, originate
 
     async def prepare(self, *args, **kwargs):
         voice_id = str(uuid.uuid4())
-        self.prepared[voice_id] = Entry()
+        from universal_userio.voice import agentcall_realtime_bridge as voice
+        self.prepared[voice_id] = voice.PreparedCall(
+            greeting_text="", greeting_pcm=b"", attention_text="", attention_pcm=b"",
+            context="", agent_context={}, created_at=0.0
+        )
         await self.originate(voice_id)
 
 

@@ -186,7 +186,7 @@ async def run(request, stage):
         async def wait_closed(self):pass
         def get_extra_info(self,name,default=None):return default
 
-    broker=MatrixEventBroker(); prepared={};writer=Writer()
+    broker=MatrixEventBroker(); prepared=voice.create_prepared_call_registry();writer=Writer()
     async def matrix_answer(call_id,hung_up):return not ended.is_set()
     async def matrix_hangup(call_id):terminate()
     state_key='_'+account['matrix_user_id']+'_'+device+'_m.call'

@@ -97,16 +97,29 @@ class _AccessibleHTMLText(HTMLParser):
         if not self._ignored_depth and data:
             self._chunks.append(data)
 
-    def text(self) -> str:
+    def text(self, *, evaluator=None) -> str:
+        visible = "".join(self._chunks)
+        if evaluator is not None:
+            # Only already visible text crosses the local pure boundary.
+            # Hidden markup, attributes, and provider identity stay in Python.
+            from ..rust_core_binding import CoreBindingError, evaluate_result
+            result = evaluate_result(evaluator, "mail.normalize_visible_html", {
+                "visible_text": visible,
+            })
+            if type(result) is not dict or set(result) != {"text"} or type(result["text"]) is not str:
+                raise CoreBindingError()
+            return result["text"]
+        # REMOVE_AFTER 2027-03-31: retire duplicate normalization after native
+        # visible HTML parity; HTMLParser filtering remains unchanged.
         lines: list[str] = []
-        for raw_line in "".join(self._chunks).replace("\xa0", " ").splitlines():
+        for raw_line in visible.replace("\xa0", " ").splitlines():
             line = re.sub(r"[\t \f\v]+", " ", raw_line).strip()
             if line:
                 lines.append(line)
         return "\n".join(lines).strip()
 
 
-def html_to_accessible_text(value: str) -> str:
+def html_to_accessible_text(value: str, *, evaluator=None) -> str:
     """Return human-readable text from an HTML email body."""
     parser = _AccessibleHTMLText()
     try:
@@ -116,7 +129,7 @@ def html_to_accessible_text(value: str) -> str:
         # HTMLParser is deliberately tolerant, but malformed vendor markup must
         # not prevent the rest of the mailbox from being ingested.
         pass
-    return parser.text()
+    return parser.text(evaluator=evaluator)
 
 
 def mailbox_identity(message: GmailMessage, account_ref: str) -> str:
@@ -208,12 +221,13 @@ def _himalaya_operation(args: tuple[str, ...]) -> str:
 class HimalayaReader:
     def __init__(
         self, binary: str, account: str, *, mailbox: str = "Inbox",
-        snapshot_size: int = 500, mailbox_address: str = "",
+        snapshot_size: int = 500, mailbox_address: str = "", html_text_evaluator=None,
     ) -> None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", account):
             raise ValueError("invalid Himalaya account")
         self.binary, self.account, self.mailbox, self.snapshot_size = binary, account, mailbox, snapshot_size
         self.mailbox_address = mailbox_address
+        self._html_text_evaluator = html_text_evaluator
 
     def _run(self, *args: str) -> Any:
         operation = _himalaya_operation(args)
@@ -347,7 +361,7 @@ class HimalayaReader:
                 if isinstance(value, str) and value.strip():
                     chunk = value.strip()
                     if is_html or re.search(r"<!doctype\s+html|<html(?:\s|>)", chunk, re.I):
-                        chunk = html_to_accessible_text(chunk)
+                        chunk = html_to_accessible_text(chunk, evaluator=self._html_text_evaluator)
                     if chunk:
                         chunks.append(chunk)
             if chunks:

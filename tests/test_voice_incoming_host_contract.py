@@ -140,7 +140,7 @@ class IncomingHostContract(unittest.IsolatedAsyncioTestCase):
                     wav.setparams((1,2,8000,0,'NONE','not compressed'))
                     wav.writeframes(b'\xe8\x03\x18\xfc'*16000)
             dot=types.SimpleNamespace(phone_dot=lambda:BRIDGE)
-            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
+            with patch.dict(sys.modules,{'agentcall_dot':dot}),patch.dict(os.environ,{'AGENTCALL_ASSET_ROOT':folder,'AGENTCALL_OUTBOUND_TARGET':'+79990000001','USERIO_CORE_READ_VALIDATION':'python'},clear=True),patch.object(fixtures.bridge,'load_wait_prompts',return_value=(('Жду.',b'\xe8\x03'*30000),)):
                 controller=fixtures.bridge.CallController(fixtures.bridge.BackendConfig.from_environment(),{})
                 for caller,mode in (('+79990000001','incoming'),('','incoming_guest')):
                     receipt=controller.prepare_incoming(caller)

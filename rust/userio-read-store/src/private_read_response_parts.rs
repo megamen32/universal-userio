@@ -75,7 +75,7 @@ fn capability_parts(body: &serde_json::Value) -> ReadResponseProjection {
     ))
 }
 
-fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProjection {
     match reply {
         OwnerGetReply::Handled { status: 200, body } => {
             if key == "capabilities" {
@@ -109,7 +109,7 @@ fn preference_parts(key: &'static str, reply: OwnerGetReply) -> ReadResponseProj
 /// verification report preserves nulls; a true report must carry the
 /// already projected fixed lowercase hex fields. No release file is read,
 /// validated, or guessed here.
-fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
     let OwnerGetReply::Handled { status: 200, body } = reply else {
         return ReadResponseProjection::Unavailable;
     };
@@ -156,7 +156,7 @@ fn runtime_parts(reply: OwnerGetReply) -> ReadResponseProjection {
 /// supported shape; refuse both rather than invent Python float formatting.
 /// Explicit Python SQL/assignment order, UTF-8 scalar strings with the
 /// standard JSON string escapes. No general map or value encoder.
-fn analysis_policy_parts(reply: OwnerGetReply) -> ReadResponseProjection {
+pub(crate) fn analysis_policy_parts(reply: OwnerGetReply) -> ReadResponseProjection {
     let OwnerGetReply::Handled { status, body } = reply else {
         return ReadResponseProjection::NoResponseProjected;
     };

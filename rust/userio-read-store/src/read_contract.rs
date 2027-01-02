@@ -95,7 +95,10 @@ fn invalid_int(value: &str) -> HttpError {
     HttpError { status: 400, error: format!("invalid literal for int() with base 10: {bounded}") }
 }
 
-fn parse_limit(raw: &str) -> Result<u16, HttpError> {
+/// Python integer syntax and bounded magnitude for existing 1..100 store
+/// validators. Preserve parse errors; saturate valid out-of-range integers
+/// to +/-101 so the caller can apply its original validation precedence.
+pub(crate) fn parse_bounded_python_integer(raw: &str) -> Result<i64, HttpError> {
     let text = raw.trim();
     let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
         (true, rest)
@@ -123,10 +126,79 @@ fn parse_limit(raw: &str) -> Result<u16, HttpError> {
             "Exceeds the limit (4300) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
         ) });
     }
-    if negative || !(1..=100).contains(&value) {
+    Ok(if negative { -i64::from(value) } else { i64::from(value) })
+}
+
+/// Legacy claim GET selects the un-decoded path suffix, trims slash
+/// delimiters, and accepts positive Python integers without narrowing them
+/// to the unrelated phone/secretary 1..100 limit. Out-of-SQLite-range
+/// integers fail closed, never alias another stored event.
+pub(crate) fn parse_claim_event_path(path: &str) -> Result<i64, HttpError> {
+    let absent = || HttpError { status: 404, error: "not found".into() };
+    let suffix = path.strip_prefix("/v1/workspace/claims/").ok_or_else(absent)?
+        .trim_matches('/');
+    if suffix.is_empty() || suffix.contains('/') {
+        return Err(absent());
+    }
+    parse_positive_event_integer(suffix)
+}
+
+/// Unlike claim-log GET, legacy preflight passes its complete suffix to
+/// int() without stripping slash delimiters or decoding escapes.
+pub(crate) fn parse_preflight_event_path(path: &str) -> Result<i64, HttpError> {
+    let suffix=path.strip_prefix("/v1/workspace/preflight/").ok_or_else(|| HttpError {
+        status: 404,
+        error: "not found".into(),
+    })?;
+    parse_positive_event_integer(suffix)
+}
+
+fn parse_positive_event_integer(suffix: &str) -> Result<i64, HttpError> {
+    let text = suffix.trim();
+    let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix('+').unwrap_or(text))
+    };
+    let (mut value, mut count, mut after_digit) = (Some(0_i64), 0_usize, false);
+    for c in digits.chars() {
+        if let Some(digit) = decimal(c) {
+            count += 1;
+            value = value.and_then(|v| v.checked_mul(10)?.checked_add(i64::from(digit)));
+            after_digit = true;
+        } else if c == '_' && after_digit {
+            after_digit = false;
+        } else {
+            return Err(invalid_int(suffix));
+        }
+    }
+    if count == 0 || !after_digit {
+        return Err(invalid_int(suffix));
+    }
+    if count > 4300 {
+        return Err(HttpError { status: 400, error: format!(
+            "Exceeds the limit (4300) for integer string conversion: value has {count} digits; use sys.set_int_max_str_digits() to increase the limit"
+        ) });
+    }
+    if negative || value == Some(0) {
+        return Err(HttpError { status: 400, error: "event_seq must be a positive integer".into() });
+    }
+    value.ok_or_else(|| HttpError { status: 503, error: "read service unavailable".into() })
+}
+
+/// Legacy HTTP inbox takes the first nonblank channel from parse_qs.
+/// Unknown, case-sensitive, or whitespace-containing values are retained
+/// as exact source filters. HTTP ignores every other query field.
+pub(crate) fn legacy_http_inbox_channel<'a>(pairs: &[(&str, &'a str)]) -> Option<&'a str> {
+    pairs.iter().find_map(|(key, value)| (*key == "channel" && !value.is_empty()).then_some(*value))
+}
+
+fn parse_limit(raw: &str) -> Result<u16, HttpError> {
+    let value = parse_bounded_python_integer(raw)?;
+    if !(1..=100).contains(&value) {
         return Err(failure_response(PhoneHistoryFailure::InvalidCursor));
     }
-    Ok(value)
+    Ok(value as u16)
 }
 
 /// Input is already-decoded query pairs from the future admitted HTTP adapter.
@@ -171,6 +243,16 @@ pub(crate) fn bounded_page<M>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_decimal_preserves_parse_error_before_store_validation() {
+        for (raw, expected) in [("+01", 1), ("2_0", 20), ("١٠", 10), ("-1", -1),
+                                ("99999999999999999999999", 101), ("-999", -101), ("0", 0)] {
+            assert_eq!(parse_bounded_python_integer(raw).unwrap(), expected);
+        }
+        assert_eq!(parse_bounded_python_integer("oops").unwrap_err().error,
+                   "invalid literal for int() with base 10: 'oops'");
+    }
 
     #[test]
     fn first_nonblank_values_and_defaults_match_parse_qs() {
@@ -233,5 +315,51 @@ mod tests {
         assert!(bounded_page(&query, "resolved", mk("resolved", vec!["m1"], "wrong", false), |m| m.as_str()).is_err());
         assert!(bounded_page(&query, "resolved", mk("resolved", vec![], "", true), |m| m.as_str()).is_err());
         assert!(bounded_page(&query, "resolved", mk("resolved", vec![], "", false), |m| m.as_str()).is_ok());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_claim_event_signed_decimal_path_and_integer_bounds() {
+    for (path, expected) in [
+        ("/v1/workspace/claims/7", 7),
+        ("/v1/workspace/claims//+1_000//", 1000),
+        ("/v1/workspace/claims/٠٧", 7),
+        ("/v1/workspace/claims/9223372036854775807", i64::MAX),
+    ] {
+        assert_eq!(parse_claim_event_path(path).unwrap(), expected);
+    }
+    for (path, status) in [
+        ("/v1/workspace/claims/", 404),
+        ("/v1/workspace/claims/5/7", 404),
+        ("/v1/workspace/claims/0", 400),
+        ("/v1/workspace/claims/-7", 400),
+        ("/v1/workspace/claims/%37", 400),
+        ("/v1/workspace/claims/7_", 400),
+        ("/v1/workspace/claims/9223372036854775808", 503),
+    ] {
+        assert_eq!(parse_claim_event_path(path).unwrap_err().status,status);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_inbox_channel_first_nonblank_without_normalization() {
+    assert_eq!(legacy_http_inbox_channel(&[]), None);
+    assert_eq!(legacy_http_inbox_channel(&[("channel",""),("limit","1")]), None);
+    assert_eq!(legacy_http_inbox_channel(&[("channel",""),("channel","gmail"),("channel","telegram")]), Some("gmail"));
+    assert_eq!(legacy_http_inbox_channel(&[("channel"," gmail ")]), Some(" gmail "));
+    assert_eq!(legacy_http_inbox_channel(&[("channel","legacy:unknown")]), Some("legacy:unknown"));
+    assert_eq!(legacy_http_inbox_channel(&[("Channel","gmail"),("channel","MAIL")]), Some("MAIL"));
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_preflight_event_path_does_not_trim_slash_or_unquote() {
+    assert_eq!(parse_preflight_event_path("/v1/workspace/preflight/+1_000").unwrap(),1000);
+    assert_eq!(parse_preflight_event_path("/v1/workspace/preflight/٠١").unwrap(),1);
+    for path in ["/v1/workspace/preflight/1/","/v1/workspace/preflight//1",
+        "/v1/workspace/preflight/%31","/v1/workspace/preflight/0","/v1/workspace/preflight/"] {
+        assert_eq!(parse_preflight_event_path(path).unwrap_err().status,400);
     }
 }

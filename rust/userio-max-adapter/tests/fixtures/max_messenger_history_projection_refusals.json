@@ -1,0 +1,192 @@
+{
+  "cases": [
+    {
+      "name": "blank text without attachment is not a real source",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": "fixture-empty",
+          "time": 1760000001000,
+          "text": "   "
+        }
+      ],
+      "legacy_valid": false,
+      "native_valid": false,
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    },
+    {
+      "name": "missing provider message id denied",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": null,
+          "time": 1760000001000,
+          "text": "fixture"
+        }
+      ],
+      "legacy_valid": false,
+      "native_valid": false,
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    },
+    {
+      "name": "foreign raw peer refused by native existing scope",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": "fixture-foreign",
+          "time": 1760000001000,
+          "text": "fixture",
+          "chatId": "43"
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": false,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-foreign",
+              "provider_message_id": "fixture-foreign",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "42",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "fixture",
+            "at": 1760000001.0,
+            "edited_at": 0.0,
+            "media": []
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      },
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    },
+    {
+      "name": "malformed attachment display not stringified or exposed",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": "fixture-malformed",
+          "time": 1760000001000,
+          "text": "",
+          "attaches": [
+            {
+              "_type": "FILE",
+              "fileId": 3,
+              "fileName": {
+                "opaque": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": false,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-malformed",
+              "provider_message_id": "fixture-malformed",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "42",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "",
+            "at": 1760000001.0,
+            "edited_at": 0.0,
+            "media": [
+              {
+                "kind": "file",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-malformed"
+                },
+                "attachment_id": "3",
+                "filename": {
+                  "opaque": "synthetic"
+                },
+                "message_id": "max:fixture|42:fixture-malformed",
+                "attachment_index": 0
+              }
+            ]
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      },
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    }
+  ]
+}

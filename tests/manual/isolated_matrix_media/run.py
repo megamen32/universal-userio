@@ -22,6 +22,7 @@ from fixture import (AUTH, DEVICES, DOMAIN, FRAME, MATRIX, RATE, SFU, USERS,
                      require_namespace, require_room, require_room_state, RTC_MEMBER,
                      UNRELATED_STATE, rtc_member_power, require_rtc_power)
 from qa_diagnostic import Progress, PhaseFailure, at_phase, failure, admission_fields
+from native_core_preflight import require_native_core
 from universal_userio import matrix_calls
 from universal_userio.matrix_calls import MEMBER, RING, request_json
 
@@ -426,6 +427,8 @@ def main(progress):
             del os.environ[name]
     os.umask(0o077)
     progress.record('not_attempted')
+    progress.enter('native_core_preflight')
+    require_native_core(sys.executable, Path(__file__).with_name('check_installed_native_core.py'))
     progress.enter('service_readiness')
     wait_ready()
     progress.enter('register_a')

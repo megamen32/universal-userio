@@ -1,6 +1,7 @@
 //! Internal account metadata effect for an already admitted owner.
-//! Missing binding-dependent facts refuse the entire projection; this wrapper
-//! does not infer a binding, grant admission, or dispatch a provider operation.
+//! Missing account evidence refuses the entire projection. Binding-dependent
+//! display metadata is observed from the exact owned row, never inferred from
+//! a caller or used to grant admission or dispatch a provider operation.
 
 use crate::{
     conversations::ConversationListRow,
@@ -27,7 +28,7 @@ impl<E: ConversationListEffects> ConversationListEffects for PublicAccountReadEf
         rows.iter()
             .map(|row| {
                 self.store
-                    .public_metadata_without_binding(owner, row)
+                    .public_metadata_for_account(owner, row)
                     .map_err(|_| AccountProjectionError)
             })
             .collect()

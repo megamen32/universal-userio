@@ -1,0 +1,14 @@
+CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));
+CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,updated_at REAL,PRIMARY KEY(user_id,conversation_kind));
+CREATE TABLE conversations(user_id TEXT,id TEXT,conversation_kind TEXT,PRIMARY KEY(user_id,id));
+CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));
+CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));
+CREATE TABLE workspace_events(user_id TEXT,conversation_id TEXT,source TEXT,message_id TEXT,eligible INTEGER);
+CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,sender_is_bot INTEGER);
+INSERT INTO user_preferences VALUES('a','capability:send','1',1),('b','capability:send','1',1);
+INSERT INTO workspace_policy_defaults VALUES('a','direct',1,1),('b','direct',1,1);
+INSERT INTO conversations VALUES('a','inherit','direct'),('a','allow','direct'),('a','ignore','direct'),('a','excluded','direct'),('a','group','group'),('b','inherit','direct');
+INSERT INTO workspace_chat_rules VALUES('a','allow','allow'),('a','ignore','ignore'),('a','excluded','allow');
+INSERT INTO workspace_exclusions VALUES('a','excluded');
+INSERT INTO workspace_events VALUES('a','inherit','telegram','1',1),('a','allow','telegram','2',1),('a','ignore','telegram','3',1),('a','excluded','telegram','4',1),('a','group','telegram','5',1),('a','group','telegram','6',0),('b','inherit','telegram','5',1);
+INSERT INTO messages VALUES('a','telegram','1',0),('a','telegram','2',0),('a','telegram','3',0),('a','telegram','4',0),('a','telegram','5',1),('a','telegram','6',1),('b','telegram','5',1);

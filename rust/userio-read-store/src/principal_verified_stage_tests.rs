@@ -12,11 +12,9 @@ use crate::{
     private_token_digest::credential_digest,
 };
 use rusqlite::{params, Connection};
-use super::{fictional_cookie, observe_fixture_session, Stage as CookieStage};
+use super::{fictional_cookie, observe_fixture_session, resolve_session_stage, Stage as CookieStage, WebSessionStageError};
 
-#[path = "request_credential_selection.rs"]
-mod request_credential_selection;
-use request_credential_selection::{HeaderSelectionError, RequestCredentialSelection};
+use crate::request_credential_selection::{HeaderSelectionError, RequestCredentialSelection};
 
 const SERVICE: &str = "fictional-stage-service";
 const STORED: &str = "fictional-stage-stored";
@@ -136,12 +134,12 @@ impl<'s> VerifiedPrincipalStages for Fixture<'s> {
 
     fn web_session(&mut self) -> StageResult<Self::Principal, Self::Error> {
         self.called.push(PrincipalOrigin::WebSession);
-        match observe_fixture_session(&self.db.connection, self.credentials.cookie_headers(), 10.0) {
-            CookieStage::MissingCookie | CookieStage::NoMatch => Ok(None),
-            CookieStage::RefusedCookie => Err(FixtureError::WebSessionRefused),
-            CookieStage::Unavailable => Err(FixtureError::WebSessionUnavailable),
-            matched @ CookieStage::Projected { .. } => Ok(Some(FixtureVerified::Web(matched))),
-        }
+        resolve_session_stage(&self.db.connection, self.credentials.cookie_headers(), 10.0)
+            .map(|matched| matched.map(FixtureVerified::Web))
+            .map_err(|error| match error {
+                WebSessionStageError::Refused => FixtureError::WebSessionRefused,
+                WebSessionStageError::Unavailable => FixtureError::WebSessionUnavailable,
+            })
     }
 
     fn anonymous_visitor(&mut self) -> StageResult<Self::Principal, Self::Error> {
@@ -516,6 +514,163 @@ fn only_actual_proxy_match_can_read_owner_and_proxy_errors_are_not_absence() {
         fallback:fallback("default empty config","non ASCII proxy comparison unavailable",Some(ProxyRouteEligibility::Allowed))};
     assert!(matches!(resolve_fallback(&mut malformed),Err(FixtureError::Comparison(_))));
     assert_eq!(malformed.called.last(),Some(&PrincipalOrigin::TrustedProxy));
+}
+
+mod request_credential_selection {
+    use crate::request_credential_selection::{HeaderSelectionError, RequestCredentialSelection};
+    #[test]
+    fn raw_header_selection_drives_existing_lazy_stages_without_route_inference() {
+        use super::{database, fixture_case, fallback, fictional_cookie, resolve_fallback,
+                    Fixture, FixtureError, FixtureVerified, PrincipalOrigin,
+                    ProxyRouteEligibility, Scenario, Scope, SERVICE, STORED};
+        let db=database(Scenario::Normal);
+        let cookie=format!("userio_web_session={}",fictional_cookie());
+        for (token,expected) in [(SERVICE,PrincipalOrigin::ConfiguredService),
+                                (STORED,PrincipalOrigin::StoredBearer)] {
+            let header=format!("Bearer {token}");
+            // Existing cookie parser sees neither malformed nor repeated fields
+            // after an actual earlier verified match.
+            let credentials=RequestCredentialSelection::from_headers(&[
+                ("AUTHorization",&header),("COOKIE",&cookie),("Cookie","invalid"),
+            ]);
+            let mut f=Fixture {db:&db,credentials,called:vec![],fallback:None};
+            let result=super::resolve(&mut f,true).unwrap().unwrap();
+            assert_eq!(result.origin(),expected);
+            if let FixtureVerified::Stored(receipt)=result.principal() {
+                assert!(matches!(receipt.metadata().scope(),Scope::PersonalReadOnly));
+            }
+            assert!(!f.called.contains(&PrincipalOrigin::WebSession));
+        }
+
+        let credentials=RequestCredentialSelection::from_headers(&[
+            ("Authorization","bearer fictional-stage-stored"),("cOoKiE",&cookie),
+        ]);
+        let mut f=Fixture {db:&db,credentials,called:vec![],fallback:None};
+        assert_eq!(super::resolve(&mut f,true).unwrap().unwrap().origin(),PrincipalOrigin::WebSession);
+
+        let header=format!("Bearer {SERVICE}");
+        let credentials=RequestCredentialSelection::from_headers(&[
+            ("Authorization",&header),("AUTHORIZATION","Bearer fictional-absent"),("Cookie",&cookie),
+        ]);
+        let mut f=Fixture {db:&db,credentials,called:vec![],fallback:None};
+        assert!(matches!(super::resolve(&mut f,true),Err(FixtureError::HeaderSelection(
+            HeaderSelectionError::AmbiguousAuthorization))));
+        assert_eq!(f.called,[PrincipalOrigin::ConfiguredService]);
+
+        // Repeated cookie fields remain refused by the existing maintained
+        // parser when the web stage is actually reached.
+        let credentials=RequestCredentialSelection::from_headers(&[("COOKIE",&cookie),("cookie",&cookie)]);
+        let mut f=Fixture {db:&db,credentials,called:vec![],fallback:None};
+        assert!(matches!(super::resolve(&mut f,true),Err(FixtureError::WebSessionRefused)));
+        assert_eq!(f.called.last(),Some(&PrincipalOrigin::WebSession));
+
+        // Even the already-known synthetic comparison fixture cannot supply an
+        // internal route fact through raw headers. The raw selector ignores them.
+        let p=fixture_case(include_str!("../tests/fixtures/configured_auth_match.json"),None,"proxy exact");
+        let credentials=RequestCredentialSelection::from_headers(&[
+            ("X-UserIO-Authenticated",p["marker"].as_str().unwrap()),
+            ("X-UserIO-Proxy-Token",p["proxy_header"].as_str().unwrap()),
+            ("Host","fixture.invalid"),
+        ]);
+        let mut f=Fixture {db:&db,credentials,called:vec![],
+            fallback:fallback("default empty config","proxy exact",None)};
+        assert!(matches!(resolve_fallback(&mut f),Err(FixtureError::ProxyRouteUnresolved)));
+        assert!(!f.called.contains(&PrincipalOrigin::TrustedProxy));
+        // A separately fixed route denial also remains denial, not header proof.
+        f.fallback=fallback("default empty config","proxy exact",Some(ProxyRouteEligibility::Denied));
+        f.called.clear();
+        assert!(matches!(resolve_fallback(&mut f),Ok(None)));
+        assert!(!f.called.contains(&PrincipalOrigin::TrustedProxy));
+    }
+}
+
+#[test]
+fn actual_private_http_dispatch_preserves_existing_facts_and_denials() {
+    use crate::{
+        auth_startup_config::fictional_auth_startup,
+        http_credential_dispatch::{HttpCredentialError, ObservedHttpCredential},
+        ReadStore,
+    };
+    let store = ReadStore { connection: database(Scenario::Normal).connection };
+    let policy = fictional_auth_startup(SERVICE, "visitor.invalid").unwrap();
+    let service = format!("Bearer {SERVICE}");
+    let stored = format!("Bearer {STORED}");
+    let cookie = format!("userio_web_session={}", fictional_cookie());
+    let denied = Some(ProxyRouteEligibility::Denied);
+    let resolve = |headers: &[(&str, &str)], route| {
+        store.observe_http_credentials(&policy, headers, 10.0, route)
+    };
+
+    let matched = resolve(&[("authorization",&service),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::ConfiguredService);
+    let ObservedHttpCredential::Configured(receipt) = matched.principal() else { panic!("wrong observed origin") };
+    let identity = receipt.current_identity(&store).unwrap();
+    assert_eq!(identity.user_id(), "fictional-service-owner");
+    assert_eq!(identity.username(), "fixture-service");
+    assert_eq!(identity.role(), "owner");
+
+    // The existing fixture contains a stored bearer that also matches the
+    // configured credential, plus a valid cookie. Missing owner state must
+    // stop this exact stage rather than exposing either lower observation.
+    let missing_owner = ReadStore { connection: database(Scenario::MissingConfiguredOwner).connection };
+    assert!(matches!(missing_owner.observe_http_credentials(&policy, &[("authorization",&service),("cookie",&cookie)], 10.0, denied), Err(HttpCredentialError::ConfiguredOwner(crate::configured_owner_principal::ConfiguredOwnerError::MissingConfiguredOwner))));
+    let nonmatching_configured = missing_owner.observe_http_credentials(&policy, &[("authorization",&stored),("cookie",&cookie)], 10.0, denied).unwrap().unwrap();
+    assert_eq!(nonmatching_configured.origin(), PrincipalOrigin::StoredBearer);
+
+    let matched = resolve(&[("authorization",&stored),("cookie","userio_web_session=invalid")], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::StoredBearer);
+    let ObservedHttpCredential::Stored(receipt) = matched.principal() else { panic!("wrong observed origin") };
+    assert_eq!(receipt.metadata().owner_id(), "fictional-stored-user");
+    assert!(matches!(receipt.metadata().scope(), Scope::PersonalReadOnly));
+
+    let matched = resolve(&[("authorization","Bearer fictional-foreign"),("cookie",&cookie)], denied).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::WebSession);
+    assert!(matches!(matched.principal(), ObservedHttpCredential::Web(CookieStage::Projected { .. })));
+
+    assert!(matches!(resolve(&[("authorization",&stored),("Authorization",&service),("cookie",&cookie)], denied), Err(HttpCredentialError::Header(_))));
+    assert!(matches!(resolve(&[("cookie","userio_web_session=invalid")], denied), Err(HttpCredentialError::Web(WebSessionStageError::Refused))));
+    assert!(matches!(resolve(&[("authorization","Bearer fictional-foreign")], denied), Ok(None)));
+    assert!(matches!(resolve(&[], None), Err(HttpCredentialError::ProxyUnavailable)));
+    assert!(matches!(resolve(&[("host","visitor.invalid")], denied), Err(HttpCredentialError::VisitorUnavailable)));
+
+    for scenario in [Scenario::ExpiredWeb, Scenario::OrphanWeb] {
+        let other = ReadStore { connection: database(scenario).connection };
+        assert!(matches!(other.observe_http_credentials(&policy,&[("cookie",&cookie)],10.0,denied), Ok(None)));
+    }
+    let missing = ReadStore { connection: database(Scenario::MissingStoredTable).connection };
+    assert!(matches!(missing.observe_http_credentials(&policy,&[("authorization","Bearer fictional-foreign"),("cookie",&cookie)],10.0,denied), Err(HttpCredentialError::Stored(_))));
+}
+
+#[test]
+fn actual_private_proxy_stage_requires_legacy_route_and_exact_headers() {
+    use crate::{
+        auth_startup_config::fictional_auth_startup_with_proxy,
+        http_credential_dispatch::{HttpCredentialError, ObservedHttpCredential},
+        ReadStore,
+    };
+    let store = ReadStore { connection: database(Scenario::Normal).connection };
+    let policy = fictional_auth_startup_with_proxy(SERVICE, "", Some("fictional-proxy")).unwrap();
+    let allowed = Some(ProxyRouteEligibility::Allowed);
+    let denied = Some(ProxyRouteEligibility::Denied);
+    let exact = [("X-UserIO-Authenticated", "1"), ("X-UserIO-Proxy-Token", "fictional-proxy")];
+    let matched = store.observe_http_credentials(&policy, &exact, 10.0, allowed).unwrap().unwrap();
+    assert_eq!(matched.origin(), PrincipalOrigin::TrustedProxy);
+    assert!(matches!(matched.principal(), ObservedHttpCredential::Proxy(_)));
+    assert!(matches!(store.observe_http_credentials(&policy, &exact, 10.0, denied), Ok(None)));
+    assert!(matches!(store.observe_http_credentials(&policy, &exact, 10.0, None), Err(HttpCredentialError::ProxyUnavailable)));
+
+    let wrong = [("X-UserIO-Authenticated", "1"), ("X-UserIO-Proxy-Token", "fictional-foreign")];
+    assert!(matches!(store.observe_http_credentials(&policy, &wrong, 10.0, allowed), Ok(None)));
+    let no_marker = [("X-UserIO-Proxy-Token", "fictional-proxy")];
+    assert!(matches!(store.observe_http_credentials(&policy, &no_marker, 10.0, allowed), Ok(None)));
+    let ambiguous = [exact[0], exact[1], ("x-userio-proxy-token", "fictional-foreign")];
+    assert!(matches!(store.observe_http_credentials(&policy, &ambiguous, 10.0, allowed), Err(HttpCredentialError::ProxyHeaderRefused)));
+    let ambiguous_marker = [exact[0], exact[1], ("x-userio-authenticated", "0")];
+    assert!(matches!(store.observe_http_credentials(&policy, &ambiguous_marker, 10.0, allowed), Err(HttpCredentialError::ProxyHeaderRefused)));
+    let disabled = fictional_auth_startup_with_proxy(SERVICE, "", None).unwrap();
+    assert!(matches!(store.observe_http_credentials(&disabled, &ambiguous, 10.0, allowed), Ok(None)));
+    let visitor = fictional_auth_startup_with_proxy(SERVICE, "visitor.invalid", Some("fictional-proxy")).unwrap();
+    assert!(matches!(store.observe_http_credentials(&visitor, &[exact[0], exact[1], ("host", "visitor.invalid")], 10.0, allowed), Err(HttpCredentialError::VisitorUnavailable)));
 }
 
 #[test]

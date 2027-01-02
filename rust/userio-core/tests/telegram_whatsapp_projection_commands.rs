@@ -43,6 +43,32 @@ fn whatsapp_projection_preserves_existing_reference_and_ignores_unused_caption()
 }
 
 #[test]
+fn whatsapp_summary_batch_preserves_observed_first_order_and_skips_empty_ids() {
+    let summary = |id| json!({"id":id,"title":id,"username":null,"kind":"dm","unread_count":0});
+    assert_eq!(
+        call(
+            "whatsapp.project_summaries",
+            json!({"chat_ids":["second-fixture","","first-fixture","second-fixture"]})
+        ),
+        json!({"version":1,"request_id":"fixture","ok":true,"result":[summary("second-fixture"),summary("first-fixture")]})
+    );
+    assert_eq!(
+        call("whatsapp.project_summaries", json!({"chat_ids":[""]}))["result"],
+        json!([])
+    );
+    for input in [
+        json!({"chat_ids":[1]}),
+        json!({"chat_ids":[null]}),
+        json!({"chat_ids":[], "extra":true}),
+    ] {
+        assert_eq!(
+            call("whatsapp.project_summaries", input)["error"]["code"],
+            "invalid_request"
+        );
+    }
+}
+
+#[test]
 fn telegram_dialog_and_message_preserve_existing_sdk_dto() {
     assert_eq!(
         call(
@@ -84,6 +110,7 @@ fn malformed_inputs_are_not_accepted_as_successful_sdk_projection() {
     for operation in [
         "whatsapp.project_message",
         "whatsapp.project_summary",
+        "whatsapp.project_summaries",
         "telegram.project_dialog",
         "telegram.project_message",
     ] {

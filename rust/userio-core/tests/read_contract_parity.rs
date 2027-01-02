@@ -183,3 +183,153 @@ fn stored_chat_fields_reject_malformed_or_identity_bearing_input() {
             "error":{"code":"invalid_request"}}));
     }
 }
+
+
+#[test]
+fn exact_live_history_item_shape_dispatch_keeps_only_validity() {
+    let shape=json!({"scope":{"account_ref":"telegram:fixture","conversation_id":"room","peer_id":"peer","channel":"telegram"},
+        "source":{"account_ref":"telegram:fixture","conversation_id":"room","peer_id":"peer","channel":"telegram",
+            "message_id":"fixture:77","provider_message_id":"77","direction":"incoming"},
+        "author_id_chars":1,"text_chars":0,"media_count":0,"reply_to_is_string":true,
+        "thread_id_is_string":true,"at":1700000077});
+    let mut request=json!({"version":1,"request_id":"poll-shape-fixture","operation":"history.validate_refresh_item_shape",
+        "input":shape});
+    assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"poll-shape-fixture","ok":true,
+        "result":{"valid":true}}));
+    request["input"]["source"]["account_ref"]=json!("foreign");
+    assert_eq!(command::execute_pure(&request),json!({"version":1,"request_id":"poll-shape-fixture","ok":true,
+        "result":{"valid":false}}));
+    request["input"]["raw_body"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
+}
+
+#[test]
+fn live_history_provider_header_shape_v1() {
+    let mut request = json!({"version":1,"request_id":"header-shape","operation":"history.validate_refresh_header_shape",
+        "input":{"limit":2,"message_count":2,"cursor_chars":1024,"partial":false,"more_stored":true,"page_limit":2}});
+    assert_eq!(command::execute_pure(&request)["result"], json!({"valid":true}));
+    for (field, invalid) in [("message_count",json!(3)),("cursor_chars",json!(1025)),
+        ("page_limit",json!(true)),("page_limit",json!(0)),("partial",json!(1)),
+        ("more_stored",json!(null))] {
+        let mut malformed = request.clone();
+        malformed["input"][field] = invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"], json!({"valid":false}), "{field}");
+    }
+    request["input"]["raw_cursor"] = json!("fixture");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn registered_person_profile_readback_v1() {
+    let mut request=json!({"version":1,"request_id":"person-profile-fixture",
+        "operation":"connector.validate_person_profile","input":{"peer_ref":"604",
+        "profile_kind":"user","profile_id":604}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"valid":true}));
+    request["input"]["profile_id"]=json!("604");
+    assert_eq!(command::execute_pure(&request)["result"],json!({"valid":true}));
+    for (field, invalid) in [("profile_id",json!(605)),("profile_id",json!("0604")),
+        ("profile_id",json!(604.0)),("profile_id",json!(true)),("profile_id",json!(null)),
+        ("profile_kind",json!("channel")),("peer_ref",json!("-604")),
+        ("peer_ref",json!("12345678901234567890"))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"valid":false}),"{field}");
+    }
+    request["input"]["name"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_request");
+}
+
+#[test]
+fn registered_telegram_event_timestamp_v1() {
+    let mut request=json!({"version":1,"request_id":"event-date-fixture","operation":"telegram_event.parse_timestamp",
+        "input":{"date":"2026-12-25T16:14:36Z"}});
+    let utc=command::execute_pure(&request);
+    assert_eq!(utc["ok"],true);
+    assert_eq!(utc["result"]["timestamp"].as_f64(),Some(1798215276.0));
+    request["input"]["date"]=json!("2026-12-25T18:14:36+02:00");
+    assert_eq!(command::execute_pure(&request),utc);
+    for invalid in [json!("2026-02-30T00:00:00Z"),json!("2026-12-25T16:14:36"),json!(0),json!(true)] {
+        request["input"]["date"]=invalid;
+        assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_date");
+    }
+    request["input"]["date"]=json!("2026-12-25T16:14:36Z");
+    request["input"]["body"]=json!("fictional");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn matrix_gap_page_metadata_v1() {
+    let mut request=json!({"version":1,"request_id":"gap-fixture","operation":"matrix.accept_gap_page",
+        "input":{"limit":4,"received_count":1,"chunk_count":1,"end_kind":"next"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"complete":false}));
+    for kind in ["stop","missing"] {
+        request["input"]["end_kind"]=json!(kind);
+        assert_eq!(command::execute_pure(&request)["result"],json!({"complete":true}));
+    }
+    request["input"]["chunk_count"]=json!(4);
+    assert_eq!(command::execute_pure(&request)["result"],json!({"error":"history_batch_limit"}));
+    request["input"]["chunk_count"]=json!(true);
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_input");
+    request["input"]["chunk_count"]=json!(0);
+    request["input"]["token"]=json!("fictional-cursor");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn max_group_sender_lookup_plan_v1() {
+    let mut request=json!({"version":1,"request_id":"max-senders-fixture",
+        "operation":"max.plan_group_sender_lookup","input":{"now":10.0,"senders":[
+            {"sender_id":"2","cached":false,"retry_at":10.0},
+            {"sender_id":"1","cached":true,"retry_at":0},
+            {"sender_id":"10","cached":false,"retry_at":1},
+            {"sender_id":"3","cached":false,"retry_at":11.0}
+        ]}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"batches":[["10","2"]]}));
+    request["input"]["senders"][0]["sender_id"]=json!("٢");
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_input");
+    request["input"]["senders"][0]["sender_id"]=json!("2");
+    request["input"]["senders"][0]["cached"]=json!(0);
+    assert_eq!(command::execute_pure(&request)["error"]["code"],"invalid_input");
+}
+
+#[test]
+fn whatsapp_original_readback_v1() {
+    let digest="a".repeat(64);
+    let mut request=json!({"version":1,"request_id":"wa-readback-fixture",
+        "operation":"whatsapp.validate_original_readback","input":{"state":"sent",
+        "expected_body_sha256":digest,"observed_body_sha256":digest,"reply_absent":true,
+        "message_id":"FIXTURE_NATIVE_12345678"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"message_id":"FIXTURE_NATIVE_12345678"}));
+    for (field, invalid) in [("state",json!("unknown")),("observed_body_sha256",json!("b".repeat(64))),
+        ("reply_absent",json!(false)),("reply_absent",json!(1)),("message_id",json!("short")),
+        ("message_id",json!("fixture id")),("message_id",json!(null))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"message_id":null}),"{field}");
+    }
+    request["input"]["raw_body"]=json!("fictional body");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn matrix_original_readback_v1() {
+    let digest = "a".repeat(64);
+    let mut request=json!({"version":1,"request_id":"matrix-readback-fixture",
+        "operation":"matrix.validate_original_readback","input":{
+        "event_type":"m.room.message","msgtype":"m.text","sender_matches":true,
+        "room_matches":true,"body_sha256":digest,"expected_body_sha256":digest,
+        "transaction_sha256":digest,"expected_transaction_sha256":digest,
+        "relation_absent":true,"event_id":"$fixture-event"}});
+    assert_eq!(command::execute_pure(&request)["result"],json!({"event_id":"$fixture-event"}));
+    for (field, invalid) in [("event_type",json!("m.room.encrypted")),("msgtype",json!("m.file")),
+        ("sender_matches",json!(false)),("room_matches",json!(1)),
+        ("body_sha256",json!("b".repeat(64))),("transaction_sha256",json!("b".repeat(64))),
+        ("relation_absent",json!(false)),("expected_body_sha256",json!(null)),
+        ("event_id",json!("invalid")),("event_id",json!("$invalid space"))] {
+        let mut malformed=request.clone();
+        malformed["input"][field]=invalid;
+        assert_eq!(command::execute_pure(&malformed)["result"],json!({"event_id":null}),"{field}");
+    }
+    request["input"]["raw_body"]=json!("fictional body");
+    assert_eq!(command::execute_pure(&request)["error"]["code"], "invalid_request");
+}

@@ -4,11 +4,13 @@
 //! existing admission; a real service adapter must preserve that exact scope.
 
 use crate::AdmittedOwner;
-use rusqlite::{params, params_from_iter, types::Value, Connection, TransactionBehavior};
+use rusqlite::{
+    params, params_from_iter, types::Value, Connection, Transaction, TransactionBehavior,
+};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-const DRAFT_RETENTION_SECONDS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
+pub(crate) const DRAFT_RETENTION_SECONDS: f64 = 3.0 * 24.0 * 60.0 * 60.0;
 
 #[derive(Debug)]
 pub(crate) enum DraftExpiryError {
@@ -25,32 +27,12 @@ impl From<rusqlite::Error> for DraftExpiryError {
     }
 }
 
-/// Existing owner-wide lifecycle scope; never a delegated conversation grant.
-/// Private fields: only synthetic tests construct this candidate token.
-pub(crate) struct AdmittedDraftExpiry<'a> {
-    owner: &'a AdmittedOwner<'a>,
-}
-
-impl<'a> AdmittedDraftExpiry<'a> {
-    /// An existing owner-wide token must bind to the exact admitted owner
-    /// instance. This does not construct an expiry scope from an owner.
-    #[cfg(test)]
-    pub(crate) fn matches_owner(&self, owner: &AdmittedOwner<'_>) -> bool {
-        std::ptr::eq(self.owner, owner)
-    }
-
-    /// Synthetic-only fixture helper; no production token constructor.
-    #[cfg(test)]
-    pub(crate) fn for_synthetic_fixture(owner: &'a AdmittedOwner<'a>) -> Self {
-        Self { owner }
-    }
-}
+pub(crate) use crate::primary_write_transaction::AdmittedDraftExpiry;
 
 /// Compose the existing expiry effect only when the caller provides its
 /// already admitted owner-wide token for this exact owner. No new scope,
 /// listener, or writable runtime constructor.
-#[cfg(test)]
-pub(crate) fn apply_existing_owner_expiry(
+pub(crate) fn apply_owner_expiry(
     connection: &mut Connection,
     admitted: &AdmittedDraftExpiry<'_>,
     owner: &AdmittedOwner<'_>,
@@ -62,6 +44,30 @@ pub(crate) fn apply_existing_owner_expiry(
     DraftExpiryEffect { connection }.apply(admitted, now)
 }
 
+/// Same owner-wide expiry stage inside an already-owned transaction. This
+/// mirrors the legacy store's in-transaction branch and does not commit or
+/// create admission. Failure belongs to the caller's rollback boundary.
+pub(crate) fn stage_owner_expiry(
+    transaction: &Transaction<'_>,
+    admitted: &AdmittedDraftExpiry<'_>,
+    owner: &AdmittedOwner<'_>,
+    now: f64,
+) -> Result<usize, DraftExpiryError> {
+    if !admitted.matches_owner(owner) {
+        return Err(DraftExpiryError::ScopeMismatch);
+    }
+    stage_expiry(transaction, admitted, now)
+}
+
+#[cfg(test)]
+pub(crate) fn apply_existing_owner_expiry(
+    connection: &mut Connection,
+    admitted: &AdmittedDraftExpiry<'_>,
+    owner: &AdmittedOwner<'_>,
+    now: f64,
+) -> Result<usize, DraftExpiryError> {
+    apply_owner_expiry(connection, admitted, owner, now)
+}
 
 /// Separate writable effect; no access via ReadStore and no production
 /// constructor. The top-level effect uses an immediate transaction; nested
@@ -96,94 +102,111 @@ impl DraftExpiryEffect<'_> {
         admitted: &AdmittedDraftExpiry<'_>,
         now: f64,
     ) -> Result<usize, DraftExpiryError> {
-        let cutoff = now - DRAFT_RETENTION_SECONDS;
-        if !now.is_finite() || !cutoff.is_finite() {
-            return Err(DraftExpiryError::InvalidClock);
-        }
-        let owner = admitted.owner.user_id();
+        // Preserve the existing early clock refusal before opening a tx.
+        expiry_cutoff(now)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let expired_ids: Vec<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT d.id FROM drafts d WHERE d.user_id=?1 AND d.status='proposed'
+        let changed = stage_expiry(&tx, admitted, now)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+}
+
+fn expiry_cutoff(now: f64) -> Result<f64, DraftExpiryError> {
+    let cutoff = now - DRAFT_RETENTION_SECONDS;
+    if !now.is_finite() || !cutoff.is_finite() {
+        return Err(DraftExpiryError::InvalidClock);
+    }
+    Ok(cutoff)
+}
+
+fn stage_expiry(
+    tx: &Transaction<'_>,
+    admitted: &AdmittedDraftExpiry<'_>,
+    now: f64,
+) -> Result<usize, DraftExpiryError> {
+    let cutoff = expiry_cutoff(now)?;
+    let owner = admitted.owner().user_id();
+    let expired_ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT d.id FROM drafts d WHERE d.user_id=?1 AND d.status='proposed'
                  AND d.created_at<=?2 AND NOT EXISTS (
                      SELECT 1 FROM workspace_triage t WHERE t.user_id=d.user_id
                      AND t.selected_draft_id=d.id AND t.send_state IN ('sending','sent'))",
-            )?;
-            let rows = stmt.query_map(params![owner, cutoff], |row| row.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        if expired_ids.is_empty() {
-            tx.commit()?;
-            return Ok(0);
-        }
-        let expired: HashSet<&str> = expired_ids.iter().map(String::as_str).collect();
-        let triage: Vec<(i64, String, Option<String>)> = {
-            let mut stmt = tx.prepare(
-                "SELECT event_seq,draft_ids_json,selected_draft_id FROM workspace_triage
+        )?;
+        let rows = stmt.query_map(params![owner, cutoff], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    if expired_ids.is_empty() {
+        return Ok(0);
+    }
+    let expired: HashSet<&str> = expired_ids.iter().map(String::as_str).collect();
+    let triage: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT event_seq,draft_ids_json,selected_draft_id FROM workspace_triage
                  WHERE user_id=?1 AND send_state='none'",
-            )?;
-            let rows = stmt.query_map(params![owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        // Validate every relevant JSON row in the transaction; malformed non-string/list data is
-        // not an admissible draft ID list. Refuse rather than coerce/delete.
-        for (event_seq, raw_ids, selected) in triage {
-            let mut ids: Vec<String> =
-                serde_json::from_str(if raw_ids.is_empty() { "[]" } else { &raw_ids })
-                    .map_err(|_| DraftExpiryError::InvalidDraftIds)?;
-            let previous_len = ids.len();
-            ids.retain(|id| !expired.contains(id.as_str()));
-            let selected_expired = expired.contains(selected.as_deref().unwrap_or(""));
-            if ids.len() != previous_len || selected_expired {
-                let kept = compact_ascii_ids(&ids)?;
-                let selected = if selected_expired { None } else { selected };
-                let changed = tx.execute(
-                    "UPDATE workspace_triage SET draft_ids_json=?1,selected_draft_id=?2
+        )?;
+        let rows = stmt.query_map(params![owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Validate every relevant JSON row in the transaction; malformed non-string/list data is
+    // not an admissible draft ID list. Refuse rather than coerce/delete.
+    for (event_seq, raw_ids, selected) in triage {
+        let mut ids: Vec<String> =
+            serde_json::from_str(if raw_ids.is_empty() { "[]" } else { &raw_ids })
+                .map_err(|_| DraftExpiryError::InvalidDraftIds)?;
+        let previous_len = ids.len();
+        ids.retain(|id| !expired.contains(id.as_str()));
+        let selected_expired = expired.contains(selected.as_deref().unwrap_or(""));
+        if ids.len() != previous_len || selected_expired {
+            let kept = compact_ascii_ids(&ids)?;
+            let selected = if selected_expired { None } else { selected };
+            let changed = tx.execute(
+                "UPDATE workspace_triage SET draft_ids_json=?1,selected_draft_id=?2
                      WHERE user_id=?3 AND event_seq=?4 AND send_state='none'",
-                    params![kept, selected, owner, event_seq],
-                )?;
-                if changed != 1 {
-                    return Err(DraftExpiryError::Conflict);
-                }
+                params![kept, selected, owner, event_seq],
+            )?;
+            if changed != 1 {
+                return Err(DraftExpiryError::Conflict);
             }
         }
-        // Match the existing parameterized bulk deletes with one owner scope.
-        // Never allow a changed draft state to leave its dependent rows deleted.
-        let placeholders = (0..expired_ids.len())
-            .map(|_| "?")
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut values = Vec::with_capacity(expired_ids.len() + 2);
-        values.push(Value::Text(owner.to_owned()));
-        values.extend(expired_ids.iter().cloned().map(Value::Text));
-        tx.execute(
-            &format!("DELETE FROM draft_context_snapshots WHERE user_id=? AND draft_id IN ({placeholders})"),
-            params_from_iter(values.iter()),
-        )?;
-        tx.execute(
-            &format!(
-                "DELETE FROM draft_reply_origins WHERE user_id=? AND draft_id IN ({placeholders})"
-            ),
-            params_from_iter(values.iter()),
-        )?;
-        values.push(Value::Real(cutoff));
-        let changed = tx.execute(
-            &format!(
+    }
+    // Match the existing parameterized bulk deletes with one owner scope.
+    // Never allow a changed draft state to leave its dependent rows deleted.
+    let placeholders = (0..expired_ids.len())
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut values = Vec::with_capacity(expired_ids.len() + 2);
+    values.push(Value::Text(owner.to_owned()));
+    values.extend(expired_ids.iter().cloned().map(Value::Text));
+    tx.execute(
+        &format!(
+            "DELETE FROM draft_context_snapshots WHERE user_id=? AND draft_id IN ({placeholders})"
+        ),
+        params_from_iter(values.iter()),
+    )?;
+    tx.execute(
+        &format!(
+            "DELETE FROM draft_reply_origins WHERE user_id=? AND draft_id IN ({placeholders})"
+        ),
+        params_from_iter(values.iter()),
+    )?;
+    values.push(Value::Real(cutoff));
+    let changed = tx.execute(
+        &format!(
                 "DELETE FROM drafts WHERE user_id=? AND id IN ({placeholders})
                       AND status='proposed' AND created_at<=? AND NOT EXISTS (
                           SELECT 1 FROM workspace_triage t WHERE t.user_id=drafts.user_id
                           AND t.selected_draft_id=drafts.id AND t.send_state IN ('sending','sent'))"
             ),
-            params_from_iter(values.iter()),
-        )?;
-        if changed != expired_ids.len() {
-            return Err(DraftExpiryError::Conflict);
-        }
-        tx.commit()?;
-        Ok(changed)
+        params_from_iter(values.iter()),
+    )?;
+    if changed != expired_ids.len() {
+        return Err(DraftExpiryError::Conflict);
     }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -202,7 +225,7 @@ mod tests {
         owner: &AdmittedOwner<'_>,
         now: f64,
     ) -> Result<usize, DraftExpiryError> {
-        let admitted = AdmittedDraftExpiry { owner };
+        let admitted = AdmittedDraftExpiry::for_synthetic_fixture(owner);
         DraftExpiryEffect { connection: db }.apply(&admitted, now)
     }
 

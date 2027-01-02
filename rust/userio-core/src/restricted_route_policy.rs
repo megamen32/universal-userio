@@ -207,6 +207,95 @@ pub(crate) fn restrict_mcp_tail(p: &PrincipalRestrictions, name: &str) -> Option
     None
 }
 
+/// Typed semantic input to a *pure negative-only* stored-credential
+/// restriction observation. This is not a credential, principal, account
+/// grant or authorization receipt. The trusted caller must derive it from
+/// the actual matched token metadata, never request inputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredRestrictionScope {
+    PersonalFull,
+    PersonalReadOnly,
+    LegacyTelegramAdmin,
+    MessengerActions,
+    MeetingRecorder,
+    ScopedMessenger,
+    OAuthUserio,
+}
+
+impl StoredRestrictionScope {
+    fn restrictions(self) -> PrincipalRestrictions {
+        use StoredRestrictionScope::*;
+        PrincipalRestrictions {
+            meeting_recorder: self == MeetingRecorder,
+            messenger_accounts_present: matches!(
+                self,
+                LegacyTelegramAdmin | MessengerActions | ScopedMessenger
+            ),
+            read_only: matches!(self, PersonalReadOnly | LegacyTelegramAdmin),
+        }
+    }
+}
+
+/// Existing legacy stages only. A path must already be parsed by the
+/// caller's real boundary; this function does not parse or dispatch it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredHttpStage {
+    GetOuter,
+    GetAuthenticated,
+    PostOuter,
+    PatchOuter,
+    DeleteOuter,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HttpRestrictionRefusal {
+    pub status: u16,
+    pub error: &'static str,
+}
+
+/// A detected refusal, or this one restriction check observed no refusal.
+/// Neither variant grants admission, constructs a ticket or establishes
+/// other policy/route/capability/transport conditions. A missing or stale
+/// credential must be treated as unavailable in the trusted caller instead.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestrictionRefusalObservation<T> {
+    Refused(T),
+    NoRefusalObserved,
+}
+
+pub fn observe_stored_http_refusal(
+    scope: StoredRestrictionScope,
+    stage: StoredHttpStage,
+    parsed_path: &str,
+) -> RestrictionRefusalObservation<HttpRestrictionRefusal> {
+    let stage = match stage {
+        StoredHttpStage::GetOuter => HttpRestrictionStage::GetOuter,
+        StoredHttpStage::GetAuthenticated => HttpRestrictionStage::GetAuthenticated,
+        StoredHttpStage::PostOuter => HttpRestrictionStage::PostOuter,
+        StoredHttpStage::PatchOuter => HttpRestrictionStage::PatchOuter,
+        StoredHttpStage::DeleteOuter => HttpRestrictionStage::DeleteOuter,
+    };
+    match restrict_http(stage, parsed_path, Some(&scope.restrictions())) {
+        GateDecision::Reject { status, error } => {
+            RestrictionRefusalObservation::Refused(HttpRestrictionRefusal { status, error })
+        }
+        GateDecision::ContinueToNextGate => RestrictionRefusalObservation::NoRefusalObserved,
+    }
+}
+
+/// Observes only the existing restricted MCP tail. Earlier grant and
+/// structural checks, account/chat scope, and actual tool authorization
+/// remain mandatory. NoRefusalObserved never means the tool is callable.
+pub fn observe_stored_mcp_refusal(
+    scope: StoredRestrictionScope,
+    tool_name: &str,
+) -> RestrictionRefusalObservation<&'static str> {
+    match restrict_mcp_tail(&scope.restrictions(), tool_name) {
+        Some(error) => RestrictionRefusalObservation::Refused(error),
+        None => RestrictionRefusalObservation::NoRefusalObserved,
+    }
+}
+
 #[cfg(test)]
 #[path = "restricted_route_policy_tests.rs"]
 mod tests;
@@ -217,4 +306,4 @@ mod mcp_search_boundary;
 
 // Private descriptor slice, never an advertised MCP route.
 #[path = "mcp_read_catalog.rs"]
-mod mcp_read_catalog;
+pub(crate) mod mcp_read_catalog;

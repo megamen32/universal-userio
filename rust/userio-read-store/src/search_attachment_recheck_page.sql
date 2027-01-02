@@ -1,4 +1,4 @@
-SELECT DISTINCT d.id
+SELECT DISTINCT d.id AS document_id,a.user_id,a.source,a.message_id,a.idx,c.account_ref
 FROM attachment_search_fts f
 CROSS JOIN attachment_search_text a ON a.rowid=f.rowid
 CROSS JOIN message_attachments ma ON ma.user_id=a.user_id AND ma.source=a.source

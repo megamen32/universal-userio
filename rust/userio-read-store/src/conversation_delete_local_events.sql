@@ -1,0 +1,1 @@
+SELECT seq FROM workspace_events WHERE user_id=?1 AND conversation_id=?2

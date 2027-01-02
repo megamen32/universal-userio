@@ -70,21 +70,46 @@ class TelegramWhatsAppProjectionBinding(unittest.TestCase):
         self.assertEqual(calls,["whatsapp.project_message"])
         self.assertEqual(transport.drains,1)
 
-    def test_selected_whatsapp_list_projects_summary_without_second_drain(self):
+    def test_selected_whatsapp_list_projects_summary_batch_without_second_drain(self):
         calls=[]
+        ids=["second-fixture@s.whatsapp.net", "", "first-fixture@s.whatsapp.net",
+             "second-fixture@s.whatsapp.net"]
+        class BatchWA(FakeWA):
+            def drain_messages(self):
+                self.drains+=1
+                return [{"key":{"id":f"fixture-{i}","remoteJid":chat,"fromMe":False},
+                         "message":{"conversation":"fictional text"}}
+                        for i,chat in enumerate(ids)]
         def pure(operation, inputs):
             calls.append(operation)
             if operation=="whatsapp.project_message":
-                return message("fiction@s.whatsapp.net",inputs["stable_ref_id"],"fixture",sender="fiction@s.whatsapp.net")
-            self.assertEqual(operation,"whatsapp.project_summary")
-            self.assertEqual(inputs,{"chat_id":"fiction@s.whatsapp.net"})
-            return {"id":"fiction@s.whatsapp.net","title":"fiction@s.whatsapp.net",
-                    "username":None,"kind":"dm","unread_count":0}
+                chat=inputs["item"]["key"]["remoteJid"]
+                return message(chat,inputs["stable_ref_id"],"fictional text",sender=chat)
+            self.assertEqual(operation,"whatsapp.project_summaries")
+            self.assertEqual(inputs,{"chat_ids":ids})
+            return [{"id":chat,"title":chat,"username":None,"kind":"dm","unread_count":0}
+                    for chat in (ids[0],ids[2])]
+        transport=BatchWA()
+        selected=WhatsAppChannel(transport,projection_evaluator=evaluator(pure))
+        summaries=asyncio.run(selected.list_chats())
+        self.assertEqual([summary.id for summary in summaries],[ids[0],ids[2]])
+        self.assertEqual(calls,["whatsapp.project_message"]*4+["whatsapp.project_summaries"])
+        self.assertEqual(transport.drains,1)
+        legacy=WhatsAppChannel(BatchWA())
+        self.assertEqual(asyncio.run(legacy.list_chats()), summaries)
+
+    def test_selected_whatsapp_list_rejects_wrong_batch_without_fallback(self):
+        def pure(operation,inputs):
+            if operation=="whatsapp.project_message":
+                chat=inputs["item"]["key"]["remoteJid"]
+                return message(chat,inputs["stable_ref_id"],"fixture",sender=chat)
+            self.assertEqual(operation,"whatsapp.project_summaries")
+            return [{"id":"unobserved-fixture","title":"unobserved-fixture","username":None,
+                     "kind":"dm","unread_count":0}]
         transport=FakeWA()
         channel=WhatsAppChannel(transport,projection_evaluator=evaluator(pure))
-        summaries=asyncio.run(channel.list_chats())
-        self.assertEqual([summary.id for summary in summaries],["fiction@s.whatsapp.net"])
-        self.assertEqual(calls,["whatsapp.project_message","whatsapp.project_summary"])
+        with self.assertRaises(CoreBindingError):
+            asyncio.run(channel.list_chats())
         self.assertEqual(transport.drains,1)
 
     def test_whatsapp_bad_projection_is_not_retried_or_replaced_with_python(self):

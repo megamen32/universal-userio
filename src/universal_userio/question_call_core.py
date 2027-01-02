@@ -6,7 +6,7 @@ store and the Asterisk adapter live in question_phone_route.py.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -15,6 +15,7 @@ import unicodedata
 import uuid
 
 from .noticeplace_calls import _require_expected_binding, _text
+from .rust_core_binding import CoreBindingError, evaluate_result
 
 PROTOCOL = 'noticeplace.question.v1'
 NOT_READY = 'userio_missing_dial_deadline_and_confirmed_answer'
@@ -196,6 +197,66 @@ def step(intent: Intent, talk: Talk, event) -> Talk:
     return _again(talk, _readback_prompt(talk.label))
 
 
+def selected_dialogue(intent: Intent, talk: Talk | None, event, evaluate) -> Talk:
+    """One native dialogue step, with host-owned normalized speech and DTMF."""
+    prepared = None
+    if talk is not None:
+        kind = event.get('kind') if isinstance(event, dict) else None
+        method = event.get('method') if isinstance(event, dict) else None
+        value = event.get('value') if isinstance(event, dict) else None
+        heard = bool(kind == 'input' and method in {'dtmf', 'speech'}
+                     and isinstance(value, str) and value.strip())
+        said = normalise(value) if heard else ''
+        index = None
+        if (talk.phase == 'ask' and heard and method == 'dtmf'
+                and said not in _DECLINE and said != '0' and value.isdigit()):
+            digit = int(value)
+            if 1 <= digit <= len(intent.choices):
+                index = digit
+        prepared = dict(kind=kind, method=method, said=said, dtmf_index=index, heard=heard)
+    result = evaluate_result(evaluate, 'question.phone_dialogue', {
+        'question': intent.question,
+        'choices': [dict(value=v,label=l,value_norm=normalise(v),label_norm=normalise(l))
+                    for v,l in intent.choices],
+        'talk': asdict(talk) if talk is not None else None,
+        'event': prepared,
+    })
+    if (type(result) is not dict or set(result) != {
+            'phase','rounds','value','label','method','outcome','prompts'}
+            or result['phase'] not in {'ask','confirm','done'}
+            or type(result['rounds']) is not int or not 0 <= result['rounds'] < MAX_ROUNDS
+            or type(result['prompts']) is not list or len(result['prompts']) > 1
+            or any(type(p) is not str or not p or len(p) > 2500 for p in result['prompts'])):
+        raise CoreBindingError()
+    phase, outcome = result['phase'], result['outcome']
+    value, label, method = result['value'],result['label'],result['method']
+    choice = (value,label,method)
+    if value is None:
+        if label is not None or method is not None or phase == 'confirm':
+            raise CoreBindingError()
+    elif ((value,label) not in intent.choices or method not in {'dtmf','speech'} or phase == 'ask'):
+        raise CoreBindingError()
+    if phase == 'done':
+        if outcome not in {'confirmed','no_answer','refused'}:
+            raise CoreBindingError()
+        if outcome == 'confirmed':
+            # A native result cannot create a receipt without a previous
+            # spoken readback, its exact choice, and actual confirmation.
+            if (talk is None or talk.phase != 'confirm'
+                    or choice != (talk.value,talk.label,talk.method)
+                    or not prepared['heard']
+                    or not (prepared['said'] in _YES or prepared['method'] == 'dtmf' and prepared['said'] == '1')
+                    or len(result['prompts']) != 1):
+                raise CoreBindingError()
+        elif result['prompts']:
+            raise CoreBindingError()
+    elif outcome is not None or len(result['prompts']) != 1:
+        raise CoreBindingError()
+    if talk is None and (phase != 'ask' or result['rounds'] != 0):
+        raise CoreBindingError()
+    return Talk(**dict(result,prompts=tuple(result['prompts'])))
+
+
 # Receipts and readback projection.
 
 _EVENT = {'confirmed': 'question_answer', 'no_answer': 'no_answer', 'refused': 'ended',
@@ -207,6 +268,9 @@ def receipt_for(intent: Intent, call_id: str, state: str, talk: Talk | None = No
     receipt = {'protocol': PROTOCOL, 'event': _EVENT[state], 'callId': call_id, 'call_id': call_id,
                'request_id': intent.request_id, 'attempt_id': intent.attempt_id, 'actor': intent.actor}
     if state == 'confirmed':
+        if (talk is None or talk.phase != 'done' or talk.outcome != 'confirmed'
+                or (talk.value, talk.label) not in intent.choices or talk.method not in {'dtmf', 'speech'}):
+            raise ValueError('unconfirmed question receipt')
         receipt.update(value=talk.value, input_method=talk.method, method=talk.method,
                        readback=True, confirmed=True, confirmation=True)
     return {**receipt, 'state': state}

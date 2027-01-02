@@ -1,0 +1,135 @@
+[
+  {
+    "mode": "page",
+    "limit": 4,
+    "uids": "1 2 3 4 5",
+    "rows": {
+      "5": {
+        "status": "OK",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      },
+      "4": {
+        "status": "NO",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      },
+      "3": {
+        "status": "OK",
+        "first_is_none": true,
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      },
+      "2": {
+        "status": "OK",
+        "literal": null
+      }
+    },
+    "expected": [
+      5
+    ],
+    "calls": [
+      "open",
+      "select",
+      "search",
+      "fetch:5",
+      "fetch:4",
+      "fetch:3",
+      "fetch:2",
+      "logout"
+    ]
+  },
+  {
+    "mode": "page",
+    "limit": 0,
+    "uids": "1 2",
+    "rows": {
+      "2": {
+        "status": "OK",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      },
+      "1": {
+        "status": "OK",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      }
+    },
+    "expected": [
+      2,
+      1
+    ],
+    "calls": [
+      "open",
+      "select",
+      "search",
+      "fetch:2",
+      "fetch:1",
+      "logout"
+    ]
+  },
+  {
+    "mode": "one",
+    "uid": 3,
+    "rows": {
+      "3": {
+        "status": "OK",
+        "first_is_none": true,
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      }
+    },
+    "expected": 3,
+    "calls": [
+      "open",
+      "select",
+      "fetch:3",
+      "logout"
+    ]
+  },
+  {
+    "mode": "one",
+    "uid": 4,
+    "rows": {
+      "4": {
+        "status": "NO",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      }
+    },
+    "expected": null,
+    "calls": [
+      "open",
+      "select",
+      "fetch:4",
+      "logout"
+    ]
+  },
+  {
+    "mode": "page",
+    "limit": 3,
+    "uids": "1 2",
+    "search_status": "NO",
+    "rows": {},
+    "error": "IMAP search failed: NO",
+    "calls": [
+      "open",
+      "select",
+      "search",
+      "logout"
+    ]
+  },
+  {
+    "mode": "page",
+    "limit": 1,
+    "uids": "2",
+    "rows": {
+      "2": {
+        "status": "OK",
+        "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+      }
+    },
+    "logout_error": true,
+    "error": "fixture logout",
+    "calls": [
+      "open",
+      "select",
+      "search",
+      "fetch:2",
+      "logout"
+    ]
+  }
+]

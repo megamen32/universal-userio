@@ -1,0 +1,123 @@
+{
+  "peer": -9,
+  "chat": {
+    "id": -9,
+    "type": "GROUP",
+    "title": "Fixture"
+  },
+  "prior": "2000",
+  "candidate": 3000,
+  "raw_rows": [
+    {
+      "id": 22,
+      "sender": 88,
+      "text": "",
+      "time": 2000,
+      "attaches": [
+        "irrelevant",
+        {
+          "_type": "FILE",
+          "type": "photo",
+          "fileId": 4,
+          "photoId": 5,
+          "name": "old",
+          "fileName": "fixture.txt",
+          "mimeType": "text/plain",
+          "size": "42",
+          "token": "fictional-token",
+          "url": "https://private.invalid/?sig=fictional"
+        },
+        {
+          "_type": "STICKER",
+          "stickerId": "smile-7",
+          "url": "https://i.oneme.ru/getSmile?smileId=7&smileType=normal",
+          "fileName": null
+        },
+        {
+          "type": "PHOTO",
+          "photoId": 0,
+          "size": "bad",
+          "url": "https://private.invalid/?sig=fictional"
+        },
+        {
+          "type": "Sticker",
+          "stickerId": 9,
+          "url": "https://i.oneme.ru/getSmile?smileId=9&token=fictional"
+        },
+        {
+          "type": "STICKER",
+          "stickerId": 10,
+          "url": "https://i.oneme.ru.evil.invalid/getSmile?smileId=10"
+        },
+        {
+          "name": "old",
+          "fileName": null,
+          "fileId": 1,
+          "stickerId": null
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "sender": 88,
+      "text": "ordinary",
+      "time": 3000,
+      "attaches": [
+        false
+      ]
+    }
+  ],
+  "expected": [
+    [
+      {
+        "kind": "file",
+        "filename": "fixture.txt",
+        "content_type": "text/plain",
+        "size": 42,
+        "attachment_id": "5",
+        "src": null
+      },
+      {
+        "kind": "sticker",
+        "filename": null,
+        "content_type": null,
+        "size": null,
+        "attachment_id": "smile-7",
+        "src": "https://i.oneme.ru/getSmile?smileId=7&smileType=normal"
+      },
+      {
+        "kind": "photo",
+        "filename": null,
+        "content_type": null,
+        "size": null,
+        "attachment_id": null,
+        "src": null
+      },
+      {
+        "kind": "sticker",
+        "filename": null,
+        "content_type": null,
+        "size": null,
+        "attachment_id": "9",
+        "src": null
+      },
+      {
+        "kind": "sticker",
+        "filename": null,
+        "content_type": null,
+        "size": null,
+        "attachment_id": "10",
+        "src": null
+      },
+      {
+        "kind": "unknown",
+        "filename": null,
+        "content_type": null,
+        "size": null,
+        "attachment_id": null,
+        "src": null
+      }
+    ],
+    []
+  ]
+}

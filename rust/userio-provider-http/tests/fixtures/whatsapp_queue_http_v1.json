@@ -1,0 +1,46 @@
+[
+  {
+    "base": "http://bridge.invalid/",
+    "token": "",
+    "timeout_ms": 30000,
+    "endpoint": "http://bridge.invalid/messages",
+    "body": "",
+    "expected": []
+  },
+  {
+    "base": "http://bridge.invalid/base/",
+    "token": "fixture-disabled-token",
+    "timeout_ms": 1250,
+    "endpoint": "http://bridge.invalid/base/messages",
+    "body": "null",
+    "expected": []
+  },
+  {
+    "base": "https://bridge.invalid/api",
+    "token": "",
+    "timeout_ms": 30000,
+    "endpoint": "https://bridge.invalid/api/messages",
+    "body": "[]",
+    "expected": []
+  },
+  {
+    "base": "http://bridge.invalid/base///",
+    "token": "fixture-disabled-token",
+    "timeout_ms": 30000,
+    "endpoint": "http://bridge.invalid/base/messages",
+    "body": "[{\"message\":\"Привет 🚀\"}]",
+    "expected": [
+      {
+        "message": "Привет 🚀"
+      }
+    ]
+  },
+  {
+    "base": "http://bridge.invalid",
+    "token": "",
+    "timeout_ms": 30000,
+    "endpoint": "http://bridge.invalid/messages",
+    "body": "false",
+    "expected": []
+  }
+]

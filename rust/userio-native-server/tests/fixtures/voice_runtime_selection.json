@@ -1,0 +1,224 @@
+[
+  {
+    "environment": {},
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_MATRIX_INBOUND_ACCOUNTS": "matrix:fixture"
+    },
+    "expected": {
+      "matrix_inbound": true,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_QUESTION_PHONE_ENABLED": "1"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": true,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_LOCAL": "1"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "local"
+  },
+  {
+    "environment": {
+      "USERIO_MATRIX_INBOUND_ACCOUNTS": "matrix:fixture",
+      "USERIO_QUESTION_PHONE_ENABLED": "1",
+      "USERIO_TELEMOST_LOCAL": "1"
+    },
+    "expected": {
+      "matrix_inbound": true,
+      "question_phone": true,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "local"
+  },
+  {
+    "environment": {
+      "USERIO_MATRIX_INBOUND_ACCOUNTS": " , \t,\u001c, "
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_MATRIX_INBOUND_ACCOUNTS": " , fixture, "
+    },
+    "expected": {
+      "matrix_inbound": true,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_QUESTION_PHONE_ENABLED": " 1\t"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": true,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_QUESTION_PHONE_ENABLED": "0"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_QUESTION_PHONE_ENABLED": "true"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_QUESTION_PHONE_ENABLED": "1"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": true,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_LOCAL": " 1"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_LOCAL": "1\n"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_SSH_HOST": "192.168.2.5"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "ssh"
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_SSH_HOST": "192.168.2.75"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "ssh"
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_SSH_HOST": " 192.168.2.5"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_SSH_HOST": "192.168.2.75\t"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_LOCAL": "1",
+      "USERIO_TELEMOST_SSH_HOST": "192.168.2.5"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "local"
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_LOCAL": " 1",
+      "USERIO_TELEMOST_SSH_HOST": "192.168.2.75"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": true
+    },
+    "recorder_mode": "ssh"
+  },
+  {
+    "environment": {
+      "USERIO_TELEMOST_SSH_HOST": "unconfigured.invalid"
+    },
+    "expected": {
+      "matrix_inbound": false,
+      "question_phone": false,
+      "telemost_recorder": false
+    },
+    "recorder_mode": null
+  }
+]

@@ -22,6 +22,7 @@ import uuid
 
 from .account_connections import ConnectorSecrets, _NoRedirect
 from .contracts import InboxMessage
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 
 ROOT = Path('/var/lib/universal-userio/matrix-calls')
 MEMBER = 'org.matrix.msc3401.call.member'
@@ -100,6 +101,59 @@ def terminal_update(record, voice_id, received, *, routed, max_pcm_bytes):
     update = {'status': 'completed' if record.get('answered') is True else 'unanswered'}
     if routed and type(received) is int and 0 <= received <= max_pcm_bytes and received % 2 == 0:
         update['received_audio_bytes'] = received
+    return update
+
+
+def _legacy_call_lifecycle(record, kind, bound, received, routed, max_pcm_bytes):
+    status, answered = record['status'], record['answered']
+    if kind == 'disconnect':
+        return dict(status=disconnected_status(status), answered=answered)
+    if kind == 'ended':
+        update = terminal_update(record, record.get('voice_call_id') if bound else None,
+                                 received, routed=routed, max_pcm_bytes=max_pcm_bytes)
+        return dict(update, answered=answered) if update is not None else None
+    if (not bound or status not in {'accepted','ringing','active'}
+            or status == 'active' and kind == 'ringing'):
+        return None
+    return dict(status=kind, answered=answered or kind == 'active')
+
+
+def _call_lifecycle(record, kind, voice_id, received, *, routed, max_pcm_bytes, evaluate):
+    bound = bool(voice_id and record.get('voice_call_id') == voice_id)
+    if evaluate is None:  # explicit Python rollback, REMOVE_AFTER 2027-03-07
+        return _legacy_call_lifecycle(record, kind, bound, received, routed, max_pcm_bytes)
+    result = evaluate_result(evaluate, 'matrix.call_lifecycle', {
+        'status': record['status'], 'answered': record['answered'], 'kind': kind,
+        'bound': bound, 'routed': routed, 'received': received, 'max_pcm_bytes': max_pcm_bytes,
+    })
+    if (type(result) is not dict or set(result) != {
+            'action','status','answered','received_audio_bytes'}
+            or result['action'] not in {'ignore','apply'}
+            or type(result['answered']) is not bool):
+        raise CoreBindingError()
+    current, answered = record['status'], record['answered']
+    status, new_answer, pcm = result['status'], result['answered'], result['received_audio_bytes']
+    if result['action'] == 'ignore':
+        if kind == 'disconnect' or status != current or new_answer is not answered or pcm is not None:
+            raise CoreBindingError()
+        return None
+    # Guard the actual state/write effects against a malformed native plan.
+    if kind == 'disconnect':
+        if status != disconnected_status(current) or new_answer is not answered or pcm is not None:
+            raise CoreBindingError()
+    elif kind == 'ended':
+        if (not bound or current in {'completed','unanswered'}
+                or status != ('completed' if answered else 'unanswered') or new_answer is not answered
+                or pcm is not None and (not routed or type(received) is not int or type(pcm) is not int
+                                        or pcm != received or not 0 <= pcm <= max_pcm_bytes or pcm % 2)):
+            raise CoreBindingError()
+    elif (not bound or current not in {'accepted','ringing','active'}
+            or current == 'active' and kind == 'ringing' or status != kind
+            or new_answer is not (answered or kind == 'active') or pcm is not None):
+        raise CoreBindingError()
+    update = dict(status=status, answered=new_answer)
+    if pcm is not None:
+        update['received_audio_bytes'] = pcm
     return update
 
 
@@ -512,7 +566,9 @@ class MatrixCalls:
         try: asyncio.run(self._call(record, secret, identity, stop, voice_ai))
         except Exception as error:
             # Provider responses may contain credentials; retain only the error class.
-            record.update(status='failed', error=record.get('error') or type(error).__name__)
+            if record['status'] not in {'completed','unanswered'}:
+                record['status'] = 'unknown' if isinstance(error, CoreBindingError) else 'failed'
+            record['error'] = record.get('error') or type(error).__name__
             self._emit(record, 'Не удалось завершить Matrix-звонок. Запись сохранена, если звук поступал.', suffix='error')
         finally:
             with self.lock:
@@ -526,6 +582,7 @@ class MatrixCalls:
         # finite budget and effective environment. No voice settings live here.
         from .call_audio import ARCHIVE, MAX_RECORDING_PCM_BYTES, recorded_track_bytes
 
+        evaluate = configured_read_evaluator()
         route = record.get('control_route')
         try:
             reader, writer = await asyncio.open_unix_connection(record.get('control_route',{}).get('socket_path','/run/agentcall/control.sock'), limit=65536)
@@ -572,10 +629,15 @@ class MatrixCalls:
                         if not closing_input:
                             writer.write((json.dumps(result)+'\n').encode()); await writer.drain()
                         continue  # Media keys never enter call receipts or history.
-                    if kind in {'ringing','active'}:
-                        record['status'] = kind
-                        record['answered'] = kind == 'active' or record['answered']
-                        self._emit(record,'ИИ-звонок через Matrix: '+('разговор начат' if kind=='active' else 'ожидаю ответа'),suffix=kind)
+                    if kind in {'ringing','active','ended'}:
+                        update = _call_lifecycle(record, kind, voice_id, event.get('received_audio_bytes'),
+                                                 routed=bool(route), max_pcm_bytes=MAX_RECORDING_PCM_BYTES,
+                                                 evaluate=evaluate)
+                        if update is None:
+                            continue
+                        record.update(update)
+                        if kind != 'ended':
+                            self._emit(record,'ИИ-звонок через Matrix: '+('разговор начат' if kind=='active' else 'ожидаю ответа'),suffix=kind)
                     elif kind == 'transcript_final':
                         remote = event.get('speaker') == 'remote'
                         text = str(event.get('text') or '').strip()
@@ -586,12 +648,6 @@ class MatrixCalls:
                             self._emit(record,('Собеседник: ' if remote else 'ИИ: ')+text,
                                 'incoming' if remote else 'outgoing',suffix='turn-'+str(sum(map(len,transcripts.values()))))
                     elif kind == 'acknowledged': record['acknowledged'] = True
-                    elif kind == 'ended':
-                        update = terminal_update(record, voice_id, event.get('received_audio_bytes'),
-                                                 routed=bool(route), max_pcm_bytes=MAX_RECORDING_PCM_BYTES)
-                        if update is None:
-                            continue
-                        record.update(update)
                     elif kind == 'error':
                         reason = str(event.get('reason') or '')
                         record['warning' if event.get('recoverable') is True else 'error'] = reason if reason.isidentifier() and len(reason)<80 else 'voice_transport_error'
@@ -619,7 +675,11 @@ class MatrixCalls:
                     await consumer
             except (BrokenPipeError, ConnectionResetError):
                 pass  # No terminal evidence is handled below, not inferred from EOF.
-            settle_disconnected_call(record)
+            record.update(_call_lifecycle(record, 'disconnect', None, None,
+                                          routed=bool(route), max_pcm_bytes=MAX_RECORDING_PCM_BYTES,
+                                          evaluate=evaluate))
+            if record['status'] == 'unknown':
+                record['error'] = record.get('error') or 'voice_transport_outcome_unknown'
             if record['status'] == 'unknown':
                 self._emit(record, 'Не удалось подтвердить завершение Matrix-звонка.', suffix='error')
                 return

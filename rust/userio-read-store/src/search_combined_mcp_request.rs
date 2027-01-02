@@ -234,6 +234,20 @@ impl McpSearchOptions {
         page: &CombinedPrivatePage<'_, '_, '_, '_>,
         observed_ignored: &BTreeSet<String>,
     ) -> bool {
+        self.mode == "text"
+            && self.match_type == "exact"
+            && self.matches_exact_candidate_fact(store, fact, page, observed_ignored)
+    }
+
+    /// The exact candidate subplan is identical for the legacy text and
+    /// unconfigured hybrid branches before any fuzzy/semantic work.
+    fn matches_exact_candidate_fact(
+        &self,
+        store: &ReadStore,
+        fact: &VerifiedAttachmentRead<'_, '_>,
+        page: &CombinedPrivatePage<'_, '_, '_, '_>,
+        observed_ignored: &BTreeSet<String>,
+    ) -> bool {
         let ids = if self.conversation_ids.is_empty() {
             None
         } else {
@@ -248,8 +262,6 @@ impl McpSearchOptions {
             && fact.capabilities.read
             && fact.capabilities.download
             && self.scope == "message"
-            && self.mode == "text"
-            && self.match_type == "exact"
             && self.message_id.is_empty()
             && self.conversation_id.is_empty()
             && !self.text.is_empty()
@@ -264,8 +276,149 @@ impl McpSearchOptions {
     }
 }
 
-// Real MCP authority/route receipt is absent. Until it exists this module
-// offers no production composition function, including no GET-to-MCP fallback.
+/// Actual primary caller, after both retained credential observations.
+pub(crate) struct PrimaryExactPage {
+    pub(crate) results: Vec<Value>,
+    pub(crate) offset: i64,
+    pub(crate) limit: i64,
+    pub(crate) scope: Vec<String>,
+    pub(crate) semantic_reason: &'static str,
+    pub(crate) scope_name: &'static str,
+    pub(crate) mode_used: &'static str,
+}
+
+#[path = "search_literal_id_lookup.rs"]
+mod literal_id_lookup;
+pub(crate) use literal_id_lookup::LiteralIdError;
+#[path = "search_exact_conversation_lookup.rs"]
+mod exact_conversation_lookup;
+
+pub(crate) fn primary_is_conversation_text(args: &Value) -> Result<bool, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    Ok(opts.scope == "conversation"
+        && opts.conversation_id.is_empty()
+        && opts.message_id.is_empty())
+}
+pub(crate) fn primary_exact_conversation_page(
+    store: &ReadStore,
+    owner: &crate::AdmittedOwner<'_>,
+    capabilities: crate::verified_read_admission::VerifiedCapabilityMask,
+    args: &Value,
+) -> Result<PrimaryExactPage, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    exact_conversation_lookup::exact_conversation_page(store, owner, capabilities, &opts)
+}
+
+pub(crate) fn primary_is_literal_id(args: &Value) -> Result<bool, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    Ok(!opts.conversation_id.is_empty() || !opts.message_id.is_empty())
+}
+pub(crate) fn primary_literal_id_page(
+    store: &ReadStore,
+    owner: &crate::AdmittedOwner<'_>,
+    args: &Value,
+) -> Result<PrimaryExactPage, LiteralIdError> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| LiteralIdError::Unavailable)?;
+    literal_id_lookup::lookup_page(store, owner, &opts)
+}
+
+pub(crate) fn primary_exact_page(
+    store: &ReadStore,
+    owner: &crate::AdmittedOwner<'_>,
+    capabilities: crate::verified_read_admission::VerifiedCapabilityMask,
+    args: &Value,
+) -> Result<PrimaryExactPage, ()> {
+    let opts = parse_mcp_request(TOOL, args).map_err(|_| ())?;
+    if opts.scope != "message"
+        || !matches!(opts.mode.as_str(), "text" | "hybrid")
+        || !matches!(opts.match_type.as_str(), "exact" | "all")
+        || !opts.message_id.is_empty()
+        || !opts.conversation_id.is_empty()
+        || opts.text.is_empty()
+    {
+        return Err(());
+    }
+    if !capabilities.read || !capabilities.download {
+        return Err(());
+    }
+    let ids = opts
+        .conversation_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let fact = VerifiedAttachmentRead {
+        owner,
+        scope: crate::search_exact_page::ExactTextScope {
+            source: opts.source.as_deref(),
+            account_ref: (!opts.account_ref.is_empty()).then_some(opts.account_ref.as_str()),
+            conversation_ids: (!ids.is_empty()).then_some(ids.as_slice()),
+        },
+        capabilities,
+        query: &opts.text,
+        offset: opts.offset,
+        limit: opts.limit,
+    };
+    let page = store
+        .complete_private_combined_exact_page(&fact)
+        .map_err(|_| ())?;
+    if !opts.matches_exact_candidate_fact(store, &fact, &page, &opts.ignored) {
+        return Err(());
+    }
+    let super::CombinedPageOutcome::Complete { results, .. } = page.outcome() else {
+        return Err(());
+    };
+    // The existing legacy branch skips fuzzy only when the exact page is
+    // full, before applying ignored chats. Never call a partial exact page
+    // a completed all-mode search.
+    if opts.match_type == "all" && results.len() as i64 != opts.limit {
+        return Err(());
+    }
+    let semantic_reason = if opts.mode == "hybrid" {
+        "not_configured"
+    } else {
+        "not_requested"
+    };
+    let results = results
+        .iter()
+        .filter(|hit| {
+            !hit.get("conversation_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| opts.ignored.contains(id))
+        })
+        .cloned()
+        .collect();
+    Ok(PrimaryExactPage {
+        results,
+        offset: opts.offset,
+        limit: opts.limit,
+        scope: opts.conversation_ids.clone(),
+        semantic_reason,
+        scope_name: "message",
+        mode_used: "text",
+    })
+}
+
+/// Actual direct HTTP caller has independently verified the same-store
+/// owner and exact ordered GET query. Reuse the combined exact page, never
+/// infer MCP admission from HTTP or expose unproven attachment candidates.
+pub(crate) fn direct_exact_page(
+    store:&ReadStore,
+    prepared:&crate::search_request_params::PreparedTextMessageSearch<'_,'_>,
+    capabilities:crate::verified_read_admission::VerifiedCapabilityMask,
+)->Result<Vec<Value>,()>{
+    if !capabilities.read||!capabilities.download{return Err(());}
+    let fact=VerifiedAttachmentRead{
+        owner:prepared.owner,scope:crate::search_exact_page::ExactTextScope{
+            source:prepared.source.as_deref(),account_ref:prepared.account_ref,
+            conversation_ids:prepared.conversation_ids.as_deref(),
+        },capabilities,query:prepared.text,offset:prepared.offset,limit:i64::from(prepared.limit),
+    };
+    let page=store.complete_private_combined_exact_page(&fact).map_err(|_|())?;
+    if !page.matches(store,&fact)||page.offset()!=prepared.offset||page.limit()!=i64::from(prepared.limit){return Err(());}
+    let super::CombinedPageOutcome::Complete{results,..}=page.outcome()else{return Err(());};
+    Ok(results.clone())
+}
+
 #[cfg(test)]
 #[path = "search_combined_mcp_request_tests.rs"]
 mod tests;

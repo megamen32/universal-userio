@@ -4,6 +4,7 @@ from collections import deque
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -15,7 +16,7 @@ from pathlib import Path
 from .adapters import inbox_message_from_envelope
 from .channels.telegram_media import session_event_attachments
 from .contact_keys import peer_conversation_key
-from .rust_core_binding import store_read_evaluator
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 
 
 def outbound_credential_in_use(secret, connector_registry):
@@ -436,6 +437,34 @@ def _ingest_locked(service, entry, payload, now, *, direction='incoming'):
             'account_id': account, 'message_id': message.message_id}
 
 
+def _event_timestamp(raw, evaluator, parse):
+    """Ordinary explicit-offset connector timestamp; no body or auth crosses ABI."""
+    ordinary = (re.fullmatch(
+        r'([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})'
+        r'(?:[.]([0-9]{1,6}))?(Z|[+-][0-9]{2}:[0-9]{2})', raw)
+        if isinstance(raw, str) and len(raw) <= 40 else None)
+    if ordinary and evaluator is not None:
+        try:
+            result = evaluate_result(evaluator, 'telegram_event.parse_timestamp', {'date': raw})
+            if (type(result) is not dict or set(result) != {'timestamp'}
+                    or type(result['timestamp']) not in (int, float)
+                    or not math.isfinite(result['timestamp'])):
+                raise CoreBindingError()
+        except (CoreBindingError, OverflowError):
+            raise ValueError('invalid event date') from None
+        return float(result['timestamp'])
+    # REMOVE_AFTER 2027-03-31: retain the Python rollback and nonordinary
+    # datetime syntax until exact native parity and local timezone custody.
+    # Python 3.10 is supported by this package but fromisoformat does not
+    # accept the provider's ordinary RFC3339 UTC Z suffix (or arbitrary
+    # microsecond widths). Normalize only the ordinary explicit shape.
+    if ordinary:
+        base, fraction, zone = ordinary.groups()
+        raw = base + ('.' + fraction.ljust(6, '0') if fraction else '') + (
+            '+00:00' if zone == 'Z' else zone)
+    return parse(raw).timestamp()
+
+
 
 def enrich_voice_message(message, *, download, transcribe):
     """Enrich a session-host voice message without changing its identity.
@@ -510,7 +539,7 @@ def _event(service, entry, payload, now):
         sender = peer if msg['outgoing'] else str(msg.get('sender_id') or peer)
         envelope = dict(schema='universal.inbox.message.v1', source='telegram', sender=sender, peer_id=peer,
                         message_id=f"{account}|{peer}:{msg['id']}", body=msg.get('body', msg['message']), direction=direction,
-                        received_at=datetime.fromisoformat(msg['date']).timestamp(),
+                        received_at=_event_timestamp(msg['date'], store_read_evaluator(store), datetime.fromisoformat),
                         provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'],
                         attachments=session_event_attachments(msg))
         if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':

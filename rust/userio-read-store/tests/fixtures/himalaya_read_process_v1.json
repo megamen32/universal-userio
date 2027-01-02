@@ -1,0 +1,114 @@
+{
+  "account": "fixture-test_1",
+  "mailbox": "Fixture Folder",
+  "calls": [
+    [
+      "/opt/userio-migration-deps/himalaya",
+      "-a",
+      "fixture-test_1",
+      "--json",
+      "imap",
+      "search",
+      "-m",
+      "Fixture Folder"
+    ],
+    [
+      "/opt/userio-migration-deps/himalaya",
+      "-a",
+      "fixture-test_1",
+      "--json",
+      "imap",
+      "fetch",
+      "-m",
+      "Fixture Folder",
+      "--envelope",
+      "9"
+    ],
+    [
+      "/opt/userio-migration-deps/himalaya",
+      "-a",
+      "fixture-test_1",
+      "--json",
+      "imap",
+      "fetch",
+      "-m",
+      "Fixture Folder",
+      "--envelope",
+      "1"
+    ],
+    [
+      "/opt/userio-migration-deps/himalaya",
+      "-a",
+      "fixture-test_1",
+      "--backend",
+      "imap",
+      "--json",
+      "message",
+      "read",
+      "-m",
+      "Fixture Folder",
+      "1"
+    ],
+    [
+      "/opt/userio-migration-deps/himalaya",
+      "-a",
+      "fixture-test_1",
+      "--backend",
+      "imap",
+      "--json",
+      "message",
+      "read",
+      "-m",
+      "Fixture Folder",
+      "9"
+    ]
+  ],
+  "aliases": [
+    {
+      "value": "fixture",
+      "valid": true
+    },
+    {
+      "value": "A",
+      "valid": true
+    },
+    {
+      "value": "a_0-9",
+      "valid": true
+    },
+    {
+      "value": "",
+      "valid": false
+    },
+    {
+      "value": "_bad",
+      "valid": false
+    },
+    {
+      "value": "-bad",
+      "valid": false
+    },
+    {
+      "value": "é",
+      "valid": false
+    },
+    {
+      "value": "a.b",
+      "valid": false
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    }
+  ],
+  "failure_messages": [
+    "himalaya operation=search reason=timeout exit_code=none",
+    "himalaya operation=search reason=spawn_error exit_code=none",
+    "himalaya operation=search reason=nonzero_exit exit_code=-15",
+    "himalaya operation=search reason=invalid_response exit_code=none"
+  ]
+}

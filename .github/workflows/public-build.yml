@@ -93,6 +93,8 @@ jobs:
           set -euo pipefail
           cargo +1.95.0 test --locked --manifest-path rust/userio-core/Cargo.toml
           cargo +1.95.0 test --locked --manifest-path rust/userio-max-adapter/Cargo.toml
+          cargo +1.95.0 test --locked --manifest-path rust/userio-yandex-adapter/Cargo.toml
+          cargo +1.95.0 test --locked --manifest-path rust/userio-provider-http/Cargo.toml
           python rust/userio-core/tests/fixtures/email_read_adapter_legacy_reference.py
           python rust/userio-core/tests/fixtures/email_read_projection_runtime_reference.py
           python rust/userio-core/tests/fixtures/email_chat_summary_runtime_reference.py
@@ -101,11 +103,11 @@ jobs:
           python rust/userio-core/tests/fixtures/gmail_poll_adapter_legacy_reference.py
           python rust/userio-core/tests/telemost_metadata_reference.py
           python rust/userio-core/tests/telemost_runtime_reference.py
-          python -m pytest -q tests/test_dion_body_projection_binding.py
+          USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_dion_body_projection_binding.py tests/test_gmail_visible_text_binding.py tests/test_imap_body_presentation_binding.py tests/test_max_attachment_display_binding.py
           python rust/userio-read-store/tests/adapter_read_dto_reference.py
           cargo +1.95.0 build --locked --manifest-path rust/userio-core/Cargo.toml --bin userio-core
           PYTHONPATH=src python tests/test_rust_delivery_state_reference.py --binary rust/userio-core/target/debug/userio-core
-          USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py tests/test_context_budget_native.py tests/test_search_distance_native.py tests/test_draft_formatting_native.py tests/test_delivery_fields_native.py tests/test_wav_track_core.py tests/test_rust_core_scheduled_preflight.py tests/test_registered_telegram_contact_history.py tests/test_rust_core_limits_consumer.py tests/test_connector_capability_projection.py tests/test_rust_core_file_limits.py tests/test_registered_group_create_receipt.py tests/test_telegram_member_readback_core.py tests/test_rust_core_bulk_differential.py tests/test_rust_core_batch_binding.py rust/userio-core-python/tests/test_batch_binding.py tests/test_message_batch_projection.py tests/test_message_direct_projection.py tests/test_contact_object_projection.py tests/test_contact_object_route.py tests/test_contact_direct_projection.py tests/test_rust_core_search_page_benchmark.py
+          USERIO_TEST_NATIVE_CORE=1 python -m pytest -q tests/test_rust_core_read_binding.py tests/test_rust_core_message_cutover.py tests/test_context_budget_native.py tests/test_search_distance_native.py tests/test_draft_formatting_native.py tests/test_delivery_fields_native.py tests/test_wav_track_core.py tests/test_rust_core_scheduled_preflight.py tests/test_registered_telegram_contact_history.py tests/test_rust_core_limits_consumer.py tests/test_connector_capability_projection.py tests/test_rust_core_file_limits.py tests/test_registered_group_create_receipt.py tests/test_telegram_member_readback_core.py tests/test_rust_core_bulk_differential.py tests/test_rust_core_batch_binding.py rust/userio-core-python/tests/test_batch_binding.py tests/test_message_batch_projection.py tests/test_message_direct_projection.py tests/test_contact_object_projection.py tests/test_contact_object_route.py tests/test_contact_direct_projection.py tests/test_rust_core_search_page_benchmark.py tests/test_rust_recording_packet_observation.py tests/test_rust_voice_gateway_lifecycle.py tests/test_rust_voice_incoming_control.py tests/test_rust_voice_prepared_registry.py tests/test_rust_voice_speech_pcm.py tests/test_rust_voice_resample.py tests/test_rust_voice_fixed_assets.py tests/test_rust_voice_wait_manifest.py tests/test_rust_voice_playback_transport.py tests/test_rust_voice_incoming_media.py tests/test_rust_voice_origin_receipt.py tests/test_rust_voice_stt_state.py tests/test_rust_voice_stt_http.py tests/test_rust_voice_stt_sse.py tests/test_rust_voice_qwen_warm_http.py tests/test_rust_voice_silero_fallback_http.py tests/test_rust_voice_qwen_site_http.py tests/test_rust_voice_https_tls.py tests/test_rust_voice_minimax_tts.py tests/test_rust_voice_llm_reply.py tests/test_rust_voice_control_dispatch.py tests/test_rust_voice_transport_custody.py tests/test_rust_voice_session_policy.py tests/test_rust_voice_turn_playback_gate.py tests/test_rust_voice_recording_close.py tests/test_rust_voice_transcription_claim.py tests/test_rust_voice_transcription_worker_finish.py tests/test_rust_voice_transcription_chunk.py tests/test_rust_voice_transcription_segments.py tests/test_rust_voice_transcript_publication.py tests/test_rust_voice_transport_frames.py tests/test_rust_voice_sdk_turn_lifecycle.py tests/test_rust_voice_secretary_api_readback.py tests/test_rust_voice_worker_boot_route.py tests/test_rust_voice_engine_selection.py tests/test_rust_voice_question_readback.py tests/test_rust_voice_question_playback.py tests/test_rust_voice_question_listen.py tests/test_rust_voice_question_admission.py tests/test_rust_voice_question_terminal_receipt.py tests/test_rust_voice_question_custody.py tests/test_rust_voice_vad_segments.py tests/test_rust_voice_terminal_effect.py tests/test_rust_voice_event_subscribers.py tests/test_rust_voice_recognition_quality.py tests/test_rust_voice_reasoning_mode.py tests/test_rust_voice_hangup_request.py tests/test_rust_voice_turn_stream_state.py tests/test_rust_voice_recognition_batch.py tests/test_rust_voice_adaptive_tts_budget.py tests/test_rust_voice_sdk_prompt.py tests/test_rust_voice_sdk_history_publication.py tests/test_rust_voice_sdk_history_consumption.py tests/test_rust_voice_phrase_boundary.py tests/test_rust_voice_background_command.py tests/test_rust_telegram_connector_rpc.py tests/test_rust_matrix_crypto_receipt.py
           sha256sum -c "$RUNNER_TEMP/userio-native-tested.sha256"
       - name: Compare native and Python consumer resident memory
         working-directory: ${{ runner.temp }}
@@ -129,14 +131,18 @@ jobs:
       - name: Test standalone scoped Rust SQLite read-store slice
         run: |
           set -euo pipefail
+          # Match the audited bundled build; refuse unreviewed ambient compiler inputs.
+          test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+          export LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+          export LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustc +1.95.0 -vV
           pkg-config --modversion sqlite3
           python -c 'import sqlite3; print("Python linked SQLite version:", sqlite3.sqlite_version)'
           sha256sum rust/userio-read-store/Cargo.lock
-          # One locked optimized test build runs the complete existing suite.
+          # One locked optimized all-feature build executes raw transport and provider tests too.
           # Reuse its exact unfiltered lib-test executable for the synthetic process comparison.
-          cargo +1.95.0 test --release --locked --manifest-path rust/userio-read-store/Cargo.toml --message-format=json-render-diagnostics -- --nocapture | tee "$RUNNER_TEMP/userio-read-store-cargo.jsonl"
+          cargo +1.95.0 test --release --locked --all-features --manifest-path rust/userio-read-store/Cargo.toml --message-format=json-render-diagnostics -- --nocapture | tee "$RUNNER_TEMP/userio-read-store-cargo.jsonl"
           native_test_bin="$(python - "$RUNNER_TEMP/userio-read-store-cargo.jsonl" <<'PYTHON'
           import json
           import sys
@@ -170,13 +176,23 @@ jobs:
       - name: Test native standalone loopback process
         run: |
           set -euo pipefail
+          # Match the audited bundled build; refuse unreviewed ambient compiler inputs.
+          test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+          export LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+          export LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           rustc +1.95.0 -vV
           command -v strace
-          git ls-files -z rust/userio-native-server rust/userio-read-store scripts/check_native_server_process.py | xargs -0 sha256sum > "$RUNNER_TEMP/userio-native-transport-source.sha256"
+          git ls-files -z rust/userio-native-server rust/userio-read-store rust/userio-core rust/userio-max-adapter rust/userio-yandex-adapter rust/userio-provider-http scripts/check_native_server_process.py scripts/check_staged_writer_process.py scripts/native_writer_cutover.py scripts/native_writer_artifacts.py scripts/native_writer_candidate.py scripts/native_writer_promotion.py scripts/check_native_stage_image.py scripts/container_release.py | xargs -0 sha256sum > "$RUNNER_TEMP/userio-native-transport-source.sha256"
           cat "$RUNNER_TEMP/userio-native-transport-source.sha256"
-          python -m pytest -q tests/test_rust_owner_accounts_reference.py tests/test_rust_search_presentation_reference.py
+          python -m pytest -q tests/test_rust_owner_accounts_reference.py tests/test_rust_search_presentation_reference.py tests/test_rust_configured_inbound_commit_receipt_reference.py tests/test_rust_configured_inbound_first_contact_reference.py tests/test_gmail_connected_ingress_scope_reference.py tests/test_max_personal_ingress_native_reference.py tests/test_max_personal_attachment_legacy_reference.py tests/test_gmail_connected_attachment_legacy_reference.py tests/test_rust_configured_inbound_attachment_effect_reference.py tests/test_rust_configured_inbound_kind_promotion_reference.py tests/test_rust_configured_gmail_empty_cursor_reference.py tests/test_native_writer_frozen_snapshot.py tests/test_rust_configured_matrix_poll_source_reference.py tests/test_gmail_imap_empty_legacy_reference.py tests/test_matrix_connected_ingress_durable_reference.py tests/test_matrix_initial_limited_native_reference.py tests/test_rust_configured_post_ingress_listener_reference.py tests/test_rust_configured_post_ingress_consumer_reference.py tests/test_native_raw_password_login_reference.py tests/test_telegram_passive_inbound_custody_reference.py tests/test_rust_workspace_automatic_claim_effect_reference.py tests/test_rust_workspace_automatic_claim_context_reference.py tests/test_rust_primary_automatic_workspace_claim_reference.py tests/test_rust_raw_rest_workspace_claim_reference.py tests/test_rust_phone_archive_stream_reference.py tests/test_rust_raw_rest_workspace_automatic_triage_reference.py tests/test_rust_raw_rest_secretary_triage_cached_reference.py tests/test_rust_raw_rest_local_conversation_create_reference.py tests/test_rust_raw_rest_ai_settings_public_reference.py tests/test_rust_yandex_xiva_reference.py tests/test_rust_vk_durable_poll_reference.py tests/test_rust_raw_rest_context_preference_write_reference.py tests/test_rust_vk_selected_poll_reference.py tests/test_rust_raw_rest_conversation_account_pin_reference.py tests/test_rust_raw_rest_analysis_policy_mutation_reference.py tests/test_rust_sms_selected_ingress_reference.py tests/test_rust_sms_outgoing_history_reference.py tests/test_rust_raw_rest_secretary_progress_reference.py tests/test_rust_raw_rest_secretary_deep_reference.py tests/test_telegram_account_profile_producer_reference.py tests/test_telegram_account_outbox_read_reference.py tests/test_rust_raw_rest_secretary_reference.py tests/test_telegram_passive_profile_reference.py tests/test_telegram_passive_producer_reference.py tests/test_telegram_account_edit_reference.py tests/test_rust_raw_rest_auto_reply_preview_reference.py tests/test_rust_raw_rest_auto_reply_mutation_reference.py tests/test_telegram_passive_raw_route_reference.py tests/test_telegram_passive_outgoing_reference.py tests/test_telegram_passive_attachment_reference.py tests/test_rust_raw_rest_workspace_claim_log_reference.py tests/test_rust_raw_rest_direct_inbox_reference.py tests/test_rust_raw_rest_auto_reply_rules_reference.py tests/test_telegram_passive_ingest_durable_reference.py tests/test_rust_primary_workspace_claim_lifecycle_reference.py
           cargo +1.95.0 test --locked --manifest-path rust/userio-native-server/Cargo.toml
+          # Exercise the actual feature-gated receiver and provider code; keep the
+          # default-build process smoke below unchanged. No live configuration.
+          cargo +1.95.0 test --locked --all-features --manifest-path rust/userio-native-server/Cargo.toml
+          cargo +1.95.0 build --locked --all-features --manifest-path rust/userio-native-server/Cargo.toml
+          python -I scripts/check_native_server_process.py --configured --binary rust/userio-native-server/target/debug/userio-native-server
+          python -I scripts/check_staged_writer_process.py --binary rust/userio-native-server/target/debug/userio-native-server
           cargo +1.95.0 build --release --locked --manifest-path rust/userio-native-server/Cargo.toml
           native_binary=rust/userio-native-server/target/release/userio-native-server
           sha256sum "$native_binary" > "$RUNNER_TEMP/userio-native-transport-binary.sha256"

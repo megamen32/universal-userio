@@ -6,6 +6,35 @@ publish = false
 
 [workspace]
 
+[features]
+gmail-native-smtp = ["userio-read-store/gmail-native-smtp"]
+gmail-native-imap = ["userio-read-store/gmail-native-imap"]
+max-native-provider-config = ["userio-read-store/max-native-provider-config"]
+audited-writer-sqlite = ["userio-read-store/audited-writer-sqlite"]
+telegram-native-registry-http = ["userio-read-store/telegram-native-registry-http"]
+semantic-qdrant-keyed-reqwest = ["userio-read-store/semantic-qdrant-keyed-reqwest"]
+matrix-native-provider-config = ["userio-read-store/matrix-native-provider-config"]
+gmail-mailbox-config = ["dep:toml", "userio-read-store/gmail-mailbox-config"]
+semantic-provider-endpoint = ["userio-read-store/semantic-provider-endpoint"]
+sms-native-provider-config = ["userio-read-store/sms-native-provider-config"]
+vk-native-provider-config = ["userio-read-store/vk-native-provider-config"]
+yandex-native-provider-config = ["userio-read-store/yandex-native-provider-config"]
+sms-native-history-provider = ["dep:userio-provider-http", "dep:subtle"]
+configured-metadata-transport = ["userio-read-store/raw-http-transport"]
+
+whatsapp-native-draft-send = ["userio-read-store/whatsapp-native-draft-send"]
+
+sms-native-draft-send = ["userio-read-store/sms-native-draft-send"]
+
 [dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+subtle = { version = "=2.6.1", optional = true }
 tiny_http = "=0.12.2"
+toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
+userio-core = { path = "../userio-core" }
+userio-read-store = { path = "../userio-read-store" }
+userio-provider-http = { path = "../userio-provider-http", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.192"

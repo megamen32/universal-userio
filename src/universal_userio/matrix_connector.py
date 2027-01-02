@@ -51,7 +51,10 @@ class MatrixStoredConnector(StoredConnector):
             secret = ConnectorSecrets().load(ref, user_id=self.user_id, provider='matrix')
             if secret.get('account_id') != self.account_ref or secret.get('user_id') != self.user_id:
                 return error('forbidden')
-            sender = MatrixSender(str(secret.get('homeserver') or ''), str(secret.get('access_token') or ''))
+            from .rust_core_binding import native_matrix_text_sender_for, store_read_evaluator
+            native_sender = native_matrix_text_sender_for(store_read_evaluator(self.store))
+            sender = MatrixSender(str(secret.get('homeserver') or ''), str(secret.get('access_token') or ''),
+                                  native_sender=native_sender)
         except Exception:
             return error('unavailable', definite=False)
         try:

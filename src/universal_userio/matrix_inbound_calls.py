@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
+
 log = logging.getLogger("userio.matrix_inbound_calls")
 
 MEMBER = "org.matrix.msc3401.call.member"
@@ -535,6 +537,23 @@ def verified_answer_receipt(result: Any, engine_call_id: str) -> bool:
     the Secretary completed a request or that both memberships were read back.
     Old, unbound, unanswered or uncertain receipts cannot establish success.
     """
+    try:
+        evaluator = configured_read_evaluator()
+        if evaluator is not None:
+            # Only these fixed fields are required by the local pure decision.
+            # Do not forward arbitrary receipt metadata across the binding.
+            fields = ("type", "state", "callId", "turns", "text",
+                      "cleanup_acknowledged", "local_speech_acknowledged")
+            receipt = {field: result.get(field) for field in fields} if isinstance(result, Mapping) else None
+            decision = evaluate_result(evaluator, "matrix.verify_answer_receipt",
+                                       {"receipt": receipt, "engine_call_id": engine_call_id})
+            return (type(decision) is dict and set(decision) == {"verified"}
+                    and decision["verified"] is True)
+    except (CoreBindingError, RuntimeError, ValueError, TypeError):
+        # The durable claim already fences the answer effect. Missing or
+        # incompatible validation cannot publish a successful receipt.
+        return False
+    # Explicit Python mode remains the legacy reference/rollback only.
     return (_verified_answer_ack(result, engine_call_id)
             and isinstance(result.get("text"), str) and bool(result["text"].strip()))
 
@@ -842,6 +861,8 @@ class MatrixInboundCallWorker:
                 calls, nxt = reader.poll(self._cursors.get(account["id"]))
                 self._cursors[account["id"]] = nxt
                 for call in calls:
+                    if self.stop.is_set():
+                        return answered
                     reason = admit_call(call, own_user_id=own_user_id,
                                        allowed_accounts=self.allowed_accounts)
                     if reason is not None:
@@ -868,6 +889,8 @@ class MatrixInboundCallWorker:
                         "engine_call_id": request['call']['engine_call_id'],
                         "created_at": time.time(),
                     }
+                    if self.stop.is_set():
+                        return answered
                     try:
                         receipt = self.answers(request)
                     except Exception as error:

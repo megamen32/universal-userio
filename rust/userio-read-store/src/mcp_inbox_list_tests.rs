@@ -318,3 +318,110 @@ fn writable_fixture_without_query_only_cannot_project_even_exact_fact() {
         Err(InboxError::Unavailable)
     );
 }
+
+#[test]
+fn ordinary_conversation_task_association_preserves_actual_ambiguous_and_absent_cases() {
+    let path = std::env::temp_dir().join(format!(
+        "userio-ordinary-association-{}.sqlite",
+        std::process::id()
+    ));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let writable = Connection::open(&path).unwrap();
+    writable
+        .execute_batch(include_str!("../tests/fixtures/mcp_channels_list.sql"))
+        .unwrap();
+    writable
+        .execute_batch(include_str!("../tests/fixtures/mcp_inbox_list.sql"))
+        .unwrap();
+    drop(writable);
+    let read =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    read.execute_batch("PRAGMA query_only=ON").unwrap();
+    let store = ReadStore { connection: read };
+    let owner = AdmittedOwner::from_admission("a").unwrap();
+    let snapshot = store.connection.unchecked_transaction().unwrap();
+    assert_eq!(
+        store
+            .primary_conversation_message_association_in_snapshot(
+                &owner,
+                "mail",
+                "duplicate",
+                "mail",
+                &snapshot
+            )
+            .unwrap(),
+        Some(json!({"status":"denied","reason":"canonical_message_ambiguous"}))
+    );
+    assert_eq!(
+        store
+            .primary_conversation_message_association_in_snapshot(
+                &owner, "telegram", "t5", "saved", &snapshot
+            )
+            .unwrap(),
+        None
+    );
+    let foreign = AdmittedOwner::from_admission("b").unwrap();
+    assert!(store
+        .primary_conversation_message_association_in_snapshot(
+            &foreign, "telegram", "t5", "saved", &snapshot
+        )
+        .is_err());
+}
+
+
+#[test]
+fn actual_max_attachment_receipt_metadata_keeps_exact_owner_and_hash_proofs() {
+    use sha2::{Digest,Sha256};
+    use std::collections::BTreeMap;
+    let cases:Value=serde_json::from_str(include_str!("../tests/fixtures/mcp_inbox_max_association.json")).unwrap();
+    let baseline=cases.as_array().unwrap().iter().find(|case|case["mutation"].is_null()).unwrap();
+    let owner=AdmittedOwner::from_admission("a").unwrap();
+    for (hashes, valid) in [
+        (json!(["1".repeat(64)]),true),
+        (json!(vec!["2".repeat(64);8]),true),
+        (json!(["A".repeat(64)]),false),
+        (json!(["not-a-hash"]),false),
+        (json!(vec!["3".repeat(64);9]),false),
+        (json!([123]),false),
+    ] {
+        let store=fixture();
+        store.connection.execute_batch(include_str!("../tests/fixtures/mcp_inbox_max_association.sql")).unwrap();
+        let raw:String=store.connection.query_row(
+            "SELECT operation_json FROM task_mandate_operations WHERE user_id='a' AND mandate_id='m-max'",[],|r|r.get(0)
+        ).unwrap();
+        let mut operation:Value=serde_json::from_str(&raw).unwrap();
+        operation["attachment_sha256"]=hashes;
+        let ordered:BTreeMap<&str,&Value>=operation.as_object().unwrap().iter().map(|(key,value)|(key.as_str(),value)).collect();
+        let json=serde_json::to_string(&ordered).unwrap();
+        let digest=format!("{:x}",Sha256::digest(json.as_bytes()));
+        // Preserve the actual owner-specific persisted receipt, canonical
+        // operation hash and matching claim. No attachment content or new
+        // provider evidence is manufactured; only the normalized hash list.
+        store.connection.execute_batch("PRAGMA query_only=OFF;").unwrap();
+        store.connection.execute("UPDATE task_mandate_operations SET operation_json=?1,operation_hash=?2 WHERE user_id='a' AND mandate_id='m-max'",rusqlite::params![json,digest]).unwrap();
+        store.connection.execute("UPDATE task_mandate_draft_claims SET operation_hash=?1 WHERE user_id='a' AND mandate_id='m-max'",rusqlite::params![digest]).unwrap();
+        store.connection.execute_batch("PRAGMA query_only=ON;").unwrap();
+        let args=&baseline["legacy"]["normalized"];
+        let selected=selection(&baseline["selection"]);
+        let fact=VerifiedPrimaryInbox{store:&store,owner:&owner,arguments:args,read:ReadCapabilityFact::Enabled,selection:&selected};
+        let result=store.project_private_mcp_inbox(TOOL,args,Some(&fact)).unwrap();
+        if valid {
+            assert_eq!(result,PrivateInboxPage::Complete(baseline["legacy"]["body"].clone()));
+        } else {
+            let PrivateInboxPage::PendingAssociation(issues)=result else {panic!("malformed attachment hashes must not link")};
+            assert_eq!(issues.len(),1);
+            assert_eq!(issues[0].reason,AssociationUnavailable::ExactReplyNeedsResolver);
+        }
+    }
+}

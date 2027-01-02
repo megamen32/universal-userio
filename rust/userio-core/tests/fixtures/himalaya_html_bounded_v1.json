@@ -1,0 +1,59 @@
+{
+  "accepted": [
+    {
+      "input": "<p> Привет&nbsp; мир &amp; 世界 </p><p>🚀 &#9731; &#x1F600;</p>",
+      "expected": "Привет мир & 世界\n🚀 ☃ 😀"
+    },
+    {
+      "input": "<div>A\t  B<br> C\r\n D E</div>",
+      "expected": "A B\nC\nD E"
+    },
+    {
+      "input": "<script>synthetic <b> text & unknown</script><style>.x { content: '<'; }</style><p>Visible</p>",
+      "expected": "Visible"
+    },
+    {
+      "input": "<div hidden><p>Hidden</p></div><span aria-hidden='true'>Hidden</span><p style='display: none'>Hidden</p><p style='VISIBILITY: hidden'>Hidden</p><p style='mso-hide:all'>Hidden</p><p>Visible</p>",
+      "expected": "Visible"
+    },
+    {
+      "input": "<head>hidden</head><svg><g>hidden</g></svg><template>hidden</template><img alt=' Picture &amp; text ' src='https://invalid.example/ignored'><p>OK</p>",
+      "expected": "Picture & text\nOK"
+    },
+    {
+      "input": "<p>&nbsp; \t</p><!-- synthetic --><script>hidden</script>",
+      "expected": ""
+    },
+    {
+      "input": "<p>one</p><p>two</p>",
+      "expected": "one\ntwo"
+    },
+    {
+      "input": "<p> &lt;literal&gt; &quot;yes&quot; &apos;x&apos; </p>",
+      "expected": "<literal> \"yes\" 'x'"
+    },
+    {
+      "input": "<p>Begin</p><div hidden/><p>End</p>",
+      "expected": "Begin\nEnd"
+    },
+    {
+      "input": "<p>alpha beta  gamma</p>",
+      "expected": "alpha\nbeta\ngamma"
+    },
+    {
+      "input": "<p>яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя</p>",
+      "expected": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя"
+    }
+  ],
+  "unsupported": [
+    "<p>&unrecognized;</p>",
+    "<p>&amp</p>",
+    "<script>unclosed",
+    "<style>one</notstyle></style>",
+    "<p title=unquoted/value>text</p>",
+    "<p>\u0000</p>",
+    "<p>&#0;</p>",
+    "<p>unterminated <",
+    "<!-- malformed -- comment -->"
+  ]
+}

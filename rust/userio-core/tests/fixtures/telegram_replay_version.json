@@ -1,0 +1,23 @@
+[
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":0.0,"expected":true},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":null,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":"100","incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":1.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":true,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":0.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":0,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":-1.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":-1,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":101.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"outgoing","original_native_at":100,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":null,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":100.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":120.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":121.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":119.99,"expected":true},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100,"incoming_edited_at":null,"expected":true},
+  {"prior_received_at":100.25,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100.25,"incoming_edited_at":0.0,"expected":true},
+  {"prior_received_at":100.25,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100.250001,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":9007199254740992.0,"prior_direction":"incoming","prior_edited_at":9007199254740996.0,"incoming_direction":"incoming","original_native_at":9007199254740993,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":9007199254740994.0,"prior_direction":"incoming","prior_edited_at":9007199254740996.0,"incoming_direction":"incoming","original_native_at":9007199254740994,"incoming_edited_at":0.0,"expected":true},
+  {"prior_received_at":1.8446744073709552e+19,"prior_direction":"incoming","prior_edited_at":1.8446744073709556e+19,"incoming_direction":"incoming","original_native_at":18446744073709551615,"incoming_edited_at":0.0,"expected":false},
+  {"prior_received_at":100.0,"prior_direction":"outgoing","prior_edited_at":120.0,"incoming_direction":"outgoing","original_native_at":100,"incoming_edited_at":0.0,"expected":true},
+  {"prior_received_at":100.0,"prior_direction":"incoming","prior_edited_at":120.0,"incoming_direction":"incoming","original_native_at":100.0,"incoming_edited_at":0.0,"expected":true}
+]

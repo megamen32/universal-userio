@@ -1,0 +1,447 @@
+{
+  "cases": [
+    {
+      "name": "canonical connected account source, nested reply and sender identity",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 2,
+      "rows": [
+        {
+          "id": "fixture-out",
+          "time": 1760000003000,
+          "text": " исходящий ",
+          "sender": "fixture-self",
+          "out": false,
+          "updateTime": 1760000003456
+        },
+        {
+          "id": "fixture-in",
+          "time": 1760000002000,
+          "text": "входящий",
+          "sender": "fixture-peer",
+          "link": {
+            "type": "REPLY",
+            "message": {
+              "id": "fixture-replied"
+            }
+          }
+        },
+        {
+          "id": "fixture-lookahead",
+          "time": 1760000001000,
+          "text": "not projected"
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-in",
+              "provider_message_id": "fixture-in",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "fixture-replied",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "fixture-peer",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "входящий",
+            "at": 1760000002.0,
+            "edited_at": 0.0,
+            "media": []
+          },
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-out",
+              "provider_message_id": "fixture-out",
+              "channel": "max",
+              "direction": "outgoing",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "fixture-self",
+              "name": "",
+              "username": "",
+              "role": "owner"
+            },
+            "text": " исходящий ",
+            "at": 1760000003.0,
+            "edited_at": 1760000003.456,
+            "media": []
+          }
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1tYXgtY29udmVyc2F0aW9uIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMTc2MDAwMDAwMjAwMH0=",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 2
+      },
+      "request": [
+        "42",
+        4,
+        null
+      ]
+    },
+    {
+      "name": "default MAX canonical id and explicit outgoing, absent sender fallback",
+      "scope": {
+        "account_ref": "max",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 2,
+      "rows": [
+        {
+          "id": 102,
+          "time": 1760000003000,
+          "text": "fallback sender"
+        },
+        {
+          "id": 101,
+          "time": 1760000002000,
+          "text": "explicit outgoing",
+          "sender": 99,
+          "out": 1,
+          "link": {
+            "type": "REPLY",
+            "messageId": 55,
+            "message": {
+              "id": 56
+            }
+          }
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max-42-101",
+              "provider_message_id": "101",
+              "channel": "max",
+              "direction": "outgoing",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "55",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "99",
+              "name": "",
+              "username": "",
+              "role": "owner"
+            },
+            "text": "explicit outgoing",
+            "at": 1760000002.0,
+            "edited_at": 0.0,
+            "media": []
+          },
+          {
+            "source": {
+              "account_ref": "max",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max-42-102",
+              "provider_message_id": "102",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "42",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "fallback sender",
+            "at": 1760000003.0,
+            "edited_at": 0.0,
+            "media": []
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 2
+      },
+      "request": [
+        "42",
+        4,
+        null
+      ]
+    },
+    {
+      "name": "safe file, photo, sticker and contiguous metadata; no token or private URL",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": "fixture-media",
+          "time": 1760000001000,
+          "text": "",
+          "sender": "fixture-peer",
+          "attaches": [
+            {
+              "_type": "FILE",
+              "fileId": 5,
+              "name": "old.pdf",
+              "fileName": "fixture.pdf",
+              "mimeType": "application/pdf",
+              "size": 12,
+              "fileToken": "synthetic-not-for-output",
+              "url": "https://fixture.max.invalid/private"
+            },
+            "invalid non-dict item",
+            {
+              "type": "PHOTO",
+              "photoId": "fixture-photo",
+              "photoToken": "synthetic-not-for-output",
+              "url": "https://fixture.max.invalid/private-photo"
+            },
+            {
+              "_type": "STICKER",
+              "stickerId": 99,
+              "url": "https://i.oneme.ru/getSmile?smileId=99&smileType=fixture"
+            },
+            {
+              "_type": "STICKER",
+              "stickerId": 100,
+              "url": "https://i.oneme.ru/getSmile?smileId=100&token=synthetic"
+            },
+            {
+              "name": "old",
+              "fileName": null,
+              "size": null,
+              "fileId": 8,
+              "photoId": 9
+            },
+            {
+              "type": "DOC",
+              "name": "unknown-id",
+              "size": 3
+            }
+          ]
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-media",
+              "provider_message_id": "fixture-media",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "fixture-peer",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "",
+            "at": 1760000001.0,
+            "edited_at": 0.0,
+            "media": [
+              {
+                "kind": "file",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "attachment_id": "5",
+                "filename": "fixture.pdf",
+                "content_type": "application/pdf",
+                "size": 12,
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 0
+              },
+              {
+                "kind": "photo",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "attachment_id": "fixture-photo",
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 1
+              },
+              {
+                "kind": "sticker",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "attachment_id": "99",
+                "src": "https://i.oneme.ru/getSmile?smileId=99&smileType=fixture",
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 2
+              },
+              {
+                "kind": "sticker",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "attachment_id": "100",
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 3
+              },
+              {
+                "kind": "unknown",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "attachment_id": "9",
+                "filename": null,
+                "size": null,
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 4
+              },
+              {
+                "kind": "doc",
+                "provider_ref": {
+                  "chat_id": "42",
+                  "message_id": "fixture-media"
+                },
+                "filename": "unknown-id",
+                "size": 3,
+                "message_id": "max:fixture|42:fixture-media",
+                "attachment_index": 5,
+                "attachment_id": ""
+              }
+            ]
+          }
+        ],
+        "next_cursor": "",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      },
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    },
+    {
+      "name": "only selected raw rows projected, malformed lookahead ignored",
+      "scope": {
+        "account_ref": "max:fixture",
+        "peer_id": "42",
+        "conversation_id": "fixture-max-conversation"
+      },
+      "limit": 1,
+      "rows": [
+        {
+          "id": "fixture-selected",
+          "time": 1760000002000,
+          "text": "selected",
+          "sender": "fixture-peer"
+        },
+        {
+          "id": null,
+          "time": 1760000001000,
+          "text": ""
+        }
+      ],
+      "legacy_valid": true,
+      "native_valid": true,
+      "expected": {
+        "messages": [
+          {
+            "source": {
+              "account_ref": "max:fixture",
+              "peer_id": "42",
+              "conversation_id": "fixture-max-conversation",
+              "message_id": "max:fixture|42:fixture-selected",
+              "provider_message_id": "fixture-selected",
+              "channel": "max",
+              "direction": "incoming",
+              "conversation_kind": "unknown",
+              "thread_id": "",
+              "reply_to_provider_message_id": "",
+              "invocation": {
+                "mention": false,
+                "reply": false
+              }
+            },
+            "author": {
+              "id": "fixture-peer",
+              "name": "",
+              "username": "",
+              "role": "interlocutor"
+            },
+            "text": "selected",
+            "at": 1760000002.0,
+            "edited_at": 0.0,
+            "media": []
+          }
+        ],
+        "next_cursor": "eyJhY2NvdW50X3JlZiI6ICJtYXg6Zml4dHVyZSIsICJjb252ZXJzYXRpb25faWQiOiAiZml4dHVyZS1tYXgtY29udmVyc2F0aW9uIiwgInBlZXJfaWQiOiAiNDIiLCAiYmVmb3JlIjogMTc2MDAwMDAwMjAwMH0=",
+        "partial": true,
+        "more_stored": false,
+        "page_limit": 1
+      },
+      "request": [
+        "42",
+        3,
+        null
+      ]
+    }
+  ]
+}

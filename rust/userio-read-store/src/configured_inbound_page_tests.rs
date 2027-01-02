@@ -1,0 +1,400 @@
+use super::*;
+use rusqlite::Connection;
+fn fixture() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,enabled INTEGER,can_read INTEGER,credential_ref TEXT,PRIMARY KEY(user_id,id));INSERT INTO provider_accounts VALUES('owner','max:10','max',1,1,'connector:fixture');CREATE TABLE conversations(user_id TEXT,id TEXT,source TEXT,account_ref TEXT,peer_id TEXT,conversation_kind TEXT,conversation_key TEXT,sender TEXT,updated_at REAL,route_id TEXT,identity_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,id));INSERT INTO conversations VALUES('owner','c','max','max:10','20','direct','max:max:10:20','old',1,'route','identity','approve');CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,sender_is_bot INTEGER,edited_at REAL,provider_read INTEGER,outbox_receipt TEXT,provider_reply_to TEXT,provider_thread_id TEXT,deleted_at REAL,seen_at REAL,PRIMARY KEY(user_id,source,message_id));CREATE TABLE conversation_summaries(user_id TEXT,conversation_id TEXT,through_message_rowid INTEGER);CREATE TABLE workspace_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,eligible INTEGER,reconciled INTEGER,queued_at REAL,UNIQUE(user_id,source,message_id));CREATE TABLE workspace_policy_defaults(user_id TEXT,conversation_kind TEXT,enabled INTEGER,PRIMARY KEY(user_id,conversation_kind));CREATE TABLE workspace_chat_rules(user_id TEXT,conversation_id TEXT,action TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE workspace_exclusions(user_id TEXT,conversation_id TEXT,PRIMARY KEY(user_id,conversation_id));CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,PRIMARY KEY(user_id,old_id));CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT,updated_at REAL,PRIMARY KEY(user_id,key));CREATE TABLE message_attachments(user_id TEXT,source TEXT,message_id TEXT,idx INTEGER,kind TEXT NOT NULL,content_type TEXT NOT NULL,filename TEXT NOT NULL,size INTEGER,src TEXT,attachment_id TEXT,provider_ref TEXT,transcript TEXT,transcription_status TEXT,transcription_model TEXT,provider_media_id TEXT,PRIMARY KEY(user_id,source,message_id,idx));CREATE TABLE contact_names(user_id TEXT,source TEXT,sender TEXT,name TEXT,updated_at REAL,is_explicit INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,source,sender));CREATE TABLE identities(user_id TEXT,source TEXT,external_id TEXT,identity_id TEXT,PRIMARY KEY(user_id,source,external_id));CREATE TABLE reply_rules(user_id TEXT,identity_id TEXT,source TEXT,route_id TEXT,response_mode TEXT,PRIMARY KEY(user_id,identity_id,source));CREATE TABLE contact_address_aliases(user_id TEXT,address TEXT,conversation_id TEXT,PRIMARY KEY(user_id,address));INSERT INTO user_preferences VALUES('owner','max-personal:max:10:20','1',1);").unwrap();
+    db
+}
+fn row<'a>(id: &'a str, reconciliation: bool) -> CompleteTextIngressRow<'a> {
+    CompleteTextIngressRow {
+        message: InboundMessageRow {
+            message_id: id,
+            peer_id: "20",
+            sender: "sender",
+            body: "fictional",
+            direction: "incoming",
+            received_at: 1.0,
+            sender_is_bot: false,
+            edited_at: None,
+            provider_read: None,
+            provider_reply_to: "",
+            provider_thread_id: "",
+            reconciliation,
+            attachments_present: false,
+        },
+        sender_name: "",
+        conversation_title: "",
+        conversation_kind: "direct",
+        attachments: &[],
+    }
+}
+fn account() -> SelectedIngressAccount<'static> {
+    SelectedIngressAccount::Max {
+        account_ref: "max:10",
+        credential_ref: "connector:fixture",
+        peer_id: "20",
+    }
+}
+#[test]
+fn actual_complete_text_workspace_and_cursor_atomic_rollback() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false), row("max:10|20:31", true)];
+    let receipt =
+        stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).unwrap();
+    assert_eq!(receipt.counts(), (2, 0, 0));
+    let event: Vec<(i64, i64)> = {
+        let mut s = tx
+            .prepare("SELECT eligible,reconciled FROM workspace_events ORDER BY seq")
+            .unwrap();
+        let rr = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rr.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(event, vec![(1, 0), (0, 1)]);
+    assert_eq!(
+        tx.query_row("SELECT sender,updated_at FROM conversations", [], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, f64>(1)?
+        )))
+        .unwrap(),
+        ("sender".to_owned(), 100.0)
+    );
+    let cursor = prepare_cursor(
+        &tx,
+        "owner",
+        account(),
+        SelectedPageCursor::Max {
+            prior: Some("1"),
+            candidate: Some(2),
+        },
+        &rows,
+    )
+    .unwrap();
+    apply_cursor(&tx, "owner", cursor, 101.0).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT value FROM user_preferences", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "2"
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT value FROM user_preferences", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn actual_complete_text_refuses_attachment_and_stale_cursor_without_advancement() {
+    let mut db = fixture();
+    db.execute(
+        "INSERT INTO message_attachments(user_id,source,message_id,idx,kind,content_type,filename,transcript) VALUES('owner','max','max:10|20:30',0,'voice','audio/ogg','old.ogg','enriched')",
+        [],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    assert!(stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).is_err());
+    assert!(prepare_cursor(
+        &tx,
+        "owner",
+        account(),
+        SelectedPageCursor::Max {
+            prior: Some("wrong"),
+            candidate: Some(2)
+        },
+        &rows
+    )
+    .is_err());
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        tx.query_row("SELECT value FROM user_preferences", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "1"
+    );
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_ordinary_body_placeholder_reconciliation_and_edit_readback() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let mut first = row("max:10|20:30", true);
+    first.message.body = "[old placeholder]";
+    stage_complete_text_rows(&tx, "owner", account(), &[first], &mut || Ok(10.0)).unwrap();
+    let mut second = row("max:10|20:30", true);
+    second.message.body = "  real text  ";
+    stage_complete_text_rows(&tx, "owner", account(), &[second], &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body,edited_at FROM messages", [], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?
+        )))
+        .unwrap(),
+        ("real text".to_owned(), None)
+    );
+    tx.execute(
+        "INSERT INTO conversation_summaries VALUES('owner','c',1)",
+        [],
+    )
+    .unwrap();
+    let mut third = row("max:10|20:30", true);
+    third.message.body = "edited text";
+    stage_complete_text_rows(&tx, "owner", account(), &[third], &mut || Ok(30.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body,edited_at FROM messages", [], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?
+        )))
+        .unwrap(),
+        ("edited text".to_owned(), Some(30.0))
+    );
+    assert_eq!(
+        tx.query_row("SELECT updated_at FROM conversations", [], |r| r
+            .get::<_, f64>(0))
+            .unwrap(),
+        30.0
+    );
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM conversation_summaries", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let mut fourth = row("max:10|20:30", true);
+    fourth.message.body = "[later placeholder]";
+    stage_complete_text_rows(&tx, "owner", account(), &[fourth], &mut || Ok(40.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT body FROM messages", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "edited text"
+    );
+    assert_eq!(
+        tx.query_row("SELECT updated_at FROM conversations", [], |r| r
+            .get::<_, f64>(0))
+            .unwrap(),
+        30.0
+    );
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn actual_first_contact_creates_exact_policy_and_replays_same_conversation() {
+    let mut db = fixture();
+    db.execute_batch("DELETE FROM conversations;INSERT INTO identities VALUES('owner','max','sender','identity-1');INSERT INTO reply_rules VALUES('owner','identity-1','max','stored-route','suggest');").unwrap();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(10.0)).unwrap();
+    let actual: (String, String, Option<String>, String) = tx
+        .query_row(
+            "SELECT id,route_id,identity_id,response_mode FROM conversations",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(actual.0, "conv_fb75bef35181a5d4011d5ad8");
+    assert_eq!(
+        (&actual.1, &actual.2, &actual.3),
+        (
+            &"stored-route".to_owned(),
+            &Some("identity-1".to_owned()),
+            &"suggest".to_owned()
+        )
+    );
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM conversations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        tx.query_row("SELECT id FROM conversations", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        actual.0
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM conversations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn actual_page_evidence_after_commit_detects_workspace_and_cursor_tamper() {
+    let mut db = fixture();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    let evidence =
+        stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).unwrap();
+    let cursor = prepare_cursor(
+        &tx,
+        "owner",
+        account(),
+        SelectedPageCursor::Max {
+            prior: Some("1"),
+            candidate: Some(2),
+        },
+        &rows,
+    )
+    .unwrap();
+    let readback = apply_cursor(&tx, "owner", cursor, 101.0).unwrap();
+    tx.commit().unwrap();
+    assert!(db.is_autocommit());
+    evidence.recheck(&db, "owner", account()).unwrap();
+    cursor::verify_cursor_readback(&db, "owner", &readback).unwrap();
+    db.execute("UPDATE workspace_events SET eligible=0", [])
+        .unwrap();
+    assert!(evidence.recheck(&db, "owner", account()).is_err());
+    db.execute(
+        "UPDATE user_preferences SET updated_at=102 WHERE key='max-personal:max:10:20'",
+        [],
+    )
+    .unwrap();
+    assert!(cursor::verify_cursor_readback(&db, "owner", &readback).is_err());
+}
+
+#[test]
+fn actual_existing_unknown_kind_promotes_then_workspace_and_replays() {
+    let mut db = fixture();
+    db.execute("UPDATE conversations SET conversation_kind='unknown'", [])
+        .unwrap();
+    let tx = db.transaction().unwrap();
+    let rows = [row("max:10|20:30", false)];
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(10.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT conversation_kind FROM conversations", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "direct"
+    );
+    assert_eq!(
+        tx.query_row("SELECT eligible FROM workspace_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(20.0)).unwrap();
+    assert_eq!(
+        tx.query_row("SELECT COUNT(*) FROM workspace_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let mut conflicting = row("max:10|20:31", false);
+    conflicting.conversation_kind = "group";
+    assert!(
+        stage_complete_text_rows(&tx, "owner", account(), &[conflicting], &mut || Ok(30.0))
+            .is_err()
+    );
+    assert_eq!(
+        tx.query_row("SELECT conversation_kind FROM conversations", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "direct"
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row("SELECT conversation_kind FROM conversations", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "unknown"
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn actual_ordinary_listener_queue_acceptance_and_rollback() {
+    let mut db = fixture();
+    // Legacy delivery claims are not touched by the ordinary page producer.
+    db.execute_batch("CREATE TABLE auto_reply_deliveries(user_id TEXT,state TEXT);INSERT INTO auto_reply_deliveries VALUES('owner','unknown')").unwrap();
+    let tx = db.transaction().unwrap();
+    let mut outgoing = row("max:10|20:32", false);
+    outgoing.message.direction = "outgoing";
+    let rows = [
+        row("max:10|20:30", false),
+        row("max:10|20:31", true),
+        outgoing,
+    ];
+    let actual =
+        stage_complete_text_rows(&tx, "owner", account(), &rows, &mut || Ok(100.0)).unwrap();
+    assert_eq!(actual.counts().0, 3);
+    let read = |db: &Connection| -> Vec<String> {
+        let mut stmt = db
+            .prepare("SELECT message_id FROM post_ingress_listener_queue ORDER BY message_id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(read(&tx), vec!["max:10|20:30".to_owned()]);
+    stage_complete_text_rows(
+        &tx,
+        "owner",
+        account(),
+        &[row("max:10|20:30", false), row("max:10|20:31", false)],
+        &mut || Ok(101.0),
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO user_preferences VALUES('owner','ai_disabled_account:max:10','1',102)",
+        [],
+    )
+    .unwrap();
+    stage_complete_text_rows(
+        &tx,
+        "owner",
+        account(),
+        &[row("max:10|20:33", false)],
+        &mut || Ok(103.0),
+    )
+    .unwrap();
+    assert_eq!(read(&tx), vec!["max:10|20:30".to_owned()]);
+    assert_eq!(
+        tx.query_row("SELECT state FROM auto_reply_deliveries", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "unknown"
+    );
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='post_ingress_listener_queue'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[path = "configured_inbound_page_provider_tests.rs"]
+mod provider_pages;
+#[path = "configured_inbound_page_realtime_tests.rs"]
+mod realtime_pages;

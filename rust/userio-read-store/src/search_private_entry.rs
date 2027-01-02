@@ -269,26 +269,7 @@ pub(super) fn finish_exact_http_envelope(
                 Ok(policy) => policy,
                 Err(_) => return http_unavailable(),
             };
-        // If a conversation changes between page and policy snapshots, do not
-        // attach another conversation/account's policy to these live hits.
-        if [
-            ("conversation_id", "conversation_id"),
-            ("source", "source"),
-            ("account_ref", "account_ref"),
-            ("peer_id", "peer_id"),
-            ("sender", "chat_name"),
-        ]
-        .into_iter()
-        .any(|(hit_key, policy_key)| {
-            let hit = entry.get(hit_key).and_then(Value::as_str);
-            hit.is_none() || hit != policy.get(policy_key).and_then(Value::as_str)
-        }) {
-            return http_unavailable();
-        }
-        let Some(object) = entry.as_object_mut() else {
-            return http_unavailable();
-        };
-        if object.insert("analysis_policy".into(), policy).is_some() {
+        if attach_search_analysis_policy(entry, policy).is_err() {
             return http_unavailable();
         }
     }
@@ -305,6 +286,34 @@ pub(super) fn finish_exact_http_envelope(
             "mode_used":if has_query {"text"} else {"none"}
         }),
     }
+}
+
+/// Same exact public hit-to-policy correlation, used by proven ordinary
+/// field projection only. Does not read data or establish any permission.
+pub(crate) fn attach_search_analysis_policy(entry: &mut Value, policy: Value) -> Result<(), ()> {
+    // If a conversation changes between page and policy snapshots, do not
+    // attach another conversation/account's policy to these live hits.
+    if [
+        ("conversation_id", "conversation_id"),
+        ("source", "source"),
+        ("account_ref", "account_ref"),
+        ("peer_id", "peer_id"),
+        ("sender", "chat_name"),
+    ]
+    .into_iter()
+    .any(|(hit_key, policy_key)| {
+        let hit = entry.get(hit_key).and_then(Value::as_str);
+        hit.is_none() || hit != policy.get(policy_key).and_then(Value::as_str)
+    }) {
+        return Err(());
+    }
+    let Some(object) = entry.as_object_mut() else {
+        return Err(());
+    };
+    if object.insert("analysis_policy".into(), policy).is_some() {
+        return Err(());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

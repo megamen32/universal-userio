@@ -1,11 +1,11 @@
-//! Private concrete assembly for the existing owner list/accounts routes.
+//! Private concrete assembly for existing owner list/accounts and verified metadata.
 //! The opened store and trusted direct-owner decision remain mandatory.
 //! No credential binding, provider, public listener or readiness transition.
 
 use crate::{
     owner_account_read_effects::PublicAccountReadEffects,
     owner_list_read_effects::ScopedConversationListEffects,
-    owner_read_router::OwnerGetReply,
+    owner_read_router::{is_analysis_policy_path, OwnerGetReply},
     phone_history_handler::{PhoneAudioOutput, PhoneHistoryEffectError, PhoneHistoryEffects},
     private_read_service::{BoundReadEffects, PrivateReadService},
     verified_raw_read::VerifiedRawReadFact,
@@ -34,11 +34,13 @@ impl PrivateReadService {
     /// Construct both actual public read effects from this instance's store.
     /// The capability fact must be supplied by the existing verified owner
     /// decision, never inferred from request fields or database rows.
-    /// Only literal list/accounts paths receive these dependencies. Merely
-    /// recognizing the raw route is not admission; exact verified raw and
-    /// decoded checks still run inside the unchanged service. Unsupported
-    /// paths get absent dependencies, preserving original refusal precedence
-    /// and independent runtime metadata behavior.
+    /// Only existing literal list/accounts, verified owner preference paths,
+    /// and the existing analysis-policy classifier receive these dependencies.
+    /// Both metadata families use only the same opened store, not list or
+    /// phone effects. Recognizing the raw route is not admission: exact
+    /// verified raw/decoded selection and read-capability checks still run
+    /// inside the unchanged dispatcher. Unsupported paths keep absent
+    /// dependencies and independent runtime metadata behavior.
     pub(crate) fn serve_concrete_owner_reads<'a, 'r>(
         &self,
         method: &str,
@@ -49,7 +51,17 @@ impl PrivateReadService {
         let path = raw_target
             .split_once('?')
             .map_or(raw_target, |(path, _)| path);
-        if method != "GET" || !matches!(path, "/v1/conversations" | "/v1/accounts") {
+        if method != "GET"
+            || (!matches!(
+                path,
+                "/v1/conversations"
+                    | "/v1/accounts"
+                    | "/v1/preferences/reading"
+                    | "/v1/preferences/ai"
+                    | "/v1/preferences/send"
+                    | "/v1/preferences/capabilities"
+            ) && !is_analysis_policy_path(path))
+        {
             return self.serve(
                 method,
                 raw_target,

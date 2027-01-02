@@ -1,0 +1,127 @@
+{
+  "first": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "yandex:owner",
+    "conversation_id": "yandex-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "yandex:owner",
+          "conversation_id": "yandex-chat",
+          "peer_id": "room-y",
+          "conversation_kind": "group",
+          "message_id": "yandex:owner|room-y:opaque",
+          "provider_message_id": "yandex:owner|room-y:opaque",
+          "channel": "yandex",
+          "direction": "incoming",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "same",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "peer-2",
+          "name": "peer-2",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "second body",
+        "at": 2.0,
+        "edited_at": 2.5,
+        "media": [
+          {
+            "kind": "document",
+            "filename": "fixture.txt",
+            "content_type": "text/plain",
+            "size": 5,
+            "idx": 7,
+            "message_id": "yandex:owner|room-y:opaque",
+            "attachment_index": 0,
+            "attachment_id": "yandex-media"
+          }
+        ]
+      },
+      {
+        "source": {
+          "account_ref": "yandex:owner",
+          "conversation_id": "yandex-chat",
+          "peer_id": "room-y",
+          "conversation_kind": "group",
+          "message_id": "out",
+          "provider_message_id": "out",
+          "channel": "yandex",
+          "direction": "outgoing",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "yandex:owner|room-y:opaque",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "room-y",
+          "name": "",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "owner"
+        },
+        "text": "owner body",
+        "at": 2.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "eyJhY2NvdW50X3JlZiI6InlhbmRleDpvd25lciIsImF0IjoyLjAsImNvbnZlcnNhdGlvbl9pZCI6InlhbmRleC1jaGF0Iiwicm93aWQiOjgxMDJ9",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": true
+  },
+  "second": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "yandex:owner",
+    "conversation_id": "yandex-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "yandex:owner",
+          "conversation_id": "yandex-chat",
+          "peer_id": "room-y",
+          "conversation_kind": "group",
+          "message_id": "same",
+          "provider_message_id": "same",
+          "channel": "yandex",
+          "direction": "incoming",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "peer-1",
+          "name": "peer-1",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "first body",
+        "at": 1.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": false
+  }
+}

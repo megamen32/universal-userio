@@ -78,6 +78,51 @@ fn mirror_evidence(page: &Value, partial: bool) -> bool {
         && exhausted == (coverage == "accessible_provider_history")
 }
 
+fn valid_basic_header(count: u64, cursor_chars: u64, page_limit: u64, limit: u64) -> bool {
+    count <= limit
+        && cursor_chars <= 1024
+        && page_limit > 0
+        && page_limit <= limit
+        && count <= page_limit
+}
+
+/// Ordinary selected live-history caller projects only typed lengths, counts
+/// and booleans. This is the same header rule as the complete internal page
+/// validator, without passing the cursor, rows, or provider authority.
+pub(crate) fn evaluate_provider_shape(input: &Value) -> Result<Value, &'static str> {
+    if !exact_keys(
+        input,
+        &[
+            "limit",
+            "message_count",
+            "cursor_chars",
+            "partial",
+            "more_stored",
+            "page_limit",
+        ],
+        &[],
+    ) {
+        return Err("invalid_request");
+    }
+    let limit = input["limit"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or("invalid_request")?;
+    let valid = match (
+        input["message_count"].as_u64(),
+        input["cursor_chars"].as_u64(),
+        input["page_limit"].as_u64(),
+    ) {
+        (Some(count), Some(cursor_chars), Some(page_limit)) => {
+            input["partial"].is_boolean()
+                && input["more_stored"].is_boolean()
+                && valid_basic_header(count, cursor_chars, page_limit, limit)
+        }
+        _ => false,
+    };
+    Ok(json!({"valid": valid}))
+}
+
 fn valid_header(page: &Value, limit: u64, mode: Mode) -> bool {
     let extra: &[&str] = match mode {
         Mode::Provider => &[],
@@ -96,12 +141,8 @@ fn valid_header(page: &Value, limit: u64, mode: Mode) -> bool {
         return false;
     };
     let count = messages.len() as u64;
-    if count > limit
-        || next_cursor.chars().count() > 1024
-        || !page["more_stored"].is_boolean()
-        || page_limit == 0
-        || page_limit > limit
-        || count > page_limit
+    if !page["more_stored"].is_boolean()
+        || !valid_basic_header(count, next_cursor.chars().count() as u64, page_limit, limit)
     {
         return false;
     }

@@ -8,6 +8,16 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use time::OffsetDateTime;
 
+pub mod bound_history;
+pub mod max_wire;
+pub mod max_session;
+pub mod max_web_socket;
+mod catchup_state;
+pub mod bound_catalog;
+mod ingress_metadata;
+mod max_sticker_metadata;
+pub mod personal_ingress;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadError<E = Infallible> {
     Transport(E),

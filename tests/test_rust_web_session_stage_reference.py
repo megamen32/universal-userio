@@ -97,8 +97,11 @@ def test_actual_revoked_and_orphan_join_do_not_match():
             assert principal("userio_web_session=" + FICTIONAL) is None
     source = (ROOT / "rust/userio-read-store/src/web_session_stage_fixture.rs").read_text()
     assert "Connection::open_in_memory()" in source and "PRAGMA query_only=ON" in source
-    assert "s.expires_at>?" in source and "VerifiedWebSessionMatch {" in source
-    assert "select_web_session_digest(headers)" in source
+    production = (ROOT / "rust/userio-read-store/src/web_session_projection.rs").read_text().split("#[cfg(test)]", 1)[0]
+    assert "s.expires_at>?" in production and "VerifiedWebSessionMatch {" in production
+    assert "select_web_session_digest(headers)" in production
+    assert "observe_session as observe_fixture_session" in source
+    assert "opened.store().observe_web_session(" in source
     assert "pub " not in source and "pub(crate)" not in source
 
 
@@ -395,3 +398,19 @@ def test_exact_legacy_disabled_visitor_can_reach_only_internal_proxy_gate():
             assert calls==["visitor-effect"]
         assert observe("existing request cache","proxy exact",allowed) is sentinel_cache
         assert calls==[]
+
+
+def test_private_web_session_stage_preserves_refusal_and_no_match():
+    source = (ROOT / "rust/userio-read-store/src/web_session_projection.rs").read_text()
+    production = source.split("#[cfg(test)]", 1)[0]
+    stage = production.split("fn resolve_session_stage(", 1)[1].split("impl crate::ReadStore", 1)[0]
+    assert "ObservedWebSession::MissingCookie | ObservedWebSession::NoMatch => Ok(None)" in stage
+    assert "ObservedWebSession::RefusedCookie => Err(WebSessionStageError::Refused)" in stage
+    assert "ObservedWebSession::Unavailable => Err(WebSessionStageError::Unavailable)" in stage
+    assert "matched @ ObservedWebSession::Projected { .. } => Ok(Some(matched))" in stage
+    assert "pub(crate) fn resolve_web_session_stage(" in production
+    assert "resolve_session_stage(&self.connection, headers, now)" in production
+    code = "\n".join(line for line in production.splitlines() if not line.lstrip().startswith("//"))
+    assert "AdmittedOwner" not in code and "VerifiedReadAdmission" not in code
+    resolver = (ROOT / "rust/userio-read-store/src/principal_verified_stage_tests.rs").read_text()
+    assert "resolve_session_stage(&self.db.connection" in resolver

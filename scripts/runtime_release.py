@@ -94,11 +94,40 @@ def native_core_source(path: str) -> bool:
 
 
 NATIVE_SERVER_PACKAGING_MARKER = "deploy/containers/check_userio_native_server.py"
+NATIVE_READ_STORE_MARKER = "rust/userio-native-server/src/read_store_startup.rs"
+SMS_NATIVE_PROVIDER_MARKER = "rust/userio-native-server/src/sms_native_provider_selection.rs"
+NATIVE_YANDEX_FACTORY_MARKER = "rust/userio-read-store/src/configured_yandex_connected_source.rs"
+NATIVE_MAX_FACTORY_MARKER = "rust/userio-read-store/src/configured_max_poll_source.rs"
+
+
+def native_read_store_source(path: str) -> bool:
+    relative = path.removeprefix("rust/userio-read-store/")
+    return path != relative and (relative in ("Cargo.toml", "Cargo.lock",
+        "src/native_raw_configured_transport_tests/personal_tokens_fixture.json") or
+        (relative.startswith("src/") and relative.endswith((".rs", ".sql"))))
+
+
+def native_provider_http_source(path: str) -> bool:
+    relative = path.removeprefix("rust/userio-provider-http/")
+    return path != relative and (relative in ("Cargo.toml", "Cargo.lock") or
+        (relative.startswith("src/") and relative.endswith(".rs")))
+
+
+def native_max_source(path: str) -> bool:
+    relative = path.removeprefix("rust/userio-max-adapter/")
+    return path != relative and (relative in ("Cargo.toml", "Cargo.lock") or
+        (relative.startswith("src/") and relative.endswith(".rs")))
+
+
+def native_yandex_source(path: str) -> bool:
+    relative = path.removeprefix("rust/userio-yandex-adapter/")
+    return path != relative and (relative in ("Cargo.toml", "Cargo.lock") or
+        (relative.startswith("src/") and relative.endswith(".rs")))
 
 
 def native_server_source(path: str) -> bool:
     """Inactive backend executable inputs, never portable voice or test output."""
-    if path == NATIVE_SERVER_PACKAGING_MARKER:
+    if path == NATIVE_SERVER_PACKAGING_MARKER or native_read_store_source(path) or native_provider_http_source(path) or native_max_source(path) or native_yandex_source(path):
         return True
     crate = "rust/userio-native-server/"
     if not path.startswith(crate):
@@ -209,6 +238,12 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
     native_server = container_native and bool(_git(
         source_root, "ls-tree", "--name-only", commit, "--", NATIVE_SERVER_PACKAGING_MARKER
     ).strip())
+    native_read_store = native_server and bool(_git(
+        source_root, "ls-tree", "--name-only", commit, "--", NATIVE_READ_STORE_MARKER
+    ).strip())
+    native_provider_http = native_server and bool(_git(
+        source_root, "ls-tree", "--name-only", commit, "--", SMS_NATIVE_PROVIDER_MARKER
+    ).strip())
     raw = _git(
         source_root,
         "ls-tree",
@@ -224,6 +259,10 @@ def build_manifest(source: str | Path, remote_ref: str = "origin/main",
            "deploy/containers/check_userio_core.py") if container_native else ()),
         *(("rust/userio-native-server/Cargo.toml", "rust/userio-native-server/Cargo.lock",
            "rust/userio-native-server/src", NATIVE_SERVER_PACKAGING_MARKER) if native_server else ()),
+        *(("rust/userio-read-store/Cargo.toml", "rust/userio-read-store/Cargo.lock",
+           "rust/userio-read-store/src") if native_read_store else ()),
+        *(("rust/userio-provider-http/Cargo.toml", "rust/userio-provider-http/Cargo.lock",
+           "rust/userio-provider-http/src") if native_provider_http else ()),
     )
     entries: list[dict[str, str]] = []
     for record in raw.split(b"\0"):

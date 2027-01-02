@@ -497,6 +497,8 @@ while True:
 
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
         controller = object.__new__(CallController)
+        from universal_userio.voice.agentcall_gateway_lifecycle import create_voice_gateway_lifecycle
+        controller._voice_lifecycle = create_voice_gateway_lifecycle()
         controller.config = SimpleNamespace(request_timeout=1)
 
         async def handle(reader, writer):
@@ -578,6 +580,78 @@ def test_terminal_update_is_exact_and_never_invents_pcm(voice_id, pcm, routed, a
     before = dict(record)
     assert matrix_calls.terminal_update(record, voice_id, pcm, routed=routed, max_pcm_bytes=96000) == expected
     assert record == before
+
+@pytest.mark.parametrize("mode", ["late_terminal", "missing_active", "active_regression",
+                                "selected_exact", "selected_malformed"])
+def test_matrix_worker_lifecycle_is_bound_and_terminal_is_monotonic(tmp_path, monkeypatch, mode):
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock
+    voice_id = str(uuid.uuid4())
+    call_id = str(uuid.uuid4())
+    service = Mock()
+    calls = MatrixCalls(service, tmp_path)
+    (tmp_path / call_id).mkdir()
+    record = dict(call_id=call_id,user_id="owner",status="accepted",answered=False,
+                  received_audio_bytes=0,max_seconds=30,control_route={
+                      "socket_path":"fixture-only","execution_host":"fixture-only"})
+    stop = threading.Event()
+    calls.active[call_id] = stop
+    monkeypatch.setattr(calls,"_emit",Mock())
+    monkeypatch.setenv("USERIO_MATRIX_RTC_AUTH_URL","https://fixture.invalid")
+    events = [{"event":"prepared","callId":voice_id}]
+    if mode == "missing_active":
+        events += [{"event":"active"}]
+    else:
+        events += [{"event":"active","callId":voice_id}]
+    if mode == "active_regression":
+        events += [{"event":"ringing","callId":voice_id}]
+    events += [{"event":"ended","callId":voice_id,"received_audio_bytes":96000}]
+    if mode == "late_terminal":
+        events += [{"event":"ringing","callId":voice_id},{"event":"active","callId":voice_id}]
+    class Reader:
+        async def readline(self):
+            return (json.dumps(events.pop(0))+"\n").encode() if events else b""
+    class Writer:
+        def write(self, data): pass
+        async def drain(self): pass
+        def close(self): pass
+        async def wait_closed(self): pass
+    monkeypatch.setattr(matrix_calls.asyncio,"open_unix_connection",AsyncMock(return_value=(Reader(),Writer())))
+    selected = []
+    if mode.startswith("selected"):
+        def evaluate(raw):
+            request=json.loads(raw)
+            assert request["operation"] == "matrix.call_lifecycle"
+            data=request["input"]
+            selected.append(data["kind"])
+            if data["kind"] == "active":
+                result=dict(action="apply",status="active",answered=True,received_audio_bytes=None)
+                if mode == "selected_malformed":
+                    result["answered"] = 1
+            elif data["kind"] == "ended":
+                result=dict(action="apply",status="completed",answered=True,received_audio_bytes=96000)
+            else:
+                assert data["kind"] == "disconnect"
+                result=dict(action="apply",status="completed",answered=True,received_audio_bytes=None)
+            return json.dumps(dict(version=1,request_id=request["request_id"],ok=True,result=result)).encode()
+        monkeypatch.setattr(matrix_calls,"configured_read_evaluator",lambda:evaluate,raising=False)
+    calls._run(record,{}, {}, stop)
+    final = calls.get(call_id,"owner")
+    if mode == "selected_malformed":
+        assert final["status"] == "unknown"
+        assert final["received_audio_bytes"] == 0
+    else:
+        assert final["status"] == ("unanswered" if mode == "missing_active" else "completed")
+        assert final["answered"] is (mode != "missing_active")
+        assert final["received_audio_bytes"] == 96000
+    emitted=[call.kwargs.get("suffix") for call in calls._emit.call_args_list]
+    assert "ringing" not in emitted
+    if mode == "missing_active":
+        assert "active" not in emitted
+    if mode.startswith("selected"):
+        assert selected and selected[0] == "active"
+    assert not calls.active
 
 
 def test_connection_direct_room_uses_verified_matrix_identity_and_two_members(tmp_path, monkeypatch):

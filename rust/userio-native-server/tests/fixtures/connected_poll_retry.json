@@ -1,0 +1,332 @@
+[
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 0.0,
+    "deadlines": [],
+    "due": true
+  },
+  {
+    "action": "failure",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 0.25,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ]
+    ]
+  },
+  {
+    "action": "due",
+    "owner": "b",
+    "account": "same",
+    "provider": "max",
+    "now": 0.5,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "failure",
+    "owner": "b",
+    "account": "same",
+    "provider": "max",
+    "now": 0.5,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ]
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "different",
+    "provider": "max",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "email",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "complete",
+    "owner": "a",
+    "account": "same",
+    "provider": "email",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ]
+  },
+  {
+    "action": "failure",
+    "owner": "a",
+    "account": "same",
+    "provider": "matrix",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ]
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": false
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "MAX",
+    "now": 1.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 60.249,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": false
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 60.25,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "due",
+    "owner": "b",
+    "account": "same",
+    "provider": "max",
+    "now": 60.49,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": false
+  },
+  {
+    "action": "due",
+    "owner": "b",
+    "account": "same",
+    "provider": "max",
+    "now": 60.5,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ],
+      [
+        "b",
+        "same",
+        60.5
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "complete",
+    "owner": "b",
+    "account": "same",
+    "provider": "max",
+    "now": 60.5,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        60.25
+      ]
+    ]
+  },
+  {
+    "action": "failure",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 70.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        130.0
+      ]
+    ]
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 129.99,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        130.0
+      ]
+    ],
+    "due": false
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 130.0,
+    "deadlines": [
+      [
+        "a",
+        "same",
+        130.0
+      ]
+    ],
+    "due": true
+  },
+  {
+    "action": "complete",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 130.0,
+    "deadlines": []
+  },
+  {
+    "action": "due",
+    "owner": "a",
+    "account": "same",
+    "provider": "max",
+    "now": 130.0,
+    "deadlines": [],
+    "due": true
+  }
+]

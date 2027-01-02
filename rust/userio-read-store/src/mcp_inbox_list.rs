@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const TOOL: &str = "userio.inbox.list_new";
 
 #[derive(Debug, PartialEq, Eq)]
-enum InboxError {
+pub(crate) enum InboxError {
     Unavailable,
     Unsupported,
     Refused(&'static str),
@@ -147,7 +147,7 @@ fn unread_rows(
     let mut values = vec![SqlValue::Text(owner.user_id().to_owned())];
     let filter=match selection.source.as_deref() {
         None=>"",
-        Some("mail")=>" AND (c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')",
+        Some("mail" | "email" | "gmail")=>" AND (c.source IN ('mail','email','gmail') OR c.source LIKE 'gmail:%' OR c.source LIKE 'email:%')",
         Some("matrix")=>" AND (c.source='matrix' OR c.source LIKE 'matrix:%')",
         Some(s)=>{values.push(SqlValue::Text(s.to_owned()));" AND c.source=?"},
     };
@@ -303,11 +303,270 @@ impl ReadStore {
             .connection
             .unchecked_transaction()
             .map_err(|_| Unavailable)?;
-        let rows: Vec<_> = unread_rows(&snapshot, verified.owner, &selection)?
+        let page = Self::project_inbox_page(
+            &snapshot,
+            verified.owner,
+            &selection,
+            nonmax_association::resolve,
+        )?;
+        snapshot.commit().map_err(|_| Unavailable)?;
+        Ok(page)
+    }
+
+    /// The actual retained primary owner-read gate already checked both
+    /// token receipts at this point. Canonical no-reply pages,
+    /// exact non-MAX scope and verified MAX positive receipt links share
+    /// this retained snapshot. Unavailable scope/receipt evidence refuses the page,
+    /// not an inferred absence or a partial response.
+    pub(crate) fn owner_primary_mcp_inbox_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        arguments: &Value,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::{Refused, Unavailable};
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => return Err(Refused("read_capability_disabled")),
+            ReadCapabilityFact::Unverified => return Err(Unavailable),
+        }
+        let selection = prepare_inbox(arguments)?;
+        self.verify_inbox_snapshot(snapshot)?;
+        match Self::project_inbox_page(
+            snapshot,
+            owner,
+            &selection,
+            nonmax_association::resolve_verified_reply,
+        )? {
+            PrivateInboxPage::Complete(body) => Ok(body),
+            PrivateInboxPage::PendingAssociation(_) => Err(Unavailable),
+        }
+    }
+
+    /// The stored single-message route shares this exact canonical reply
+    /// resolver. The caller has already selected a unique visible row in this
+    /// same admitted snapshot; require the full row identity again before
+    /// invoking the existing scope/receipt checks.
+    pub(crate) fn owner_primary_message_reply_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        rowid: i64,
+        source: &str,
+        message_id: &str,
+        conversation_id: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::Unavailable;
+        self.verify_inbox_snapshot(snapshot)?;
+        let row = snapshot.query_row(
+            "SELECT m.rowid,m.source,m.message_id,m.sender,m.body,m.received_at,
+             c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM main.phone_conversation_aliases a
+             WHERE a.user_id=c.user_id AND a.old_id=c.id),c.account_ref
+             FROM main.messages m JOIN main.conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id
+             WHERE m.user_id=?1 COLLATE BINARY AND m.rowid=?2 AND m.source=?3 COLLATE BINARY
+             AND m.message_id=?4 COLLATE BINARY AND c.id=?5 COLLATE BINARY
+             AND m.direction='incoming' AND m.deleted_at IS NULL",
+            params![owner.user_id(),rowid,source,message_id,conversation_id],
+            |r| Ok(InboxRow {
+                rowid:r.get(0)?,source:r.get(1)?,message_id:r.get(2)?,sender:r.get(3)?,
+                body:r.get(4)?,received_at:r.get(5)?,conversation_id:r.get(6)?,
+                identity_id:r.get(7)?,conversation_source:r.get(8)?,has_alias:r.get(9)?,account_ref:r.get(10)?,
+            }),
+        ).map_err(|_|Unavailable)?;
+        let mut current = current_rows(snapshot, owner, std::slice::from_ref(&row))?;
+        let matches = current.remove(&rowid).ok_or(Unavailable)?;
+        if !current.is_empty() || matches.len() != 1 {
+            return Err(Unavailable);
+        }
+        nonmax_association::resolve_verified_reply(snapshot, owner, &row, &matches[0])
+            .map_err(|_| Unavailable)
+    }
+
+    /// Reuse exact canonical association lookup for a selected ordinary
+    /// incoming conversation message. No reply is distinct from unavailable
+    /// scope proof; ambiguous canonical matches are explicit legacy denial.
+    pub(crate) fn primary_conversation_message_association_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        source: &str,
+        message_id: &str,
+        conversation_id: &str,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Option<Value>, InboxError> {
+        use InboxError::Unavailable;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self
+                .connection
+                .is_readonly("main")
+                .map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+        let mut statement=snapshot.prepare("SELECT m.rowid,m.source,m.message_id,m.sender,m.body,m.received_at,
+             c.id,c.identity_id,c.source,EXISTS(SELECT 1 FROM main.phone_conversation_aliases a
+             WHERE a.user_id=c.user_id AND a.old_id=c.id),c.account_ref
+             FROM main.messages m JOIN main.conversations c ON c.user_id=m.user_id AND c.id=m.conversation_id
+             WHERE m.user_id=?1 COLLATE BINARY AND m.source=?2 COLLATE BINARY AND m.message_id=?3 COLLATE BINARY
+             AND c.id=?4 COLLATE BINARY AND m.direction='incoming' AND m.deleted_at IS NULL LIMIT 2").map_err(|_|Unavailable)?;
+        let rows = statement
+            .query_map(
+                params![owner.user_id(), source, message_id, conversation_id],
+                |r| {
+                    Ok(InboxRow {
+                        rowid: r.get(0)?,
+                        source: r.get(1)?,
+                        message_id: r.get(2)?,
+                        sender: r.get(3)?,
+                        body: r.get(4)?,
+                        received_at: r.get(5)?,
+                        conversation_id: r.get(6)?,
+                        identity_id: r.get(7)?,
+                        conversation_source: r.get(8)?,
+                        has_alias: r.get(9)?,
+                        account_ref: r.get(10)?,
+                    })
+                },
+            )
+            .map_err(|_| Unavailable)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Unavailable)?;
+        let [row] = rows.as_slice() else {
+            return Err(Unavailable);
+        };
+        let mut current = current_rows(snapshot, owner, &rows)?;
+        let Some(matches) = current.remove(&row.rowid) else {
+            return Err(Unavailable);
+        };
+        if !current.is_empty() {
+            return Err(Unavailable);
+        }
+        if matches.len() > 1 {
+            return Ok(Some(
+                json!({"status":"denied","reason":"canonical_message_ambiguous"}),
+            ));
+        }
+        let Some(found) = matches.first() else {
+            return Ok(None);
+        };
+        if found.conversation_id != row.conversation_id
+            || found.direction != "incoming"
+            || found
+                .provider_reply_to
+                .as_deref()
+                .is_none_or(|s| strip(s).is_empty())
+        {
+            return Ok(None);
+        }
+        if found.rowid != row.rowid {
+            return Err(Unavailable);
+        }
+        self.owner_primary_message_reply_in_snapshot(
+            owner,
+            row.rowid,
+            source,
+            message_id,
+            conversation_id,
+            snapshot,
+        )
+        .map(Some)
+    }
+
+    fn verify_inbox_snapshot(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<(), InboxError> {
+        use InboxError::Unavailable;
+        if !std::ptr::eq(&self.connection, &**snapshot)
+            || snapshot.is_autocommit()
+            || !self
+                .connection
+                .is_readonly("main")
+                .map_err(|_| Unavailable)?
+            || !self
+                .connection
+                .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+                .map_err(|_| Unavailable)?
+            || !self
+                .inspect_core_read_schema()
+                .map_err(|_| Unavailable)?
+                .issues()
+                .is_empty()
+        {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+
+    /// The actual fixed unread resource has a different legacy contract:
+    /// one plain 100-row page, no task-reply association or tool wrapper.
+    pub(crate) fn owner_primary_mcp_unread_resource_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        self.owner_plain_unread_in_snapshot(owner, read, None, 100, snapshot)
+    }
+
+    /// The ordinary legacy GET is one plain 50-row page. It accepts a
+    /// case-sensitive raw channel filter, never the MCP tool's normalized
+    /// allowlist, requested limit, ignored chats, or reply associations.
+    pub(crate) fn owner_configured_http_inbox_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        source: Option<&str>,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        self.owner_plain_unread_in_snapshot(owner, read, source, 50, snapshot)
+    }
+
+    fn owner_plain_unread_in_snapshot(
+        &self,
+        owner: &AdmittedOwner<'_>,
+        read: ReadCapabilityFact,
+        source: Option<&str>,
+        limit: i64,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Value, InboxError> {
+        use InboxError::{Refused, Unavailable};
+        match read {
+            ReadCapabilityFact::Enabled => (),
+            ReadCapabilityFact::Disabled => return Err(Refused("read_capability_disabled")),
+            ReadCapabilityFact::Unverified => return Err(Unavailable),
+        }
+        self.verify_inbox_snapshot(snapshot)?;
+        let selection = InboxSelection {
+            source: source.map(str::to_owned),
+            limit,
+            ignored: BTreeSet::new(),
+        };
+        let messages = unread_rows(snapshot, owner, &selection)?
+            .into_iter()
+            .map(plain_inbox_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({"messages":messages}))
+    }
+
+    fn project_inbox_page(
+        snapshot: &rusqlite::Transaction<'_>,
+        owner: &AdmittedOwner<'_>,
+        selection: &InboxSelection,
+        resolve_association: impl Fn(
+            &rusqlite::Connection,
+            &AdmittedOwner<'_>,
+            &InboxRow,
+            &CurrentRow,
+        ) -> Result<Value, AssociationUnavailable>,
+    ) -> Result<PrivateInboxPage, InboxError> {
+        use InboxError::Unavailable;
+        let rows: Vec<_> = unread_rows(snapshot, owner, selection)?
             .into_iter()
             .filter(|r| !selection.ignored.contains(&r.conversation_id))
             .collect();
-        let mut current = current_rows(&snapshot, verified.owner, &rows)?;
+        let mut current = current_rows(snapshot, owner, &rows)?;
         let mut pending = Vec::new();
         let mut messages = Vec::new();
         for row in rows {
@@ -331,7 +590,7 @@ impl ReadStore {
                 .as_deref()
                 .is_some_and(|s| !strip(s).is_empty())
             {
-                match nonmax_association::resolve(&snapshot, verified.owner, &row, &matches[0]) {
+                match resolve_association(snapshot, owner, &row, &matches[0]) {
                     Ok(value) => {
                         association = Some(value);
                         None
@@ -350,11 +609,7 @@ impl ReadStore {
                 });
                 continue;
             }
-            if !row.received_at.is_finite() {
-                return Err(Unavailable);
-            }
-            let mut message = json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
-                "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id});
+            let mut message = plain_inbox_row(row)?;
             if let Some(association) = association {
                 message
                     .as_object_mut()
@@ -366,7 +621,6 @@ impl ReadStore {
         if !current.is_empty() {
             return Err(Unavailable);
         }
-        snapshot.commit().map_err(|_| Unavailable)?;
         if !pending.is_empty() {
             // No public partial success, fabricated association, extra rows,
             // or guessed absence. Keep the unresolved exact locators only.
@@ -376,6 +630,16 @@ impl ReadStore {
             json!({"ok":true,"messages":messages}),
         ))
     }
+}
+
+fn plain_inbox_row(row: InboxRow) -> Result<Value, InboxError> {
+    if !row.received_at.is_finite() {
+        return Err(InboxError::Unavailable);
+    }
+    Ok(
+        json!({"source":row.source,"message_id":row.message_id,"sender":row.sender,"body":row.body,
+        "received_at":row.received_at,"conversation_id":row.conversation_id,"identity_id":row.identity_id}),
+    )
 }
 
 #[path = "mcp_inbox_max_association.rs"]

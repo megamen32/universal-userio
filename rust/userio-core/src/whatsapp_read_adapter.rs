@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProjectionError {
+pub enum ProjectionError {
     MalformedDrain,
     MalformedMessage,
     UnsupportedProviderValue,
@@ -17,7 +17,7 @@ pub(crate) enum ProjectionError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ReadError<E> {
+pub enum ReadError<E> {
     Transport(E),
     Projection(ProjectionError),
 }
@@ -25,7 +25,7 @@ pub(crate) enum ReadError<E> {
 /// An already-bound caller supplies the existing queue-drain port. No
 /// address, account, credential, retry, acknowledgement or write operation
 /// can be constructed by a read-channel method.
-pub(crate) trait BridgeDrain {
+pub trait BridgeDrain {
     type Error;
     fn drain_once(&mut self) -> Result<Value, Self::Error>;
 }
@@ -83,6 +83,18 @@ impl ChatSummary {
             "kind": "dm", "unread_count": 0,
         })
     }
+}
+
+/// First observed chat order, omitting empty IDs, as in the local SDK inbox.
+/// No drain, lookup, provider or content access is performed here.
+pub(crate) fn project_chat_summaries<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Vec<ChatSummary> {
+    let mut seen = BTreeSet::new();
+    ids.into_iter()
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(|id| ChatSummary { id: id.to_owned() })
+        .collect()
 }
 
 fn truthy(value: &Value) -> bool {
@@ -168,7 +180,95 @@ where
     })
 }
 
-pub(crate) struct ReadChannel<T, F> {
+
+fn project_captured_batch<F>(response: &Value, stable_ref_id: &F)
+    -> Result<Vec<ChatMessage>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let rows = if !truthy(response) {
+        &[][..]
+    } else {
+        response.as_array().ok_or(ProjectionError::MalformedDrain)?
+    };
+    rows.iter().map(|row| project_message(row, stable_ref_id)).collect()
+}
+
+fn select_history(inbox: &[ChatMessage], chat: &str, limit: Option<i64>) -> Vec<ChatMessage> {
+    let mut matching: Vec<_> = inbox
+        .iter()
+        .filter(|message| message.chat_id == chat)
+        .cloned()
+        .collect();
+    // Python matches[: limit or 100] preserves arrival order, with
+    // None/zero taking 100, negative limits dropping that many from tail.
+    let limit = limit.filter(|limit| *limit != 0).unwrap_or(100);
+    let count = if limit < 0 {
+        matching.len().saturating_sub(usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX))
+    } else {
+        usize::try_from(limit).unwrap_or(usize::MAX)
+    };
+    matching.truncate(count);
+    matching
+}
+
+/// Recent history from previously captured JSON rows only. The caller owns
+/// the complete admitted inbox evidence and supplies the existing SDK
+/// reference resolver. This operation never drains a queue or accesses a
+/// provider, store or account.
+pub fn project_captured_whatsapp_history<F>(
+    captured: &Value, chat: &str, limit: Option<i64>, stable_ref_id: &F,
+) -> Result<Vec<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    let chat = normalize_chat_id(ChatRef::Text(chat));
+    Ok(select_history(&inbox, &chat, limit).iter().map(ChatMessage::to_sdk_value).collect())
+}
+
+/// Chat summaries from the complete, already admitted captured inbox only.
+/// Preserve first observed chat order and omit empty identifiers; no drain.
+pub fn project_captured_whatsapp_chats<F>(
+    captured: &Value,
+    stable_ref_id: &F,
+) -> Result<Vec<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    Ok(
+        project_chat_summaries(inbox.iter().map(|message| message.chat_id.as_str()))
+            .iter()
+            .map(ChatSummary::to_sdk_value)
+            .collect(),
+    )
+}
+
+fn select_message<'a>(inbox: &'a [ChatMessage], chat: &str, id: u64) -> Option<&'a ChatMessage> {
+    inbox
+        .iter()
+        .find(|message| message.chat_id == chat && message.id == id)
+}
+
+/// Exact first matching chat/display ID from a complete, already selected
+/// immutable snapshot. The display ID never grants a different chat's row.
+/// All rows are validated before selection, as in the legacy inbox projection.
+pub fn project_captured_whatsapp_message<F>(
+    captured: &Value,
+    chat: &str,
+    id: u64,
+    stable_ref_id: &F,
+) -> Result<Option<Value>, ProjectionError>
+where
+    F: Fn(&str) -> Option<u64>,
+{
+    let inbox = project_captured_batch(captured, stable_ref_id)?;
+    let chat = normalize_chat_id(ChatRef::Text(chat));
+    Ok(select_message(&inbox, &chat, id).map(ChatMessage::to_sdk_value))
+}
+
+pub struct ReadChannel<T, F> {
     transport: T,
     stable_ref_id: F,
     inbox: Vec<ChatMessage>,
@@ -179,7 +279,7 @@ where
     T: BridgeDrain,
     F: Fn(&str) -> Option<u64>,
 {
-    pub(crate) fn new(transport: T, stable_ref_id: F) -> Self {
+    pub fn new(transport: T, stable_ref_id: F) -> Self {
         Self {
             transport,
             stable_ref_id,
@@ -193,32 +293,17 @@ where
     /// complete batch has been projected.
     pub(crate) fn poll(&mut self) -> Result<Vec<ChatMessage>, ReadError<T::Error>> {
         let response = self.transport.drain_once().map_err(ReadError::Transport)?;
-        let rows = if !truthy(&response) {
-            &[][..]
-        } else {
-            response
-                .as_array()
-                .ok_or(ReadError::Projection(ProjectionError::MalformedDrain))?
-        };
-        let incoming = rows
-            .iter()
-            .map(|row| project_message(row, &self.stable_ref_id).map_err(ReadError::Projection))
-            .collect::<Result<Vec<_>, _>>()?;
+        let incoming = project_captured_batch(&response, &self.stable_ref_id)
+            .map_err(ReadError::Projection)?;
         self.inbox.extend(incoming.iter().cloned());
         Ok(incoming)
     }
 
     pub(crate) fn list_chats(&mut self) -> Result<Vec<ChatSummary>, ReadError<T::Error>> {
         self.poll()?;
-        let mut seen = BTreeSet::new();
-        Ok(self
-            .inbox
-            .iter()
-            .filter(|message| !message.chat_id.is_empty() && seen.insert(message.chat_id.clone()))
-            .map(|message| ChatSummary {
-                id: message.chat_id.clone(),
-            })
-            .collect())
+        Ok(project_chat_summaries(
+            self.inbox.iter().map(|message| message.chat_id.as_str()),
+        ))
     }
 
     pub(crate) fn read_chat(
@@ -228,24 +313,7 @@ where
     ) -> Result<Vec<ChatMessage>, ReadError<T::Error>> {
         let chat = normalize_chat_id(chat);
         self.poll()?;
-        let mut matching: Vec<_> = self
-            .inbox
-            .iter()
-            .filter(|message| message.chat_id == chat)
-            .cloned()
-            .collect();
-        // Python matches[: limit or 100] preserves arrival order, with
-        // None/zero taking 100, negative limits dropping that many from tail.
-        let limit = limit.filter(|limit| *limit != 0).unwrap_or(100);
-        let count = if limit < 0 {
-            matching
-                .len()
-                .saturating_sub(usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX))
-        } else {
-            usize::try_from(limit).unwrap_or(usize::MAX)
-        };
-        matching.truncate(count);
-        Ok(matching)
+        Ok(select_history(&self.inbox, &chat, limit))
     }
 
     pub(crate) fn read_message(
@@ -255,11 +323,7 @@ where
     ) -> Result<Option<ChatMessage>, ReadError<T::Error>> {
         let chat = normalize_chat_id(chat);
         self.poll()?;
-        Ok(self
-            .inbox
-            .iter()
-            .find(|message| message.chat_id == chat && message.id == id)
-            .cloned())
+        Ok(select_message(&self.inbox, &chat, id).cloned())
     }
 }
 

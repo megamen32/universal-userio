@@ -30,7 +30,7 @@ def test_live_history_plan_reference(case, monkeypatch):
             return None if existing is None else {"conversation_id": existing}
 
         def ingest_history_page(self, prepared, *, conversation, user_id, account_ref,
-                                poll_observed_at=None, poll_observations=()):
+                                poll_observations=None, poll_evaluator=None):
             # Capture only the boundary call, never write.
             assert user_id == scope["owner_id"] and account_ref == scope["account_ref"]
             assert conversation["id"] == scope["conversation_id"]

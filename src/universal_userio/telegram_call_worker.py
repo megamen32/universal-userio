@@ -28,27 +28,29 @@ class ConnectorRPC:
     def __init__(self, input_stream):
         self.input_stream = input_stream
         self.pending = {}
-        self.counter = 0
+        from .telegram_connector_rpc import create_telegram_connector_rpc
+        self._rpc_state=create_telegram_connector_rpc()
         self.transport = None
         self.update_task = None
+        self._update_token=None
 
     async def admit_update(self, message):
         await self.transport.admit_update(message['update'])
         emit({'event':'telegram_update_admitted', 'update_id':message['update_id']})
 
     async def invoke(self, method, params):
-        if len(self.pending) >= 64:
-            raise BufferError("connector RPC queue exceeded")
-        self.counter += 1
-        request_id = str(self.counter)
-        future = asyncio.get_running_loop().create_future()
-        self.pending[request_id] = future
-        emit({"event": "telegram_rpc", "request_id": request_id,
-              "method": method, "params": params})
+        request_id=self._rpc_state.begin_rpc()
+        future=None
         try:
-            return await asyncio.wait_for(future, 20)
+            future=asyncio.get_running_loop().create_future()
+            self.pending[request_id]=future
+            emit({"event":"telegram_rpc","request_id":request_id,
+                  "method":method,"params":params})
+            return await asyncio.wait_for(future,20)
         finally:
-            self.pending.pop(request_id, None)
+            self.pending.pop(request_id,None)
+            self._rpc_state.end_rpc(request_id)
+            if future is not None and not future.done():future.cancel()
 
     async def read(self):
         try:
@@ -60,8 +62,9 @@ class ConnectorRPC:
                     raise ValueError("connector IPC frame exceeded")
                 message = json.loads(line)
                 if message.get("type") == "rpc_result":
-                    future = self.pending.get(str(message.get("request_id")))
-                    if future and not future.done():
+                    request_id=str(message.get("request_id"))
+                    future=self.pending.get(request_id)
+                    if future and not future.done() and self._rpc_state.accept_rpc(request_id):
                         if message.get("error"):
                             # Do not echo external diagnostics containing session data.
                             future.set_exception(RuntimeError("connector RPC refused"))
@@ -69,11 +72,16 @@ class ConnectorRPC:
                             future.set_result(message.get("result"))
                 elif message.get("type") == "telegram_update":
                     if 'update_id' in message:
-                        if self.update_task and not self.update_task.done():
+                        if self.update_task and self.update_task.done():
+                            self.update_task.result()
+                            self._rpc_state.end_update(self._update_token)
+                        token=self._rpc_state.begin_update()
+                        if token is None:
                             raise BufferError('connector update admission queue exceeded')
-                        if self.update_task: self.update_task.result()
-                        self.update_task = asyncio.create_task(self.admit_update(message))
-                        def admitted(task):
+                        self._update_token=token
+                        self.update_task=asyncio.create_task(self.admit_update(message))
+                        def admitted(task,token=token):
+                            self._rpc_state.end_update(token)
                             if not task.cancelled() and task.exception():
                                 self.transport._fail(task.exception())
                         self.update_task.add_done_callback(admitted)
@@ -153,7 +161,7 @@ async def run(request, input_stream):
     rpc = ConnectorRPC(input_stream)
     audio_kind = 0x16  # AgentCall AudioSocket: 48kHz mono PCM.
     reader = asyncio.StreamReader(limit=TelegramCallTransport.queue_bytes + 600)
-    prepared = {}
+    prepared = voice.create_prepared_call_registry()
     engine_task = None
     accepting_audio = False
     def receive(pcm):

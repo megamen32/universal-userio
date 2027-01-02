@@ -61,15 +61,25 @@ def test_process_selection_uses_actual_legacy_nonsecret_source_only():
 
     # Actual legacy expressions over synthetic dictionaries, never os.environ.
     test_native_read_startup_config_reference()
-    source = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
+    # The exact path-selection implementation moved to the shared core.
+    # Retain all original non-secret/absence guards, and verify that both
+    # actual wrappers use that implementation without minting authority.
+    source = (ROOT / "rust/userio-core/src/read_startup_paths.rs").read_text()
     production = source.split("#[cfg(test)]", 1)[0]
     assert 'const DATABASE: &str = "USERIO_DB_PATH";' in production
     assert 'const RELEASE: &str = "USERIO_RELEASE_FILE";' in production
     assert "std::env::var_os(name)" in production
     assert "std::env::vars" not in production
     assert "select(DATABASE)" in production and "select(RELEASE)" in production
-    assert "ReadDependencyState::Unverified" in production
-    assert "AdmittedOwner::" not in production and "ReadStore::" not in production
+    store = (ROOT / "rust/userio-read-store/src/read_process_startup.rs").read_text()
+    store = store.split("#[cfg(test)]\nmod tests", 1)[0]
+    assert "select_read_startup_paths(&mut select)" in store
+    assert "ReadDependencyState::Unverified" in store
+    server = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
+    server = server.split("#[cfg(test)]", 1)[0]
+    assert "read_current_process_startup()" in server
+    assert all("AdmittedOwner::" not in s and "ReadStore::" not in s
+               for s in (production, store, server))
 
 
 def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
@@ -106,7 +116,8 @@ def test_actual_selection_and_owned_readonly_path_metadata(tmp_path):
     assert "ReadDependencyState::Unverified" in source
     assert "store_and_schema: matches!(&schema, Ok(facts) if facts.issues().is_empty())" in source
     assert "admission_boundary: false" in source and "same_store_read_effects: false" in source
-    assert "std::env::" not in source and "AdmittedOwner" not in source
+    assert source.count("std::env::current_dir()") == 1
+    assert "std::env::" not in source.replace("std::env::current_dir()", "") and "AdmittedOwner" not in source
 
 
 def test_selected_core_schema_metadata_on_same_owned_queryonly_connection(tmp_path):
@@ -208,3 +219,23 @@ def test_validated_open_uses_sqlite_final_symlink_refusal(tmp_path):
     assert plain.returncode == 0 and plain.stdout.strip() == "synthetic"
     assert read(db, True, "DELETE FROM fixture").returncode != 0
     assert db.read_bytes() == before
+
+
+def test_native_process_opens_only_the_legacy_configured_read_store():
+    base = ROOT / "rust/userio-read-store/src"
+    process = (base / "read_process_startup.rs").read_text()
+    composer = (base / "read_trusted_startup_composition.rs").read_text()
+    server = (ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
+    assert "pub fn open_read_runtime(" in process
+    signature = process.split("pub fn open_read_runtime(", 1)[1].split(")", 1)[0].strip().rstrip(",")
+    assert signature == "self"
+    assert "compose_process_read_runtime(&self)" in process
+    assert "read_current_process_startup()" in server and "selection.open_read_runtime()" in server
+    assert "compose_read_runtime(selection, Some(provenance))" in composer
+    assert "inspect_path(&absolute)?" in composer
+    assert "admission_boundary: false" in composer
+    assert "unavailable_readiness()" in server
+    # Existing public route policy remains unchanged; a successful open is
+    # never owner authorization or an arbitrary request-configured open.
+    assert "AdmittedOwner" not in server and "ReadStore::open_read_only" not in server
+    assert "open_read_runtime(&self, " not in process

@@ -7,7 +7,7 @@ fn fixture() -> ReadStore {
         "CREATE TABLE conversations(user_id TEXT,id TEXT,conversation_key TEXT,route_id TEXT,source TEXT,sender TEXT,updated_at REAL,PRIMARY KEY(user_id,id));
          CREATE TABLE phone_conversation_aliases(user_id TEXT,old_id TEXT,canonical_id TEXT,PRIMARY KEY(user_id,old_id));
          CREATE TABLE messages(user_id TEXT,source TEXT,message_id TEXT,conversation_id TEXT,sender TEXT,body TEXT,direction TEXT,received_at REAL,seen_at REAL,deleted_at REAL,PRIMARY KEY(user_id,source,message_id));
-         CREATE TABLE user_preferences(user_id TEXT,key TEXT,value TEXT NOT NULL,updated_at REAL,PRIMARY KEY(user_id,key));
+         CREATE TABLE user_preferences(user_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(user_id,key));
          CREATE INDEX messages_conversation_idx ON messages(user_id,conversation_id,received_at);
          CREATE INDEX messages_source_freshness_idx ON messages(user_id,source,received_at DESC,conversation_id);",
     ).unwrap();
@@ -148,4 +148,53 @@ fn unavailable_wrong_raw_scope_wrong_store_or_decoded_selection_refuse_before_re
         ),
         Err(SourceCursorError::Storage(_))
     ));
+}
+
+#[cfg(all(target_os = "linux", feature = "gmail-mailbox-config"))]
+#[test]
+fn configured_gmail_alias_cursor_existing_owner_scope_and_recent_membership() {
+    use crate::configured_auth_match::configured_service_match;
+    use userio_core::gmail_role_aliases::parse_alias_file;
+    let store = fixture();
+    store.connection.execute_batch("PRAGMA query_only=OFF;
+        CREATE TABLE users(id TEXT,username TEXT,role TEXT);
+        CREATE TABLE settings(key TEXT,value TEXT);
+        CREATE TABLE provider_accounts(user_id TEXT,id TEXT,provider TEXT,display_name TEXT,can_read INTEGER,enabled INTEGER,credential_ref TEXT);
+        INSERT INTO users VALUES('owner-a','fixture-display','owner');
+        INSERT INTO settings VALUES('service_owner_user_id','owner-a');
+        INSERT INTO provider_accounts VALUES('owner-a','gmail-account','gmail','Fixture <fixture@example.invalid>',1,1,'himalaya:gmail'),('owner-a','alias-account','gmail','Fixture <fixture@example.invalid>',1,1,'himalaya:fixture'),('owner-b','foreign','gmail','Fixture <fixture@example.invalid>',1,1,'himalaya:gmail');
+        PRAGMA query_only=ON;").unwrap();
+    let owner = store
+        .observe_configured_owner(
+            configured_service_match("Bearer fictional-gmail", "fictional-gmail")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+    let aliases = parse_alias_file(b"gmail\nfixture\nmissing").ok().unwrap();
+    let family = store
+        .observe_configured_gmail_poll_cursor(&owner, &aliases.ordered()[0])
+        .ok()
+        .unwrap();
+    assert_eq!(family.cursor.as_deref(), Some(""));
+    assert_eq!(
+        family.recent,
+        vec!["case-like", "conversation-source", "deleted", "same-id"]
+    );
+    let alias = store
+        .observe_configured_gmail_poll_cursor(&owner, &aliases.ordered()[1])
+        .ok()
+        .unwrap();
+    let raw = store
+        .read_source_cursor_snapshot("owner-a", "gmail:fixture")
+        .ok()
+        .unwrap();
+    assert_eq!(alias.cursor, raw.cursor);
+    assert!(store
+        .observe_configured_gmail_poll_cursor(&owner, &aliases.ordered()[2])
+        .is_err());
+    store.connection.execute_batch("PRAGMA query_only=OFF; INSERT INTO user_preferences VALUES('owner-a','capability:read','false',0); PRAGMA query_only=ON;").unwrap();
+    assert!(store
+        .observe_configured_gmail_poll_cursor(&owner, &aliases.ordered()[0])
+        .is_err());
 }

@@ -138,18 +138,25 @@ fn first<'r>(query: &[(&'r str, &'r str)], name: &str, default: &'r str) -> &'r 
         .unwrap_or(default)
 }
 
-pub(crate) fn prepare_text_message_search<'a, 'r>(
-    fact: VerifiedSearchQuery<'a, 'r>,
-    query: &'r [(&'r str, &'r str)],
-) -> Result<PreparedTextMessageSearch<'a, 'r>, SearchRequestError> {
-    use SearchRequestError::*;
-    if fact.decoded_query != query {
-        return Err(Denied);
-    }
-    if !fact.read {
-        return Err(ReadDisabled);
-    }
+// Common legacy syntax checks; not a route decision. Both exact text and
+// dormant semantic message validation apply their own supported-mode gate.
+struct SearchSyntax<'r> {
+    text: &'r str,
+    source: &'r str,
+    account: &'r str,
+    limit: u16,
+    match_type: SearchMatchType,
+    negative: bool,
+    magnitude: u64,
+    raw_ids: Vec<&'r str>,
+    scope: &'r str,
+    mode: &'r str,
+}
 
+fn parse_search_syntax<'r>(
+    query: &'r [(&'r str, &'r str)],
+) -> Result<SearchSyntax<'r>, SearchRequestError> {
+    use SearchRequestError::*;
     let text = python_strip(first(query, "q", ""));
     let source = python_strip(first(query, "source", ""));
     let account = python_strip(first(query, "account_ref", ""));
@@ -191,12 +198,34 @@ pub(crate) fn prepare_text_message_search<'a, 'r>(
         return Err(InvalidMode);
     }
 
-    // Only the explicit supported subset is accepted after all old validation.
-    // Python arbitrary Unicode lower and broader candidate routes are not
-    // silently approximated. No unsupported selection is omitted or widened.
-    if scope != "message" || mode != "text" {
-        return Err(UnsupportedScopeOrMode);
-    }
+    Ok(SearchSyntax {
+        text,
+        source,
+        account,
+        limit,
+        match_type,
+        negative,
+        magnitude,
+        raw_ids,
+        scope,
+        mode,
+    })
+}
+
+// Shared supported subset checks, after the caller's exact mode gate.
+fn supported_message_parts(
+    syntax: SearchSyntax<'_>,
+) -> Result<(Option<String>, Option<&str>, Option<Vec<&str>>, u16, i64), SearchRequestError> {
+    use SearchRequestError::*;
+    let SearchSyntax {
+        source,
+        account,
+        limit,
+        negative,
+        magnitude,
+        raw_ids,
+        ..
+    } = syntax;
     if !source.is_ascii() || source.len() > 256 || source.contains('\0') {
         return Err(UnsupportedSource);
     }
@@ -208,17 +237,152 @@ pub(crate) fn prepare_text_message_search<'a, 'r>(
     } else {
         i64::try_from(magnitude).map_err(|_| UnsupportedOffset)?
     };
+    Ok((
+        (!source.is_empty()).then(|| source.to_ascii_lowercase()),
+        (!account.is_empty()).then_some(account),
+        (!raw_ids.is_empty()).then_some(raw_ids),
+        limit.min(200),
+        offset,
+    ))
+}
 
+pub(crate) fn prepare_text_message_search<'a, 'r>(
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+) -> Result<PreparedTextMessageSearch<'a, 'r>, SearchRequestError> {
+    use SearchRequestError::*;
+    if fact.decoded_query != query {
+        return Err(Denied);
+    }
+    if !fact.read {
+        return Err(ReadDisabled);
+    }
+
+    let syntax = parse_search_syntax(query)?;
+    if syntax.scope != "message" || syntax.mode != "text" {
+        return Err(UnsupportedScopeOrMode);
+    }
+    let text = syntax.text;
+    let match_type = syntax.match_type;
+    let (source, account_ref, conversation_ids, limit, offset) = supported_message_parts(syntax)?;
     Ok(PreparedTextMessageSearch {
         owner: fact.owner,
         text,
-        source: (!source.is_empty()).then(|| source.to_ascii_lowercase()),
-        account_ref: (!account.is_empty()).then_some(account),
-        conversation_ids: (!raw_ids.is_empty()).then_some(raw_ids),
-        limit: limit.min(200),
+        source,
+        account_ref,
+        conversation_ids,
+        limit,
         offset,
         match_type,
     })
+}
+
+/// Actual direct HTTP message option subset after its retained owner/read
+/// admission. Its query syntax/defaults are not the MCP argument grammar.
+pub(crate) fn prepare_rest_message_search<'a,'r>(
+    fact:VerifiedSearchQuery<'a,'r>, query:&'r[(&'r str,&'r str)],
+)->Result<(PreparedTextMessageSearch<'a,'r>,bool),SearchRequestError>{
+    use SearchRequestError::*;
+    if fact.decoded_query!=query{return Err(Denied);}
+    if !fact.read{return Err(ReadDisabled);}
+    let syntax=parse_search_syntax(query)?;
+    if syntax.scope!="message"||!matches!(syntax.mode,"text"|"hybrid"){
+        return Err(UnsupportedScopeOrMode);
+    }
+    let hybrid=syntax.mode=="hybrid";
+    let text=syntax.text;
+    let match_type=syntax.match_type;
+    let (source,account_ref,conversation_ids,limit,offset)=supported_message_parts(syntax)?;
+    Ok((PreparedTextMessageSearch{owner:fact.owner,text,source,account_ref,conversation_ids,limit,offset,match_type},hybrid))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SemanticMessageMode {
+    Semantic,
+    Hybrid,
+}
+
+/// Validated ordinary message search syntax only. No owner, credential,
+/// provider readiness, query grant or executable request in this value.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct SemanticMessageParameters {
+    pub(crate) mode: SemanticMessageMode,
+    pub(crate) has_query_terms: bool,
+    pub(crate) source: Option<String>,
+    pub(crate) account_ref: Option<String>,
+    pub(crate) conversation_ids: Vec<String>,
+    pub(crate) limit: u16,
+    pub(crate) offset: i64,
+    pub(crate) match_type: SearchMatchType,
+}
+
+pub(crate) fn prepare_semantic_message_parameters<'a, 'r>(
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+) -> Result<SemanticMessageParameters, SearchRequestError> {
+    use SearchRequestError::*;
+    if fact.decoded_query != query {
+        return Err(Denied);
+    }
+    if !fact.read {
+        return Err(ReadDisabled);
+    }
+    let syntax = parse_search_syntax(query)?;
+    if syntax.scope != "message" {
+        return Err(UnsupportedScopeOrMode);
+    }
+    let mode = match syntax.mode {
+        "semantic" => SemanticMessageMode::Semantic,
+        "hybrid" => SemanticMessageMode::Hybrid,
+        _ => return Err(UnsupportedScopeOrMode),
+    };
+    let match_type = syntax.match_type;
+    // Legacy normalize(query)[:256] and no semantic query for fewer than 2
+    // normalized characters. Keep only the boolean, not the query content.
+    let normalized = userio_core::search_raw_normalize::normalize_search_text(syntax.text);
+    let has_query_terms =
+        normalized.chars().take(256).count() >= 2 && normalized.split_whitespace().next().is_some();
+    let (source, account_ref, conversation_ids, limit, offset) = supported_message_parts(syntax)?;
+    Ok(SemanticMessageParameters {
+        mode,
+        has_query_terms,
+        source,
+        account_ref: account_ref.map(str::to_owned),
+        conversation_ids: conversation_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        limit,
+        offset,
+        match_type,
+    })
+}
+
+// Pure extraction from caller-owned ordered decoded query pairs. No
+// retained request getter; the actual semantic mode proof checks the same
+// pairs before use.
+pub(crate) fn first_stripped_search_query<'r>(query: &'r [(&'r str, &'r str)]) -> &'r str {
+    python_strip(first(query, "q", ""))
+}
+
+/// Reuse the exact ordered semantic syntax boundary, including the first
+/// q value and legacy strip behavior. Produce only an opaque body shape;
+/// no raw query getter or effect. The retained caller supplies selected
+/// model metadata, never a request-supplied model or owner.
+pub(crate) fn prepare_semantic_embedding_request_shape<'a, 'r>(
+    fact: VerifiedSearchQuery<'a, 'r>,
+    query: &'r [(&'r str, &'r str)],
+    selected_model: &str,
+) -> Result<userio_core::semantic_embedding_request::SemanticEmbeddingQueryShape, SearchRequestError>
+{
+    let parameters = prepare_semantic_message_parameters(fact, query)?;
+    if !parameters.has_query_terms {
+        return Err(SearchRequestError::UnsupportedScopeOrMode);
+    }
+    let text = first_stripped_search_query(query);
+    userio_core::semantic_embedding_request::single_query_embedding_shape(selected_model, text)
+        .ok_or(SearchRequestError::UnsupportedScopeOrMode)
 }
 
 #[cfg(test)]
@@ -285,6 +449,68 @@ mod tests {
             )
             .err(),
             Some(SearchRequestError::Denied)
+        );
+    }
+
+    #[test]
+    fn opaque_embedding_shape_from_exact_first_query_and_semantic_gate() {
+        let owner = AdmittedOwner::from_admission("fictional-owner").unwrap();
+        let pairs = [
+            ("scope", "message"),
+            ("mode", "semantic"),
+            ("q", "  First Fixture  "),
+            ("q", "ignored"),
+            ("model", "foreign-model"),
+        ];
+        let shape = prepare_semantic_embedding_request_shape(
+            VerifiedSearchQuery {
+                owner: &owner,
+                read: true,
+                decoded_query: &pairs,
+            },
+            &pairs,
+            "Qwen3-Embedding-fixture",
+        )
+        .unwrap();
+        assert!(
+            shape
+                == userio_core::semantic_embedding_request::single_query_embedding_shape(
+                    "Qwen3-Embedding-fixture",
+                    "First Fixture"
+                )
+                .unwrap()
+        );
+        let other = [
+            ("scope", "message"),
+            ("mode", "semantic"),
+            ("q", "different"),
+        ];
+        assert_eq!(
+            prepare_semantic_embedding_request_shape(
+                VerifiedSearchQuery {
+                    owner: &owner,
+                    read: true,
+                    decoded_query: &pairs
+                },
+                &other,
+                "fixture-model"
+            )
+            .err(),
+            Some(SearchRequestError::Denied)
+        );
+        let blank = [("scope", "message"), ("mode", "semantic"), ("q", " ")];
+        assert_eq!(
+            prepare_semantic_embedding_request_shape(
+                VerifiedSearchQuery {
+                    owner: &owner,
+                    read: true,
+                    decoded_query: &blank
+                },
+                &blank,
+                "fixture-model"
+            )
+            .err(),
+            Some(SearchRequestError::UnsupportedScopeOrMode)
         );
     }
 }

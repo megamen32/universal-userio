@@ -27,6 +27,36 @@ fn optional_number(value: &Value) -> Result<Option<f64>, &'static str> {
     if value.is_null() { Ok(None) } else { number(value).map(Some) }
 }
 
+/// Decode only the existing page-count/end DTO before the typed gap decision.
+pub(crate) fn evaluate_gap_page(
+    input: &Value,
+) -> Result<Value, &'static str> {
+    exact(input, &["limit", "received_count", "chunk_count", "end_kind"])
+        .map_err(|_| "invalid_input")?;
+    let count = |key: &str| {
+        input[key]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("invalid_input")
+    };
+    let end = match input["end_kind"].as_str() {
+        Some("missing") => matrix::GapEnd::MissingOrEmpty,
+        Some("stop") => matrix::GapEnd::ExactStop,
+        Some("next") => matrix::GapEnd::Next,
+        _ => return Err("invalid_input"),
+    };
+    match matrix::gap_page_complete(
+        count("limit")?,
+        count("received_count")?,
+        count("chunk_count")?,
+        end,
+    ) {
+        Ok(complete) => Ok(serde_json::json!({"complete": complete})),
+        Err(matrix::GapError::HistoryBatchLimit) => Ok(serde_json::json!({"error": "history_batch_limit"})),
+        Err(_) => Err("invalid_input"),
+    }
+}
+
 fn matrix_event(value: &Value) -> Result<matrix::Event<'_>, &'static str> {
     use matrix::{Event, EventKind, MessageBody, Timestamp};
     exact(value, &["event_id","sender","timestamp_ms","timestamp_invalid","kind","body","original"])?;

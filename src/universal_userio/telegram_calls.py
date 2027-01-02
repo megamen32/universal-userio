@@ -12,6 +12,7 @@ from urllib.parse import quote
 import uuid
 
 from .contracts import InboxMessage
+from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
 from .matrix_calls import _close_claim, _generation_proof, _read_claim, _sync_claim
 from .telegram_call_relay import DEFAULT_CONTROL_SOCKET, PREFIX
 from .telegram_terminal_receipt import (DISCARD_RECEIPT, relay_call_peer,
@@ -49,7 +50,7 @@ def record_call_error(record, event):
         record['warning'] = str(event.get('reason') or 'voice_recognition_incomplete')[:80]
     else:
         record['error'] = str(event.get('reason') or 'voice_transport_error')[:80]
-        if record['status'] != 'unknown':
+        if record['status'] not in {'unknown','completed','unanswered'}:
             record['status'] = 'failed'
 
 
@@ -59,6 +60,56 @@ def relay_request_id(worker_id):
     if not isinstance(worker_id,str) or not re.fullmatch(r'[1-9][0-9]{0,18}',worker_id):
         raise ValueError('invalid worker request counter')
     return 'rpc-'+worker_id.zfill(8)
+
+
+def _worker_dial_action(evaluate, attempted, stopping, terminal):
+    if evaluate is None:  # explicit Python rollback, REMOVE_AFTER 2027-03-07
+        return 'duplicate' if attempted else 'refuse' if stopping or terminal else 'allow'
+    result = evaluate_result(evaluate, 'telegram.plan_worker_dial', {'attempted':attempted,'stopping':stopping,'terminal':terminal})
+    if (type(result) is not dict or set(result) != {'action'}
+            or result['action'] not in {'allow','duplicate','refuse'}
+            or result['action'] == 'allow' and (attempted or stopping or terminal)
+            or result['action'] == 'duplicate' and not attempted):
+        raise CoreBindingError()
+    return result['action']
+
+
+def _legacy_worker_lifecycle(status, answered, kind, rpc_attempted):
+    if kind == 'disconnect':
+        return dict(status=('unknown' if rpc_attempted else 'failed') if status in {'accepted','ringing','active'} else status, answered=answered)
+    if kind == 'ended':
+        if status in {'completed','unanswered','unknown'}:
+            return None
+        return dict(status='completed' if answered else 'unanswered', answered=answered)
+    if status not in {'accepted','ringing','active'} or status == 'active' and kind == 'prepared':
+        return None
+    return dict(status='ringing' if kind == 'prepared' else 'active', answered=answered or kind != 'prepared')
+
+
+def _worker_lifecycle(evaluate, record, kind, rpc_attempted):
+    status, answered = record['status'], record['answered']
+    if evaluate is None:  # explicit Python rollback, REMOVE_AFTER 2027-03-07
+        return _legacy_worker_lifecycle(status, answered, kind, rpc_attempted)
+    result = evaluate_result(evaluate, 'telegram.worker_lifecycle', {'status':status,'answered':answered,'kind':kind,'rpc_attempted':rpc_attempted})
+    if (type(result) is not dict or set(result) != {'action','status','answered'}
+            or result['action'] not in {'apply','ignore'} or type(result['answered']) is not bool):
+        raise CoreBindingError()
+    state, new_answer = result['status'],result['answered']
+    if result['action'] == 'ignore':
+        if kind == 'disconnect' or state != status or new_answer is not answered:
+            raise CoreBindingError()
+        return None
+    if kind == 'disconnect':
+        expected = ('unknown' if rpc_attempted else 'failed') if status in {'accepted','ringing','active'} else status
+        if state != expected or new_answer is not answered:
+            raise CoreBindingError()
+    elif kind == 'ended':
+        if (status in {'completed','unanswered','unknown'} or state != ('completed' if answered else 'unanswered') or new_answer is not answered):
+            raise CoreBindingError()
+    elif (status not in {'accepted','ringing','active'} or status == 'active' and kind == 'prepared'
+            or state != ('ringing' if kind == 'prepared' else 'active') or new_answer is not (answered or kind != 'prepared')):
+        raise CoreBindingError()
+    return dict(status=state, answered=new_answer)
 
 
 class TelegramCalls:
@@ -128,6 +179,10 @@ class TelegramCalls:
                 self.validate_generation(generation, proof)
             except OSError:
                 record.pop('relay_terminal_missed',None)
+        else:
+            # Never pass an unverified receipt to a later policy read. It
+            # did not cross this generation-bound durability check.
+            record.pop('relay_terminal_missed',None)
         if record['status'] in ('accepted','ringing','active') and call_id not in self.active:
             record['status'] = 'unknown'
         return record
@@ -230,12 +285,20 @@ class TelegramCalls:
             if _fence_generation is not None:
                 record.update(store_generation=_fence_generation, request_id=request_id)
             self._save(record)
+            # Ordinary and fenced admissions share the no-redial contract:
+            # the directory entry must survive a crash before dispatch.
+            _sync_claim(folder)
             if _fence_generation is not None:
-                _sync_claim(folder)
                 self.validate_generation(_fence_generation, proof)
             stop=threading.Event(); self.active[call_id]=stop
-            threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
-                             name='userio-telegram-call').start()
+            try:
+                threading.Thread(target=self._run,args=(record,provider,stop),daemon=True,
+                                 name='userio-telegram-call').start()
+            except Exception:
+                # The durable claim stays in place. A replay sees unknown,
+                # not an active ghost or a fresh request to call again.
+                self.active.pop(call_id,None)
+                raise
             return record.copy()
 
     def _emit(self, record, body, direction='system', suffix='status'):
@@ -250,16 +313,21 @@ class TelegramCalls:
         try: asyncio.run(self._call(record,provider,stop))
         except Exception as error:
             if record['status'] not in {'completed','unanswered','unknown'}:
-                record['status']='failed'
+                record['status']='unknown' if isinstance(error, CoreBindingError) else 'failed'
             record['error']=type(error).__name__
             self._emit(record,'Не удалось завершить Telegram-звонок. Повторный звонок автоматически не выполняется.',suffix='error')
         finally:
-            self._save(record)
-            with self.lock: self.active.pop(record['call_id'],None)
+            # A failed terminal save retains the last durable receipt but
+            # cannot leave the finished worker registered as active.
+            try:
+                self._save(record)
+            finally:
+                with self.lock: self.active.pop(record['call_id'],None)
 
     # REMOVE_AFTER 2027-02-28: retire direct Python Telegram relay-call orchestration behind a registered call adapter;
     # preserve one account/session owner, stable admission and no redial after unknown.
     async def _call(self, record, provider, stop):
+        evaluate = configured_read_evaluator()
         path=PREFIX+quote(record['admission_id'],safe='')
         async def relay(method,suffix,payload=None):
             return await asyncio.to_thread(provider._request,method,path+suffix,payload)
@@ -287,12 +355,20 @@ class TelegramCalls:
                 writer.write(json.dumps(frame,ensure_ascii=False).encode()+b'\n'); await writer.drain()
             await send({'action':'telegram_transport','call':call})
             async def handle_rpc(event):
-                nonlocal rpc_attempted,rpc_uncertain,original_peer,discard_proof,answer_observed,discard_attempted
+                nonlocal rpc_attempted,rpc_uncertain,original_peer,discard_proof,answer_observed,discard_attempted,worker_error
                 method=event['method']
-                if method=='phone.requestCall' and (hangup_sent or stop.is_set()):
-                    await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
-                    return
-                if method=='phone.requestCall': rpc_attempted=True
+                if method=='phone.requestCall':
+                    try:
+                        action = _worker_dial_action(evaluate, rpc_attempted, hangup_sent or stop.is_set(), record['status'] in {'completed','unanswered','unknown','failed'})
+                    except (ValueError,TypeError):
+                        worker_error=True
+                        action='refuse'
+                    if action!='allow' or hangup_sent or stop.is_set():
+                        if rpc_attempted:
+                            rpc_uncertain=True
+                        await send({'type':'rpc_result','request_id':event['request_id'],'error':True})
+                        return
+                    rpc_attempted=True
                 try:
                     rpc_id=relay_request_id(event['request_id'])
                     params=event['params']
@@ -354,22 +430,34 @@ class TelegramCalls:
                             if task.done(): rpc_tasks.remove(task); task.result()
                         rpc_tasks.add(asyncio.create_task(handle_rpc(event)))
                         continue
-                    if event.get('callId'): record['voice_call_id']=str(uuid.UUID(event['callId']))
-                    if kind=='prepared': record['status']='ringing'; self._emit(record,'ИИ-секретарь звонит через Telegram',suffix='ringing')
-                    elif kind in {'connected','active'}:
-                        record['status']='active'; record['answered']=True
-                        answer_observed=True
+                    if event.get('callId'):
+                        voice_id=str(uuid.UUID(event['callId']))
+                        if record.get('voice_call_id') not in (None,voice_id):
+                            worker_error=True
+                            continue
+                        record['voice_call_id']=voice_id
+                    # Explicit IDs stay bound; legacy unanswered may omit ID on this admitted stream.
+                    if kind in {'prepared','connected','active','ended'}:
+                        if kind in {'connected','active'}:
+                            answer_observed=True
+                        if kind=='ended':
+                            ended_events+=1
+                            if event.get('reason')=='unanswered' and record['answered'] is False:
+                                normal_unanswered+=1
+                        elif record['status'] in {'completed','unanswered'}:
+                            worker_error=True
+                        update=_worker_lifecycle(evaluate,record,kind,rpc_attempted)
+                        if update is None:
+                            continue
+                        record.update(update)
+                        if kind=='prepared':
+                            self._emit(record,'ИИ-секретарь звонит через Telegram',suffix='ringing')
                     elif kind=='transcript_final':
                         text=str(event.get('text') or '').strip(); remote=event.get('speaker')=='remote'
                         if text:
                             transcripts['caller' if remote else 'assistant'].append(text); turns+=1
                             self._emit(record,('Собеседник: ' if remote else 'ИИ: ')+text,
                                        'incoming' if remote else 'outgoing',suffix='turn-'+str(turns))
-                    elif kind=='ended':
-                        ended_events+=1
-                        if event.get('reason')=='unanswered' and record['answered'] is False:
-                            normal_unanswered+=1
-                        record['status']='completed' if record['answered'] else 'unanswered'
                     elif kind=='error':
                         worker_error=True
                         record_call_error(record, event)
@@ -418,8 +506,7 @@ class TelegramCalls:
                 await send({'type':'hangup'})
                 await asyncio.wait_for(consumer,timeout=70)
             else: await consumer
-            if record['status'] in {'accepted','ringing','active'}:
-                record['status']='unknown' if rpc_attempted else 'failed'
+            record.update(_worker_lifecycle(evaluate,record,'disconnect',rpc_attempted))
             if record.get('voice_call_id'):
                 from .call_audio import ARCHIVE
                 folder=ARCHIVE/record['voice_call_id']

@@ -75,14 +75,22 @@ def test_legacy_cookie_and_session_join_on_fictional_memory_store():
         store.close()
 
 
-def test_projection_has_no_production_constructor_or_admission():
+def test_projection_constructor_remains_private_and_not_admission():
     source = (ROOT / "rust/userio-read-store/src/web_session_projection.rs").read_text()
     production = source.split("#[cfg(test)]", 1)[0]
-    assert "VerifiedWebSessionMatch {" not in production
     assert "pub(crate) struct VerifiedWebSessionMatch" in production
     assert "pub(crate) user_id:" not in production
     assert "row.expires_at <= observed_at" in production
-    assert "ReadStore::" not in production
+    assert production.count("VerifiedWebSessionMatch {") == 1
+    lookup = production.split("fn lookup_session(", 1)[1]
+    assert lookup.index('connection.is_readonly("main")?') < lookup.index("VerifiedWebSessionMatch {")
+    assert lookup.index("s.expires_at>?") < lookup.index("VerifiedWebSessionMatch {")
+    assert lookup.index("rows.next()?.is_some()") < lookup.index("VerifiedWebSessionMatch {")
+    assert "pub(crate) fn observe_web_session(&self" in production
+    assert "observe_session(&self.connection, headers, now)" in production
+    code = "\n".join(line for line in production.splitlines() if not line.lstrip().startswith("//"))
+    assert "pub fn observe_web_session" not in code
+    assert "AdmittedOwner" not in code and "VerifiedReadAdmission" not in code
     assert "AdmittedOwner::" not in production
     assert "WebSessionProjection::Unavailable" in production
 

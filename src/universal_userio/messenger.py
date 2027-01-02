@@ -15,7 +15,6 @@ import uuid
 from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
 from .channels.core import AdapterNotSupported
-from .poll_history_storage import project_retained_poll, read_polls
 from .source_projection import canonical_author, canonical_source
 from .rust_core_binding import store_read_evaluator
 
@@ -423,6 +422,10 @@ class Messenger:
             result = registry.history(self.user, account_ref, {'conversation_id': conv['id'],
                                                                 'limit': limit, 'cursor': cursor})
             if result is not None:
+                if conv['source']=='telegram':
+                    from .poll_history_storage import attach_retained_polls
+                    result = {**result, 'messages':attach_retained_polls(
+                        self.store,self.user,account_ref,conv,result['messages'])}
                 return result
         return self._stored_history(account_ref, conv, limit=limit, cursor=cursor)
 
@@ -446,15 +449,15 @@ class Messenger:
                 'AND deleted_at IS NULL'+where+' ORDER BY received_at DESC,rowid DESC LIMIT ?',
                 [*values,limit+1]).fetchall()
             page = rows[:limit]
-            retained = read_polls(self.store._connection, self.user, conv, [row['message_id'] for row in page])
-        messages = [self._project(conv, dict(row), read_projection=True) for row in reversed(page)]
-        if retained:
-            messages = [project_retained_poll(item, retained) for item in messages]
         next_cursor = ''
         if len(rows)>limit:
             last = page[-1]
             next_cursor = base64.urlsafe_b64encode(canonical({'account_ref':account_ref,
                 'conversation_id':conv['id'], 'at':last['received_at'], 'rowid':last['_rowid']})).decode()
+        messages = [self._project(conv,dict(row),read_projection=True) for row in reversed(page)]
+        if conv['source']=='telegram':
+            from .poll_history_storage import attach_retained_polls
+            messages = attach_retained_polls(self.store,self.user,account_ref,conv,messages)
         return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
                 'messages':messages,
                 'next_cursor':next_cursor,'partial':True,'fresh':False,'mode':'stored',

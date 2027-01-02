@@ -183,28 +183,53 @@ pub(crate) enum GapError {
     UnexpectedPage,
 }
 
-pub(crate) struct Gap<'a, T> {
-    next: Option<&'a str>,
-    stop: &'a str,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GapEnd {
+    MissingOrEmpty,
+    ExactStop,
+    Next,
+}
+
+/// One already received page's pure continuation decision. Counts include
+/// raw omitted slots; the caller retains cursor bytes, room/account scope,
+/// current call budget and all provider/storage effects.
+pub(crate) fn gap_page_complete(
     raw_limit: usize,
-    seen: HashSet<&'a str>,
+    received_count: usize,
+    chunk_count: usize,
+    end: GapEnd,
+) -> Result<bool, GapError> {
+    if received_count
+        .checked_add(chunk_count)
+        .is_none_or(|total| total > raw_limit)
+    {
+        return Err(GapError::HistoryBatchLimit);
+    }
+    Ok(end != GapEnd::Next)
+}
+
+pub(crate) struct Gap<T> {
+    next: Option<String>,
+    stop: String,
+    raw_limit: usize,
+    seen: HashSet<String>,
     events: Vec<T>,
     awaiting: bool,
     failed: bool,
 }
 
-impl<'a, T> Gap<'a, T> {
+impl<T> Gap<T> {
     pub(crate) fn begin(
-        start: Option<&'a str>,
-        stop: &'a str,
+        start: Option<&str>,
+        stop: &str,
         raw_limit: usize,
     ) -> Result<Self, GapError> {
         let start = start
             .filter(|cursor| !cursor.is_empty())
             .ok_or(GapError::MissingStart)?;
         Ok(Self {
-            next: Some(start),
-            stop,
+            next: Some(start.to_owned()),
+            stop: stop.to_owned(),
             raw_limit,
             seen: HashSet::new(),
             events: Vec::new(),
@@ -219,15 +244,15 @@ impl<'a, T> Gap<'a, T> {
         &mut self,
         shared_calls: &mut usize,
         before_deadline: bool,
-    ) -> Result<Option<GapRequest<'a>>, GapError> {
+    ) -> Result<Option<GapRequest<'_>>, GapError> {
         if self.failed || self.awaiting {
             self.failed = true;
             return Err(GapError::UnexpectedPage);
         }
-        let Some(from) = self.next else {
+        let Some(from) = self.next.as_deref() else {
             return Ok(None);
         };
-        if *shared_calls >= 64 || !before_deadline || !self.seen.insert(from) {
+        if *shared_calls >= 64 || !before_deadline || !self.seen.insert(from.to_owned()) {
             self.failed = true;
             return Err(GapError::CatchUpBudget);
         }
@@ -235,28 +260,45 @@ impl<'a, T> Gap<'a, T> {
         self.awaiting = true;
         Ok(Some(GapRequest {
             from,
-            to: self.stop,
+            to: &self.stop,
             limit: self.raw_limit.clamp(1, 100),
             direction: "b",
             filter_event_type: "m.room.message",
         }))
     }
 
-    pub(crate) fn accept(&mut self, page: GapPage<'a, T>) -> Result<(), GapError> {
+    pub(crate) fn accept(&mut self, page: GapPage<'_, T>) -> Result<(), GapError> {
         if self.failed || !self.awaiting {
             self.failed = true;
             return Err(GapError::UnexpectedPage);
         }
-        if page.chunk.len() > self.raw_limit.saturating_sub(self.events.len()) {
-            self.failed = true;
-            return Err(GapError::HistoryBatchLimit);
-        }
+        let end = match page.end {
+            None | Some("") => GapEnd::MissingOrEmpty,
+            Some(end) if end == self.stop.as_str() => GapEnd::ExactStop,
+            Some(_) => GapEnd::Next,
+        };
+        let complete =
+            match gap_page_complete(self.raw_limit, self.events.len(), page.chunk.len(), end) {
+                Ok(complete) => complete,
+                Err(error) => {
+                    self.failed = true;
+                    return Err(error);
+                }
+            };
         self.events.extend(page.chunk);
         self.awaiting = false;
         // A filtered empty chunk can still have another page. Stop only at
         // the exact prior sync bound or a missing/empty provider end.
-        self.next = page.end.filter(|end| !end.is_empty() && *end != self.stop);
+        self.next = if complete {
+            None
+        } else {
+            page.end.map(str::to_owned)
+        };
         Ok(())
+    }
+
+    pub(crate) fn is_complete(&self) -> bool {
+        !self.failed && !self.awaiting && self.next.is_none()
     }
 
     /// Provider pages use backward order; only a terminal state can expose

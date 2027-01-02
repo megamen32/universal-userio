@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import NamedTuple
+from universal_userio.voice.agentcall_speech_pcm import resample_speech_pcm
 
 AUDIO, MATRIX_AUDIO, HANGUP, CALL_ID = 0x10, 0x16, 0x00, 0x01
 ANSWER_SECONDS = 15
@@ -198,7 +199,7 @@ class _CallerPCM:
             return body
         if len(body) != 1920:
             return None
-        converted, self.down = audioop.ratecv(body, 2, 1, self.rate, 8000, self.down)
+        converted, self.down = resample_speech_pcm(body, self.rate, 8000, self.down)
         return converted
 
     def to_caller(self, body):
@@ -209,8 +210,8 @@ class _CallerPCM:
         if self.up is None:
             # Seed one preceding sample so a 20 ms 8 kHz frame yields exactly
             # 20 ms at 48 kHz, including the first frame; keep state thereafter.
-            _, self.up = audioop.ratecv(body[:2], 2, 1, 8000, self.rate, None)
-        converted, self.up = audioop.ratecv(body, 2, 1, 8000, self.rate, self.up)
+            _, self.up = resample_speech_pcm(body[:2], 8000, self.rate, None)
+        converted, self.up = resample_speech_pcm(body, 8000, self.rate, self.up)
         return frame(self.kind, converted)
 
 

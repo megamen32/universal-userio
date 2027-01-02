@@ -1,0 +1,181 @@
+[
+  {
+    "account": "sms-alpha",
+    "after": null,
+    "limit": 1,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [],
+      "head": 9,
+      "next_cursor": 9,
+      "has_more": false,
+      "initialized": true,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-alpha",
+    "after": 0,
+    "limit": 1,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [
+        {
+          "seq": 1,
+          "analysis_eligible": true,
+          "message": {
+            "message_id": "a",
+            "conversation_id": "chat-alpha",
+            "text": "fixture-a"
+          }
+        }
+      ],
+      "head": 9,
+      "next_cursor": 1,
+      "has_more": true,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-alpha",
+    "after": 1,
+    "limit": 2,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [
+        {
+          "seq": 7,
+          "analysis_eligible": true,
+          "message": {
+            "message_id": "g",
+            "conversation_id": "chat-alpha",
+            "text": "fixture-g"
+          }
+        },
+        {
+          "seq": 8,
+          "analysis_eligible": false,
+          "message": {
+            "message_id": "h",
+            "conversation_id": "chat-alpha",
+            "text": "fixture-h"
+          }
+        }
+      ],
+      "head": 9,
+      "next_cursor": 9,
+      "has_more": false,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-alpha",
+    "after": 7,
+    "limit": 1,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [
+        {
+          "seq": 8,
+          "analysis_eligible": false,
+          "message": {
+            "message_id": "h",
+            "conversation_id": "chat-alpha",
+            "text": "fixture-h"
+          }
+        }
+      ],
+      "head": 9,
+      "next_cursor": 9,
+      "has_more": false,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-alpha",
+    "after": 9,
+    "limit": 2,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [],
+      "head": 9,
+      "next_cursor": 9,
+      "has_more": false,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-alpha",
+    "after": 20,
+    "limit": 2,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-alpha",
+      "events": [],
+      "head": 9,
+      "next_cursor": 20,
+      "has_more": false,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-beta",
+    "after": 0,
+    "limit": 1,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-beta",
+      "events": [
+        {
+          "seq": 2,
+          "analysis_eligible": true,
+          "message": {
+            "message_id": "b",
+            "conversation_id": "chat-beta",
+            "text": "fixture-b"
+          }
+        }
+      ],
+      "head": 10,
+      "next_cursor": 2,
+      "has_more": true,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  },
+  {
+    "account": "sms-beta",
+    "after": 2,
+    "limit": 100,
+    "expected": {
+      "schema": "userio.messenger.v1",
+      "account_ref": "sms-beta",
+      "events": [
+        {
+          "seq": 10,
+          "analysis_eligible": true,
+          "message": {
+            "message_id": "j",
+            "conversation_id": "chat-beta",
+            "text": "fixture-j"
+          }
+        }
+      ],
+      "head": 10,
+      "next_cursor": 10,
+      "has_more": false,
+      "initialized": false,
+      "provider_read_acknowledged": false
+    }
+  }
+]

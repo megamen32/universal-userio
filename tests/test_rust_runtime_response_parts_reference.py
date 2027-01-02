@@ -59,3 +59,42 @@ def test_private_runtime_transport_uses_existing_verified_read():
     assert "runtime_parts(" in source
     assert "serve_verified_raw_read(" in source
     assert "complete_without_refusal(raw_target)" in source
+
+
+def test_configured_raw_runtime_release_uses_actual_opened_identity_not_readiness():
+    rust=ROOT / "rust/userio-read-store/src"
+    source=(rust / "read_configured_metadata.rs").read_text()
+    dispatch=(rust / "read_configured_metadata_owner_dispatch.rs").read_text()
+    # The classifier moved to its own module; verify the exported gate
+    # still delegates to that exact module and the admission path uses it.
+    target=(rust / "read_configured_metadata_target.rs").read_text()
+    assert '#[path = "read_configured_metadata_target.rs"]\nmod target;' in source
+    assert '"/v1/runtime" => Some(Self::Runtime)' in target
+    gate=source.split("fn configured_metadata_target_supported",1)[1].split("#[derive",1)[0]
+    assert "target::supported(raw_target)" in gate
+    supported=target.split("fn supported",1)[1].split("fn is_source_upload_status_path",1)[0]
+    assert "ConfiguredMetadataTarget::from_raw(raw_target)" in supported
+    assert "ConfiguredMetadataTarget::Runtime" in supported
+    matches_raw=target.split("fn matches_raw",1)[1].split("fn verified_owner_target",1)[0]
+    assert "Self::Runtime" in matches_raw
+    assert "Self::Runtime => Some(VerifiedOwnerTarget::Runtime)" in target
+    assert "ConfiguredMetadataTarget::from_raw(raw_target).ok_or_else(forbidden)?" in source
+    assert "target.matches_raw(raw_target, &parsed)" in source
+    assert "self.serve_verified(Some(self.bind_verified_request(fact)))" in dispatch
+    downstream=(rust / "private_read_service.rs").read_text()
+    assert "Some(self.opened.runtime_identity())" in downstream
+    startup=(ROOT / "rust/userio-native-server/src/read_store_startup.rs").read_text()
+    assert "return unavailable_readiness();" in startup
+
+
+def test_actual_raw_runtime_receiver_reuses_typed_release_wire_encoder():
+    listener=(ROOT / "rust/userio-native-server/src/configured_raw_listener.rs").read_text()
+    serve=listener.split("fn serve_one",1)[1].split("pub(super) fn run",1)[0]
+    assert '"/v1/runtime"' in serve
+    assert "raw_runtime_response(reply)" in serve
+    assert "serve_dispatch_received(request)" in serve
+    assert "runtime_release_wire_body()" in listener
+    assert "application/json; charset=utf-8" in listener
+    assert "Cache-Control: no-store" in listener and "X-Content-Type-Options: nosniff" in listener
+    typed=(ROOT / "rust/userio-read-store/src/read_trusted_startup_composition.rs").read_text()
+    assert "runtime_parts(" in typed

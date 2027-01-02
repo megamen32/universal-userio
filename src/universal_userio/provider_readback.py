@@ -14,6 +14,8 @@ import urllib.request
 import uuid
 from typing import Any, Callable
 
+from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
+
 
 def stable_vk_random_id(user_id: str, account_ref: str, peer_id: str, draft_id: str) -> int:
     key = chr(0).join((user_id, account_ref, peer_id, draft_id))
@@ -106,7 +108,7 @@ def yandex_payload_readback(read: Callable[..., dict], account: dict, *,
 def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
                                 transaction_id: str, body: str,
                                 runner: Callable[..., Any] | None = None,
-                                pages: int = 3) -> str | None:
+                                pages: int = 3, evaluator=None, native_reader=None) -> str | None:
     """GET only, using the connected account's token and Matrix transaction ID."""
     from .channels.matrix import _matrix_open
     if not (homeserver.startswith('https://') or homeserver.startswith(('http://127.0.0.1:', 'http://localhost:'))) or not token or not room_id or not transaction_id:
@@ -130,39 +132,104 @@ def matrix_transaction_readback(homeserver: str, token: str, *, room_id: str,
             raise RuntimeError('Invalid Matrix provider response')
         return value
 
-    who = fetch('account/whoami')
-    sender = who.get('user_id')
-    if not isinstance(sender, str) or not sender.startswith('@'):
-        raise RuntimeError('Matrix account identity unavailable')
-    filt = urllib.parse.quote(json.dumps({'room': {'timeline': {'limit': 1}}}), safe='')
-    sync = fetch('sync?timeout=0&filter=' + filt)
-    cursor = sync.get('next_batch')
-    if not isinstance(cursor, str) or not cursor:
-        return None
-    room = urllib.parse.quote(room_id, safe='')
+    if native_reader is not None and runner is None:
+        try:
+            observation = native_reader(base, token, room_id, transaction_id,
+                                        max(1, min(pages, 3)))
+        except Exception:
+            raise RuntimeError('native Matrix original timeline unavailable') from None
+        if (type(observation) is not dict
+                or set(observation) != {'sender', 'room_id', 'transaction_id', 'events'}
+                or observation['room_id'] != room_id
+                or observation['transaction_id'] != transaction_id
+                or not isinstance(observation['sender'], str)
+                or not observation['sender'].startswith('@')
+                or not isinstance(observation['events'], list)
+                or len(observation['events']) > max(1, min(pages, 3)) * 100):
+            return None
+        sender = observation['sender']
+        chunks = (observation['events'],)
+    else:
+        # REMOVE_AFTER 2027-03-31: explicit Python runtime GET rollback.
+        who = fetch('account/whoami')
+        sender = who.get('user_id')
+        if not isinstance(sender, str) or not sender.startswith('@'):
+            raise RuntimeError('Matrix account identity unavailable')
+        filt = urllib.parse.quote(json.dumps({'room': {'timeline': {'limit': 1}}}), safe='')
+        sync = fetch('sync?timeout=0&filter=' + filt)
+        cursor = sync.get('next_batch')
+        if not isinstance(cursor, str) or not cursor:
+            return None
+        room = urllib.parse.quote(room_id, safe='')
+
+        def legacy_chunks():
+            start = cursor
+            for _ in range(max(1, min(pages, 3))):
+                page = fetch('rooms/' + room + '/messages?from=' +
+                             urllib.parse.quote(start, safe='') + '&dir=b&limit=100')
+                chunk = page.get('chunk')
+                if not isinstance(chunk, list):
+                    raise RuntimeError('Matrix history chunk unavailable')
+                yield chunk
+                start = page.get('end')
+                if len(chunk) < 100 or not isinstance(start, str) or not start:
+                    break
+
+        chunks = legacy_chunks()
     matches: list[str] = []
-    for _ in range(max(1, min(pages, 3))):
-        page = fetch('rooms/' + room + '/messages?from=' +
-                     urllib.parse.quote(cursor, safe='') + '&dir=b&limit=100')
-        chunk = page.get('chunk')
-        if not isinstance(chunk, list):
-            raise RuntimeError('Matrix history chunk unavailable')
+    for chunk in chunks:
         for event in chunk:
             if not isinstance(event, dict):
                 continue
             content = event.get('content') or {}
             unsigned = event.get('unsigned') or {}
             event_id = event.get('event_id')
-            if (event.get('type') == 'm.room.message' and event.get('sender') == sender
-                    and event.get('room_id', room_id) == room_id
-                    and content.get('msgtype') == 'm.text' and content.get('body') == body
-                    and unsigned.get('transaction_id') == transaction_id
-                    and isinstance(event_id, str) and event_id.startswith('$')
-                    and 'm.relates_to' not in content):
+            # REMOVE_AFTER 2027-03-31: keep the exact rollback and final
+            # positive/ambiguity custody fence until native acceptance.
+            if not isinstance(content, dict) or not isinstance(unsigned, dict):
+                continue
+            exact = (event.get('type') == 'm.room.message' and event.get('sender') == sender
+                     and event.get('room_id', room_id) == room_id
+                     and content.get('msgtype') == 'm.text' and content.get('body') == body
+                     and unsigned.get('transaction_id') == transaction_id
+                     and isinstance(event_id, str) and event_id.startswith('$')
+                     and 'm.relates_to' not in content)
+            if evaluator is not None:
+                # The only native inputs are bounded receipt metadata, digests
+                # and comparisons against this already account-scoped GET.
+                def digest(value):
+                    if not isinstance(value, str):
+                        return None
+                    try:
+                        return hashlib.sha256(value.encode()).hexdigest()
+                    except UnicodeError:
+                        return None
+
+                payload = {
+                    'event_type': 'm.room.message' if event.get('type') == 'm.room.message' else None,
+                    'msgtype': 'm.text' if content.get('msgtype') == 'm.text' else None,
+                    'sender_matches': event.get('sender') == sender,
+                    'room_matches': event.get('room_id', room_id) == room_id,
+                    'body_sha256': digest(content.get('body')),
+                    'expected_body_sha256': digest(body),
+                    'transaction_sha256': digest(unsigned.get('transaction_id')),
+                    'expected_transaction_sha256': digest(transaction_id),
+                    'relation_absent': 'm.relates_to' not in content,
+                    'event_id': event_id if isinstance(event_id, str)
+                        and re.fullmatch(r'\$[!-~]{0,1023}', event_id) else None,
+                }
+                try:
+                    result = evaluate_result(evaluator, 'matrix.validate_original_readback', payload)
+                except CoreBindingError:
+                    return None
+                if (type(result) is not dict or set(result) != {'event_id'}
+                        or result['event_id'] != (event_id if exact else None)
+                        or (exact and payload['event_id'] is None)):
+                    # Do not silently drop a candidate: that could hide a
+                    # conflicting second receipt on another event or page.
+                    return None
+            if exact:
                 matches.append('matrix:' + event_id)
-        cursor = page.get('end')
-        if len(chunk) < 100 or not isinstance(cursor, str) or not cursor:
-            break
     return _unique_provider_id(matches)
 
 
@@ -223,6 +290,46 @@ def max_client_id_readback(client: Any, *, peer_id: str,
         cursor = oldest
     return _unique_provider_id(matches)
 
+
+
+def _whatsapp_original_message_id(state, body_sha256, evaluator):
+    if evaluator is not None:
+        # The existing caller has bound the durable journal observation to the
+        # exact owner/account/peer/attempt. Do not send raw body, reply id,
+        # opaque fields, credential or provider response to the pure ABI.
+        status = state.get('state')
+        observed_hash = state.get('body_sha256')
+        message_id = state.get('message_id')
+        payload = {
+            'state': status if isinstance(status, str) and status in {
+                'sent','pending','unknown','not_submitted'} else None,
+            'expected_body_sha256': body_sha256,
+            'observed_body_sha256': observed_hash if isinstance(observed_hash,str)
+                and re.fullmatch(r'[0-9a-f]{64}', observed_hash) else None,
+            'reply_absent': state.get('reply_id') == '',
+            'message_id': message_id if isinstance(message_id,str)
+                and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',message_id) else None,
+        }
+        try:
+            result = evaluate_result(evaluator, 'whatsapp.validate_original_readback', payload)
+        except CoreBindingError:
+            return None
+        if (type(result) is not dict or set(result) != {'message_id'}
+                or not isinstance(result['message_id'], str)
+                or result['message_id'] != message_id):
+            return None
+        # A local positive answer cannot replace the exact original payload
+        # observation or invent an identity. Keep this final custody fence.
+    # REMOVE_AFTER 2027-03-31: retain the Python rollback and independent
+    # positive evidence check until the compiled native readback is accepted.
+    if state.get('state') != 'sent':
+        return None
+    if state.get('body_sha256') != body_sha256 or state.get('reply_id') != '':
+        return None
+    message_id = state.get('message_id')
+    if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}',message_id):
+        return None
+    return message_id
 
 
 def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
@@ -323,9 +430,10 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
             return None
         claim = service._store.draft_delivery_state(draft.id, user_id=user_id)
         binding = (claim.get('evidence') or {}).get('whatsapp_connector_claim')
+        body_sha256 = hashlib.sha256(draft.body.encode()).hexdigest()
         if binding is not None:
             expected = {'version':1, 'attempt_id':f"{draft.id}:{claim['generation']}", 'account_ref':account_ref,
-                        'peer_id':peer, 'body_sha256':hashlib.sha256(draft.body.encode()).hexdigest(), 'generation':claim['generation']}
+                        'peer_id':peer, 'body_sha256':body_sha256, 'generation':claim['generation']}
             if binding != expected:
                 return None
         attempt_id = binding['attempt_id'] if binding else draft.id
@@ -337,15 +445,7 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
                 ('attempt_id', attempt_id), ('account_ref', account_ref),
                 ('chat_id', peer))):
             raise RuntimeError('WhatsApp original journal identity conflict')
-        if state.get('state') != 'sent':
-            return None
-        if (state.get('body_sha256') != hashlib.sha256(draft.body.encode()).hexdigest()
-                or state.get('reply_id') != ''):
-            return None
-        message_id = state.get('message_id')
-        if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', message_id):
-            return None
-        return message_id
+        return _whatsapp_original_message_id(state, body_sha256, store_read_evaluator(service._store))
     if source == 'max':
         claim = service._store.draft_delivery_state(draft.id, user_id=user_id)
         native = (claim.get('evidence') or {}).get('native_claim')
@@ -415,8 +515,12 @@ def original_provider_receipt(service: Any, draft: Any, conversation: dict, *,
         secret = ConnectorSecrets().load(reference, user_id=user_id, provider='matrix')
         if secret.get('account_id') != account_ref or secret.get('user_id') != user_id:
             return None
+        from .rust_core_binding import native_matrix_original_timeline_reader_for
         txn = 'userio-' + hashlib.sha256(draft.id.encode()).hexdigest()[:32]
+        evaluator = store_read_evaluator(service._store)
         return matrix_transaction_readback(str(secret.get('homeserver') or ''),
             str(secret.get('access_token') or ''), room_id=peer,
-            transaction_id=txn, body=draft.body)
+            transaction_id=txn, body=draft.body,
+            evaluator=evaluator,
+            native_reader=native_matrix_original_timeline_reader_for(evaluator))
     return None

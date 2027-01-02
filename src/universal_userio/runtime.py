@@ -247,7 +247,13 @@ def telegram_outbox_from_env(environment: Mapping[str, str], *, store=None):
         from .adapters import TelegramQrHttpOutbox
 
         token = environment.get("USERIO_TELEGRAM_QR_TOKEN", "").strip() or environment.get("USERIO_API_TOKEN", "")
-        return TelegramQrHttpOutbox(qr_url, token)
+        from .rust_core_binding import (
+            native_telegram_source_reply_sender_for, native_telegram_reconcile_for, store_read_evaluator,
+        )
+        evaluator = store_read_evaluator(store)
+        return TelegramQrHttpOutbox(qr_url, token,
+            native_source_reply_sender=native_telegram_source_reply_sender_for(evaluator),
+            native_reconcile=native_telegram_reconcile_for(evaluator))
     return live_telegram_outbox_from_env(environment)
 
 
@@ -265,7 +271,14 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
     sms_url, sms_token = environment.get("USERIO_SMS_GATEWAY_URL", "").strip(), environment.get("USERIO_SMS_GATEWAY_TOKEN", "").strip()
     if bool(sms_url) != bool(sms_token):
         raise ValueError("USERIO_SMS_GATEWAY_URL and USERIO_SMS_GATEWAY_TOKEN must be set together")
-    gateway = AndroidSmsGatewayClient(sms_url, sms_token) if sms_url else None
+    from .rust_core_binding import (
+        native_sms_original_status_reader_for, native_whatsapp_original_status_reader_for,
+        native_sms_text_sender_for, native_whatsapp_text_sender_for, store_read_evaluator,
+    )
+    gateway = (AndroidSmsGatewayClient(sms_url, sms_token,
+        original_status_reader=native_sms_original_status_reader_for(store_read_evaluator(store)),
+        native_sender=native_sms_text_sender_for(store_read_evaluator(store)))
+        if sms_url else None)
     enroll_configured_legacy_accounts(store, environment, sms_gateway=gateway)
     sms_user_id = environment.get("USERIO_SMS_USER_ID", store.default_user_id).strip()
     sms_manual_approve = environment.get("USERIO_SMS_MANUAL_APPROVE_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -285,7 +298,10 @@ def build_service(environment: Mapping[str, str] | None = None) -> UserIOService
         )
     telegram_outbox = telegram_outbox_from_env(environment, store=store)
     whatsapp_bridge_url = environment.get("USERIO_WHATSAPP_BRIDGE_URL", "").strip()
-    whatsapp_outbox = WhatsAppBridgeClient(whatsapp_bridge_url) if whatsapp_bridge_url else None
+    whatsapp_outbox = (WhatsAppBridgeClient(whatsapp_bridge_url,
+        original_status_reader=native_whatsapp_original_status_reader_for(store_read_evaluator(store)),
+        original_text_sender=native_whatsapp_text_sender_for(store_read_evaluator(store)))
+        if whatsapp_bridge_url else None)
     notify_chat = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT", "").strip()
     notify_chat_id = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_CHAT_ID", "").strip()
     notify_account_ref = environment.get("USERIO_DRAFT_NOTIFY_TELEGRAM_ACCOUNT_REF", "").strip()

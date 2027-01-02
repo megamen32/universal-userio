@@ -67,11 +67,13 @@ class WhatsAppBridgeClient:
     def __init__(
         self, base_url: str = DEFAULT_BRIDGE_URL, *, timeout: float = 30.0,
         runner: Any = urllib.request.urlopen,
-        token: str | None = None,
+        token: str | None = None, original_status_reader=None, original_text_sender=None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._runner = runner
+        self._original_status_reader = original_status_reader
+        self._original_text_sender = original_text_sender
         # userio-whatsapp-qr guards its operator API with the shared UserIO
         # bearer token; the hermes bridge ignores the extra header.
         self._token = os.environ.get("USERIO_API_TOKEN", "") if token is None else token
@@ -110,6 +112,20 @@ class WhatsAppBridgeClient:
             if not user_id or not account_ref:
                 raise ValueError("original WhatsApp attempt requires user and account")
             payload["attempt_id"] = attempt_id
+            if self._original_text_sender is not None:
+                # The registered/personal original caller sends only plain text.
+                # Never silently fall back for an uncertain native effect.
+                if reply_to:
+                    raise ValueError("original WhatsApp reply anchor unsupported by native sender")
+                try:
+                    receipt = self._original_text_sender(
+                        self.base_url, self._token, self.timeout,
+                        chat_id, user_id, account_ref, attempt_id, text)
+                except Exception:
+                    raise RuntimeError("native WhatsApp original send unknown") from None
+                if not isinstance(receipt, str) or not receipt.strip():
+                    raise RuntimeError("native WhatsApp original send unknown")
+                return receipt
         if reply_to:
             payload["replyTo"] = reply_to
         result = self._request("POST", "/send", payload)
@@ -130,12 +146,22 @@ class WhatsAppBridgeClient:
             "chat_id": chat_id, "user_id": user_id,
             "account_ref": account_ref, "attempt_id": attempt_id,
         })
-        try:
-            row = self._request("GET", "/send-attempt?" + query)
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
+        if self._original_status_reader is not None:
+            try:
+                row = self._original_status_reader(self.base_url, self._token, self.timeout,
+                    chat_id, user_id, account_ref, attempt_id)
+            except Exception:
+                raise RuntimeError("native WhatsApp original journal unavailable") from None
+            if row is None:
                 return None
-            raise
+        else:
+            # REMOVE_AFTER 2027-03-31: explicit Python runtime rollback.
+            try:
+                row = self._request("GET", "/send-attempt?" + query)
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    return None
+                raise
         if not isinstance(row, dict) or any(row.get(key) != expected for key, expected in (
                 ("attempt_id", attempt_id), ("account_ref", account_ref),
                 ("chat_id", chat_id))):
@@ -206,18 +232,17 @@ class WhatsAppChannel:
 
     async def list_chats(self) -> list[ChatSummary]:
         await self.poll()
+        evaluate = getattr(self, "_projection_evaluator", None)
+        if evaluate is not None:
+            from ..telegram_whatsapp_projection import whatsapp_project_summaries
+            return whatsapp_project_summaries(evaluate, (message.chat_id for message in self._inbox))
         chats: dict[str, ChatSummary] = {}
         for message in self._inbox:
             if message.chat_id and message.chat_id not in chats:
-                evaluate = getattr(self, "_projection_evaluator", None)
-                if evaluate is None:
-                    chats[message.chat_id] = ChatSummary(
-                        id=message.chat_id, title=message.chat_id, username=None,
-                        kind="dm", unread_count=0,
-                    )
-                else:
-                    from ..telegram_whatsapp_projection import whatsapp_project_summary
-                    chats[message.chat_id] = whatsapp_project_summary(evaluate, message.chat_id)
+                chats[message.chat_id] = ChatSummary(
+                    id=message.chat_id, title=message.chat_id, username=None,
+                    kind="dm", unread_count=0,
+                )
         return list(chats.values())
 
     async def read_chat(self, chat: ChatRef, limit: int | None = 100) -> list[ChatMessage]:

@@ -11,6 +11,17 @@ use serde_json::{json, Value};
 pub(crate) mod owner_account_classifier;
 #[path = "owner_account_public_facts.rs"]
 pub(crate) mod owner_account_public_facts;
+// Private existing registered Matrix category observation, not permission.
+#[path = "registered_matrix_account.rs"]
+#[allow(dead_code)]
+pub(crate) mod registered_matrix_account;
+#[path = "registered_native_sms_account.rs"]
+#[allow(dead_code)]
+pub(crate) mod registered_native_sms_account;
+// Configured Telegram account read facts; separate from actual registry entry.
+#[path = "configured_telegram_account_read.rs"]
+#[allow(dead_code)]
+pub(crate) mod configured_telegram_account_read;
 
 /// Existing owner-session admission and capability mask, not a credential.
 /// The legacy endpoint returns visible account metadata even when read is

@@ -30,6 +30,9 @@ class NamedDotRoute(unittest.TestCase):
             "AGENTCALL_DOT_SWITCH": str(self.switch),
             "AGENTCALL_PHONE_DOT_MAP": str(self.mapping),
             "AGENTCALL_OUTBOUND_TARGET": "+" + FIRST,
+            # This fictional controller fixture isolates the Python host route;
+            # native decoder admission is tested separately.
+            "USERIO_CORE_READ_VALIDATION": "python",
         }, clear=True)
         env.start()
         self.addCleanup(env.stop)

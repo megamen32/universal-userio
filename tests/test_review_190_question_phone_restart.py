@@ -1,5 +1,6 @@
 """Review of PR 190: a restart with an incomplete question-phone config still closes old attempts."""
 from types import SimpleNamespace
+import json
 import threading
 
 import pytest
@@ -72,6 +73,18 @@ def test_incomplete_restart_only_closes_unservable_attempts(tmp_path, monkeypatc
         def start(self):
             self.run()
 
+    from universal_userio import question_terminal_receipt
+    original_selector = question_terminal_receipt.select_question_receipt
+    receipt_calls = []
+
+    def selected():
+        build = original_selector()
+        def receipt(intent, call_id, status):
+            receipt_calls.append((intent.attempt_id, call_id, status))
+            return build(intent, call_id, status)
+        return receipt
+
+    monkeypatch.setattr(question_terminal_receipt, "select_question_receipt", selected)
     monkeypatch.setattr(question_phone_gateway, "GatewayAdapter", make_adapter)
     monkeypatch.setattr(question_phone_gateway, "threading", SimpleNamespace(Thread=InlineThread))
     incomplete = {key: value for key, value in FULL.items() if not key.endswith(missing)}
@@ -81,6 +94,13 @@ def test_incomplete_restart_only_closes_unservable_attempts(tmp_path, monkeypatc
     row = route.store.get("att-1")
     if reason is None:
         assert row["status"] == "admitted"
+        assert row["receipt"] is None and receipt_calls == []
     else:
         assert row["status"] == "not_dialled"
         assert row["reason"] == reason
+        assert receipt_calls == [("att-1", row["call_id"], "not_dialled")]
+        receipt = json.loads(row["receipt"])
+        assert receipt["attempt_id"] == "att-1" and receipt["request_id"] == "req-1"
+        assert receipt["actor"] == "owner" and receipt["call_id"] == row["call_id"]
+        assert receipt["state"] == "not_dialled"
+        assert not {"confirmed", "confirmation", "value", "readback"} & receipt.keys()

@@ -11,8 +11,20 @@ pub(crate) enum ConfiguredAuthMatchError {
 }
 
 /// A configured service bearer match, not a principal or permission.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ConfiguredServiceMatch(());
+#[derive(Eq, PartialEq)]
+pub(crate) struct ConfiguredServiceMatch([u8; 32]);
+
+impl std::fmt::Debug for ConfiguredServiceMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConfiguredServiceMatch(..)")
+    }
+}
+
+impl ConfiguredServiceMatch {
+    pub(crate) fn matches_presented_authorization(&self, authorization: &str) -> bool {
+        self.0 == crate::private_token_digest::credential_digest(authorization)
+    }
+}
 
 /// A distinct trusted-proxy match, never a service-account match.
 #[derive(Debug, Eq, PartialEq)]
@@ -41,7 +53,11 @@ pub(crate) fn configured_service_match(
         return Ok(None);
     }
     let expected = format!("Bearer {configured_token}");
-    Ok(compare_ascii(authorization, &expected)?.then_some(ConfiguredServiceMatch(())))
+    Ok(compare_ascii(authorization, &expected)?.then(|| {
+        ConfiguredServiceMatch(crate::private_token_digest::credential_digest(
+            authorization,
+        ))
+    }))
 }
 
 /// Exactly Python's final trusted-proxy branch, after higher stages decline.

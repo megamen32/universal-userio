@@ -11,7 +11,10 @@ import uuid
 import wave
 from urllib.parse import quote
 
-from .rust_core_binding import CoreBindingError, configured_read_evaluator, evaluate_result
+from .rust_core_binding import (
+    CoreBindingError, configured_read_evaluator, evaluate_result,
+    native_archive_header_reader_for,
+)
 
 ARCHIVE = Path('/var/lib/agentcall/recordings')
 TRACKS = {'caller': 'Собеседник', 'assistant': 'Телефон'}
@@ -39,30 +42,73 @@ def _python_pcm_bytes(payload):
     return payload["frames"] * 2
 
 
-def _pcm_bytes_for_wave(audio, initial_size, manifest_rate=None):
-    # Only bounded numeric metadata reaches the pure core; never a path, PCM,
-    # transcript, tenant identity, or a receipt that could imply ownership.
-    payload = {"initial_file_bytes": initial_size,
-               "channels": audio.getnchannels(), "sample_width": audio.getsampwidth(),
-               "sample_rate": audio.getframerate(), "frames": audio.getnframes(),
-               "manifest_rate": manifest_rate}
+def _track_pcm_bytes(path, manifest_rate=None):
+    """Read only one bounded WAV header from the already selected track fd."""
     try:
         evaluate = _archive_read_evaluator()
     except (RuntimeError, ValueError):
         raise CoreBindingError() from None
-    if evaluate is None:
-        return _python_pcm_bytes(payload)
-    result = evaluate_result(evaluate, "archive.wav_track", payload)
-    if (type(result) is not dict or set(result) != {"valid", "frames", "pcm_bytes"}
-            or type(result["valid"]) is not bool
-            or type(result["frames"]) is not int or type(result["pcm_bytes"]) is not int):
-        raise CoreBindingError()
-    if not result["valid"]:
-        return None
-    if (result["frames"] != payload["frames"] or result["pcm_bytes"] != result["frames"] * 2
-            or result["pcm_bytes"] < 0):
-        raise CoreBindingError()
-    return result["pcm_bytes"]
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        held_directory = os.fstat(directory)
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb', buffering=0) as stream:
+            before = os.fstat(stream.fileno())
+            maximum = MAX_RECORDING_PCM_BYTES if manifest_rate is None else manifest_rate * 2 * 7200
+            if not stat.S_ISREG(before.st_mode) or not 44 <= before.st_size <= 44 + maximum:
+                return None
+            if evaluate is None:  # explicit Python rollback
+                with wave.open(stream) as audio:
+                    pcm_bytes = _python_pcm_bytes({
+                        "initial_file_bytes": before.st_size,
+                        "channels": audio.getnchannels(), "sample_width": audio.getsampwidth(),
+                        "sample_rate": audio.getframerate(), "frames": audio.getnframes(),
+                        "manifest_rate": manifest_rate,
+                    })
+            else:
+                reader = native_archive_header_reader_for(evaluate)
+                if reader is not None:
+                    # Same already-open regular descriptor. Native read never
+                    # receives a path; outer directory/name rechecks stay here.
+                    try:
+                        result = reader(stream, manifest_rate)
+                    except Exception:
+                        raise CoreBindingError() from None
+                else:
+                    # Explicitly injected test evaluators retain their byte ABI.
+                    # A genuine extension must have the companion above.
+                    header = stream.read(44)
+                    if len(header) != 44:
+                        return None
+                    result = evaluate_result(evaluate, "archive.decode_wav_header", {
+                        "header": list(header), "initial_file_bytes": before.st_size,
+                        "manifest_rate": manifest_rate,
+                    })
+                if (type(result) is not dict or set(result) != {"valid", "frames", "pcm_bytes"}
+                        or type(result["valid"]) is not bool
+                        or type(result["frames"]) is not int or type(result["pcm_bytes"]) is not int):
+                    raise CoreBindingError()
+                if not result["valid"]:
+                    return None
+                pcm_bytes = result["pcm_bytes"]
+                if pcm_bytes < 0 or pcm_bytes != result["frames"] * 2:
+                    raise CoreBindingError()
+            after = os.fstat(stream.fileno())
+            named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            visible_directory = path.parent.stat(follow_symlinks=False)
+            if (pcm_bytes is None or before.st_size != 44 + pcm_bytes
+                    or not stat.S_ISDIR(visible_directory.st_mode)
+                    or (held_directory.st_dev, held_directory.st_ino)
+                    != (visible_directory.st_dev, visible_directory.st_ino)
+                    or not stat.S_ISREG(named.st_mode)
+                    or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                    or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                    != (named.st_dev, named.st_ino, named.st_size, named.st_mtime_ns)):
+                return None
+            return pcm_bytes
+    finally:
+        os.close(directory)
 
 
 def recording_host():
@@ -86,14 +132,7 @@ def recorded_track_bytes(call_id, track='caller', root=None):
         path = folder / (track + '.wav')
         if folder.is_symlink() or path.is_symlink():
             return 0
-        metadata = path.stat()
-        if not stat.S_ISREG(metadata.st_mode) or not 44 <= metadata.st_size <= 44 + MAX_RECORDING_PCM_BYTES:
-            return 0
-        with wave.open(str(path)) as audio:
-            pcm_bytes = _pcm_bytes_for_wave(audio, metadata.st_size)
-        if pcm_bytes is None or metadata.st_size != 44 + pcm_bytes:
-            return 0
-        return pcm_bytes
+        return _track_pcm_bytes(path) or 0
     except (OSError, ValueError, TypeError, wave.Error):
         return 0
 
@@ -230,12 +269,8 @@ def _recording(conversation, message, root=None):
             path = folder / (name + '.wav')
             if path.is_symlink():
                 return None
-            initial_size = path.stat().st_size
-            if not 44 <= initial_size <= 44 + rate * 2 * 7200:
-                return None
-            with wave.open(str(path)) as audio:
-                pcm_bytes = _pcm_bytes_for_wave(audio, initial_size, rate)
-            if pcm_bytes is None or path.stat().st_size != 44 + pcm_bytes:
+            pcm_bytes = _track_pcm_bytes(path, rate)
+            if pcm_bytes is None:
                 return None
             count = pcm_bytes // 2
             frames.append(count)

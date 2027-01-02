@@ -20,7 +20,6 @@ from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
-from .poll_history_storage import read_polls, write_polls
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 from .contracts import ConversationPolicy, InboxMessage, ReplyDraft, UserPrincipal
 
@@ -3027,10 +3026,12 @@ class SQLiteUserIOStore:
         return inserted
 
     def ingest_history_page(self, messages, *, conversation, user_id, account_ref,
-                            poll_observed_at=None, poll_observations=()):
+                            poll_observations=None, poll_evaluator=None):
         """Commit a validated reconciliation page as one passive transaction."""
         with self._lock, self._connection:
-            if poll_observations and not self._connection.in_transaction:
+            # An entirely duplicate page can perform no message DML. Polls
+            # still need one transaction before reading their scoped rows.
+            if poll_observations is not None and not self._connection.in_transaction:
                 self._connection.execute("BEGIN IMMEDIATE")
             for message in messages:
                 existing = self._connection.execute(
@@ -3045,29 +3046,10 @@ class SQLiteUserIOStore:
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
                         message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
-            if poll_observed_at is not None:
-                # ingest() hydrates a preexisting legacy Telegram row under its
-                # unprefixed ID. Resolve observations against this exact scope.
-                resolved_observations = []
-                resolved_ids = {}
-                for message in messages:
-                    message_id = message.message_id
-                    if message.source == 'telegram' and account_ref and message_id.startswith(f"{account_ref}|"):
-                        legacy_id = message_id[len(account_ref) + 1:]
-                        legacy = self._connection.execute(
-                            "SELECT 1 FROM messages WHERE user_id=? AND source='telegram' AND message_id=? AND conversation_id=?",
-                            (user_id, legacy_id, conversation['id'])).fetchone()
-                        if legacy is not None:
-                            message_id = legacy_id
-                    resolved_ids[message.message_id] = message_id
-                for mid, provider_id, message_at, aggregate in poll_observations:
-                    resolved_observations.append((resolved_ids.get(mid, mid), provider_id, message_at, aggregate))
-                if resolved_observations:
-                    write_polls(self._connection, user_id, conversation, poll_observed_at, resolved_observations)
-                retained = read_polls(self._connection, user_id, conversation, list(resolved_ids.values()))
-                # The fresh page still carries the connector's message IDs.
-                return {requested_id: retained[persisted_id]
-                        for requested_id, persisted_id in resolved_ids.items() if persisted_id in retained}
+            if poll_observations is not None:
+                from .poll_history_storage import persist_selected_polls
+                return persist_selected_polls(self,user_id,account_ref,conversation,messages,
+                                              poll_observations,poll_evaluator)
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
@@ -3875,8 +3857,11 @@ class SQLiteUserIOStore:
             self._connection.execute(
                 "DELETE FROM drafts WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
             )
+            # Derived poll observations follow the existing conversation
+            # deletion boundary even when foreign-key enforcement is off.
             self._connection.execute(
-                "DELETE FROM poll_observations_v1 WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
+                "DELETE FROM poll_observations_v1 WHERE user_id=? AND conversation_id=?",
+                (user_id, conversation_id),
             )
             self._connection.execute(
                 "DELETE FROM messages WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)

@@ -1,0 +1,26 @@
+{
+  "uids": "3 4",
+  "rows": {
+    "4": {
+      "status": "OK",
+      "literal": "synthetic decoder rejection"
+    },
+    "3": {
+      "status": "OK",
+      "literal": "From: Fixture <fixture@example.invalid>\r\nMessage-ID: <fixture-id>\r\nIn-Reply-To: <fixture-parent>\r\nSubject: Fixture\r\n\r\nfixture body"
+    }
+  },
+  "failed_calls": [
+    "open",
+    "select",
+    "search",
+    "fetch:4",
+    "logout"
+  ],
+  "next_calls": [
+    "open",
+    "select",
+    "fetch:3",
+    "logout"
+  ]
+}

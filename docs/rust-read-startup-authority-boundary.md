@@ -92,3 +92,46 @@ unavailable version, VFS or open refuses without retrying a weaker open. The
 low-level legacy/test path is unchanged. This check is defense in depth, not
 an opened descriptor device/inode or mount custody proof; readiness and the
 other independently verified prerequisites remain unchanged.
+
+
+## Native writer deployment is a separate operator cutover
+
+The current Docker Compose backend and voice both mount the same writable
+UserIO state. The existing `replace-backend` release retains the old
+Config, HostConfig, mounts and other containers, so its successful receipt
+cannot establish an exclusive native writer or select the standalone
+native UID/GID 65532. The historical systemd-to-container `cutover` backup
+is not an attested snapshot of this current shared deployment.
+
+The existing release CLI now has a planning-only action:
+
+```text
+container_release.py native-writer-cutover-plan --dry-run --revision <full-sha> --expected-container <full-backend-id> --receipt-directory <protected-receipt>
+```
+
+It reads the protected historical baseline, requires the exact backend and
+voice identities and one shared writable bind mount, and produces only a
+dry-run plan. The baseline is not a fresh observation. The simulation tests
+cannot authorize a real operation. The restore-drill helper can exclusively
+copy and fsync an already selected closed backup into a distinct private
+directory, run SQLite quick checks and compare exact bytes; that receipt
+does not by itself prove a consistent snapshot of the original database
+or independence of the backup storage.
+
+The TODO for the real release operator is to bind a fresh owner-authorized
+maintenance lease and all-writer inventory, drain and stop every old writer
+including voice, publish the independently durable consistent backup and
+restore proof for that exact drain, and stage a separate UID/GID 65532
+private directory (0700) and single-link DB file (0600) without touching
+the original. The actual native image and installed binary manifest must
+match the reviewed revision. The same-open native writer must verify the
+owner, WAL and complete schema migration; operation admission and full
+native acceptance are separate required receipts before switching ingress.
+
+A failure before candidate start requires exact role-state and original-DB
+readback before restoring old roles. Any attempted candidate start may have
+unknown effects: preserve both the original and candidate snapshots and
+reconcile before an operator-approved rollback. Never silently restart old
+writers or overwrite the original with unknown new writes. Until this real
+operator publisher and complete runtime acceptance exist, native activation
+remains unavailable and the existing ordinary legacy release is unchanged.

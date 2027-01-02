@@ -82,7 +82,8 @@ def test_distinct_native_ids_keep_legacy_and_scoped_coordinates(tmp_path, monkey
         store.close()
 
 
-def test_legacy_telegram_poll_snapshot_matches_fresh_cached_and_reopened_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize('selected', [False, True], ids=['python-rollback', 'selected-core'])
+def test_legacy_telegram_poll_snapshot_matches_fresh_cached_and_reopened_history(tmp_path, monkeypatch, selected):
     legacy_id = PEER + ':8'
     connector_id = ACCOUNT + '|' + legacy_id
     store, api, chat, connector = world(
@@ -91,7 +92,33 @@ def test_legacy_telegram_poll_snapshot_matches_fresh_cached_and_reopened_history
         {'text': 'Spring', 'votes': 0}, {'text': 'Autumn', 'votes': None}], 'total_voters': None}
     connector.poll = poll
     seen_at = 1700000010
-    monkeypatch.setattr('universal_userio.connector_live_history.time', lambda: seen_at)
+    from types import SimpleNamespace
+    from universal_userio import connector_live_history, rust_core_binding
+    monkeypatch.setattr(connector_live_history, 'time', SimpleNamespace(time=lambda: seen_at))
+    projected_ids = []
+    if selected:
+        import json
+        def evaluate(raw):
+            request = json.loads(raw)
+            operation, value = request['operation'], request['input']
+            if operation == 'history.project_poll_observation':
+                assert value['scope']['account_ref'] == ACCOUNT
+                assert value['scope']['conversation_id'] == chat
+                assert value['scope']['provider_message_id'] == '8'
+                assert value['scope']['message_id'] == value['item']['source']['message_id']
+                projected_ids.append(value['scope']['message_id'])
+                result = {'poll': value['item']['poll']}
+            else:
+                assert operation in {'history.validate_refresh_header_shape',
+                                     'history.validate_refresh_identities',
+                                     'history.validate_refresh_item_shape'}
+                result = {'valid': True}
+            return json.dumps({'version': 1, 'request_id': request['request_id'],
+                               'ok': True, 'result': result}).encode()
+        # Isolate the existing pure ABI only, keeping actual admission,
+        # passive ingest, stored legacy coordinate and transaction.
+        monkeypatch.setattr(connector_live_history, 'store_read_evaluator', lambda _: evaluate)
+        monkeypatch.setattr(rust_core_binding, 'store_read_evaluator', lambda _: evaluate)
 
     def check_snapshot(page, message_id, mode):
         assert page['mode'] == mode
@@ -112,6 +139,8 @@ def test_legacy_telegram_poll_snapshot_matches_fresh_cached_and_reopened_history
         assert not store.message(connector_id, source='telegram')
         check_snapshot(cached, legacy_id, 'stored')
         check_snapshot(fresh, connector_id, 'provider')
+        if selected:
+            assert connector_id in projected_ids and legacy_id in projected_ids
 
         other_account = 'telegram:456'
         store.register_account(account_id=other_account, provider='telegram', display_name='Other fixture',
@@ -159,6 +188,11 @@ def test_selected_history_identity_rejects_page_without_fallback(tmp_path, monke
             seed_calls.append(request['input'])
             return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,
                 'result':{'conversation_key':f'telegram:{ACCOUNT}:{PEER}'}}).encode()
+        if request['operation'] == 'history.validate_refresh_header_shape':
+            assert request['input'] == {'limit': 2, 'message_count': 2, 'cursor_chars': 0,
+                'partial': True, 'more_stored': False, 'page_limit': 2}
+            return json.dumps({'version':1,'request_id':request['request_id'],'ok':True,
+                'result':{'valid':True}}).encode()
         assert request['operation'] == 'history.validate_refresh_identities'
         seen.append(request['input'])
         result = {'valid':unique_live_history_ids(request['input']['identities'])}

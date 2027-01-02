@@ -112,3 +112,65 @@ def test_close_kills_sigterm_ignoring_edge_without_waiting_a_full_rollout_grace(
     elapsed = time.monotonic() - started
     assert not clean
     assert elapsed < 7, f'edge shutdown took {elapsed:.1f}s'
+
+
+@pytest.mark.parametrize('boundary,accepted', [(300, False), (301, True)])
+def test_native_restart_reference_counts_failed_starts_and_exact_window(monkeypatch, boundary, accepted):
+    # Legacy reference for Rust generation policy. All launch effects are
+    # replaced by a fictional failure, including the first start.
+    now = [0]
+    launches = []
+    monkeypatch.setattr(runtime.time, 'monotonic', lambda: now[0])
+
+    def fictional_launch(*args, **kwargs):
+        launches.append(now[0])
+        raise OSError('fictional start failure')
+
+    monkeypatch.setattr(runtime.subprocess, 'Popen', fictional_launch)
+    supervisor = runtime.Supervisor({'processes': []})
+    spec = {'name': 'fictional', 'command': ['never-executed']}
+    for at in (0, 3, 6, 9, 12):
+        now[0] = at
+        with pytest.raises(OSError, match='fictional start failure'):
+            supervisor.start(spec)
+    now[0] = boundary
+    if accepted:
+        with pytest.raises(OSError, match='fictional start failure'):
+            supervisor.start(spec)
+        assert launches == [0, 3, 6, 9, 12, boundary]
+    else:
+        with pytest.raises(RuntimeError, match='repeatedly failed'):
+            supervisor.start(spec)
+        assert launches == [0, 3, 6, 9, 12]
+
+
+def test_native_restart_reference_waits_three_seconds_after_observed_exit(monkeypatch):
+    core = {'name': 'primary'}
+    edge = {'name': 'edge'}
+    supervisor = runtime.Supervisor({'primary': 'primary', 'processes': [core, edge],
+                                     'ready_url': 'fictional-not-requested'})
+    actions = []
+
+    class FictionalChild:
+        def __init__(self, alive):
+            self.alive = alive
+
+        def poll(self):
+            return None if self.alive else 1
+
+    def start(spec):
+        name = spec['name']
+        actions.append(('start', name))
+        if name == 'edge' and name in supervisor.children:
+            supervisor.stopping = True
+        supervisor.children[name] = FictionalChild(name == 'primary')
+
+    monkeypatch.setattr(supervisor, 'start', start)
+    monkeypatch.setattr(supervisor, 'save', lambda: None)
+    monkeypatch.setattr(supervisor, 'close', lambda: True)
+    monkeypatch.setattr(runtime, 'ready', lambda _: True)
+    monkeypatch.setattr(runtime.signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(runtime.time, 'sleep', lambda delay: actions.append(('sleep', delay)))
+    assert supervisor.run()
+    assert actions[:4] == [('start', 'primary'), ('start', 'edge'),
+                           ('sleep', 3), ('start', 'edge')]

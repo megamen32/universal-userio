@@ -40,6 +40,8 @@ COPY rust/userio-core/src /build/rust/userio-core/src
 COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /build/rust/userio-core/tests/fixtures/unicode-15.0.0
 COPY rust/userio-core-python/Cargo.toml rust/userio-core-python/Cargo.lock /build/rust/userio-core-python/
 COPY rust/userio-core-python/src /build/rust/userio-core-python/src
+COPY rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock /build/rust/userio-provider-http/
+COPY rust/userio-provider-http/src /build/rust/userio-provider-http/src
 RUN python3 -m venv /tmp/userio-wheel-venv \
     && PYO3_BUILD_EXTENSION_MODULE=1 /tmp/userio-wheel-venv/bin/python -m pip wheel --no-deps --wheel-dir /out/userio-wheel .
 
@@ -50,7 +52,91 @@ FROM rust:1.95-trixie AS native-server-build
 WORKDIR /build
 COPY rust/userio-native-server/Cargo.toml rust/userio-native-server/Cargo.lock /build/
 COPY rust/userio-native-server/src /build/src
-RUN cargo build --release --locked --bin userio-native-server
+COPY rust/userio-native-server/src/protected_descriptor_primitives.rs rust/userio-native-server/src/gmail_account_list_custody.rs rust/userio-native-server/src/gmail_mailbox_config_custody.rs rust/userio-native-server/src/gmail_mailbox_identity.rs /userio-native-server/src/
+# Keep the Cargo ../userio-core path dependency in its exact sibling layout.
+COPY rust/userio-core/Cargo.toml rust/userio-core/Cargo.lock /userio-core/
+COPY rust/userio-core/src /userio-core/src
+COPY rust/userio-core/tests/fixtures/unicode-15.0.0 /userio-core/tests/fixtures/unicode-15.0.0
+COPY rust/userio-read-store/Cargo.toml rust/userio-read-store/Cargo.lock /userio-read-store/
+COPY rust/userio-read-store/src /userio-read-store/src
+COPY rust/userio-provider-http/Cargo.toml rust/userio-provider-http/Cargo.lock /userio-provider-http/
+COPY rust/userio-provider-http/src /userio-provider-http/src
+COPY rust/userio-max-adapter/Cargo.toml rust/userio-max-adapter/Cargo.lock /userio-max-adapter/
+COPY rust/userio-yandex-adapter/Cargo.toml rust/userio-yandex-adapter/Cargo.lock /userio-yandex-adapter/
+COPY rust/userio-max-adapter/src /userio-max-adapter/src
+COPY rust/userio-yandex-adapter/src /userio-yandex-adapter/src
+COPY src/universal_userio/static/index.html src/universal_userio/static/landing.html /src/universal_userio/static/
+COPY src/universal_userio/static/connect-accounts.html src/universal_userio/static/docs.html src/universal_userio/static/connect-mcp.html src/universal_userio/static/connect-phone.html /src/universal_userio/static/
+COPY src/universal_userio/static/assets/userio-onboarding.css src/universal_userio/static/assets/userio-onboarding-theme.js src/universal_userio/static/assets/index-BxuAv54N.js src/universal_userio/static/assets/index-DClPV7ZK.css src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2 src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2 src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2 src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2 src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2 /src/universal_userio/static/assets/
+# The standalone candidate uses the exact audited bundled SQLite source in
+# Cargo.lock. No system SQLite fallback or ambient SQLite compiler flags.
+RUN apt-get update && apt-get install -y --no-install-recommends binutils pkg-config && rm -rf /var/lib/apt/lists/*
+ENV LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+RUN test -z "${LIBSQLITE3_FLAGS:-}${SQLITE_MAX_VARIABLE_NUMBER:-}${SQLITE_MAX_EXPR_DEPTH:-}${SQLITE_MAX_COLUMN:-}${CFLAGS:-}${CPPFLAGS:-}"
+# SQLite defaults to 0 later in its Unix VFS implementation, after the
+# compile-options table. Make that same reviewed value visible to diagnostics.
+ENV LIBSQLITE3_FLAGS=SQLITE_ENABLE_LOCKING_STYLE=0
+RUN cargo build --release --locked --bin userio-native-server --features audited-writer-sqlite,configured-metadata-transport,max-native-provider-config,gmail-native-imap,gmail-native-smtp,matrix-native-provider-config,vk-native-provider-config,yandex-native-provider-config,whatsapp-native-draft-send,sms-native-draft-send,telegram-native-registry-http,gmail-mailbox-config,sms-native-provider-config,sms-native-history-provider,semantic-provider-endpoint,semantic-qdrant-keyed-reqwest
+# Provenance of this exact built executable, not an attestation of live writer
+# authority or recovery. The diagnostic opens no database or listener.
+RUN set -eu; binary=/build/target/release/userio-native-server; \
+    readelf -d "$binary" > /tmp/userio-native-dynamic.txt; \
+    if grep -Eiq 'NEEDED.*sqlite' /tmp/userio-native-dynamic.txt; then exit 1; else test "$?" -eq 1; fi; \
+    test "$("$binary" --check-audited-writer-sqlite)" = AUDITED_WRITER_SQLITE=compatible; \
+    digest="$(sha256sum "$binary" | cut -d ' ' -f1)"; \
+    printf '%s\n' sqlite_binding=libsqlite3-sys@0.35.0 sqlite_linkage=static sqlite_runtime_metadata=compatible "native_server_sha256=$digest" > /build/native-writer-sqlite-manifest.txt; \
+    rm /tmp/userio-native-dynamic.txt
+
+# Explicitly selected native runtime image; the historical Python targets
+# and default final image stay unchanged. Startup requires the existing
+# configured DB/auth environment and binds only the ordinary IPv4 loopback.
+# It cannot claim writer/provider readiness.
+FROM debian:trixie-slim AS native-server
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libatomic1 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
+# Retain the same locked connector built for the existing backend. Presence
+# is not launch authority: no connector configuration/data is bundled.
+COPY --from=telegram-rust-build --chmod=0755 /build/target/release/userio-telegram-grammers /usr/local/bin/userio-telegram-grammers
+COPY --from=telegram-rust-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/userio-telegram-grammers/
+COPY --from=telegram-rust-build --chmod=u=rwX,go=rX /build/src /opt/userio-telegram-grammers/src
+COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/native-writer-sqlite-manifest.txt /opt/universal-userio/native-core-source/native-writer-sqlite-manifest.txt
+COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
+COPY --from=native-server-build --chmod=0644 /userio-provider-http/Cargo.toml /userio-provider-http/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-provider-http/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-provider-http/src /opt/universal-userio/native-core-source/rust/userio-provider-http/src
+COPY --from=native-server-build --chmod=0644 /userio-max-adapter/Cargo.toml /userio-max-adapter/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-max-adapter/
+COPY --from=native-server-build --chmod=0644 /userio-yandex-adapter/Cargo.toml /userio-yandex-adapter/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-yandex-adapter/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-max-adapter/src /opt/universal-userio/native-core-source/rust/userio-max-adapter/src
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-yandex-adapter/src /opt/universal-userio/native-core-source/rust/userio-yandex-adapter/src
+COPY --from=native-server-build --chmod=u=rwX,go=rX /src/universal_userio/static /opt/universal-userio/src/universal_userio/static
+COPY --from=native-server-build --chmod=0644 /userio-core/Cargo.toml /userio-core/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-core/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/src /opt/universal-userio/native-core-source/rust/userio-core/src
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-core/tests/fixtures/unicode-15.0.0 /opt/universal-userio/native-core-source/rust/userio-core/tests/fixtures/unicode-15.0.0
+RUN test -x /usr/local/bin/userio-native-server \
+    && test -x /usr/local/bin/userio-telegram-grammers \
+    && ldd /usr/local/bin/userio-telegram-grammers > /tmp/telegram-connector-libs \
+    && ! grep -F 'not found' /tmp/telegram-connector-libs \
+    && rm /tmp/telegram-connector-libs \
+    && chmod 0755 /opt/userio-telegram-grammers /opt/universal-userio \
+        /opt/universal-userio/native-core-source /opt/universal-userio/native-core-source/rust \
+        /opt/universal-userio/native-core-source/rust/userio-native-server \
+        /opt/universal-userio/native-core-source/rust/userio-core \
+        /opt/universal-userio/native-core-source/rust/userio-read-store \
+        /opt/universal-userio/native-core-source/rust/userio-provider-http \
+        /opt/universal-userio/native-core-source/rust/userio-max-adapter \
+        /opt/universal-userio/native-core-source/rust/userio-yandex-adapter \
+        /opt/universal-userio/src /opt/universal-userio/src/universal_userio \
+    && sha256sum /usr/local/bin/userio-native-server /usr/local/bin/userio-telegram-grammers > /opt/universal-userio/native-core-source/native-server.sha256 \
+    && find /opt/universal-userio/native-core-source/rust/userio-native-server /opt/universal-userio/native-core-source/rust/userio-core /opt/universal-userio/native-core-source/rust/userio-read-store /opt/universal-userio/native-core-source/rust/userio-provider-http /opt/universal-userio/native-core-source/rust/userio-max-adapter /opt/universal-userio/native-core-source/rust/userio-yandex-adapter /opt/userio-telegram-grammers -type f -exec sha256sum {} + > /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && find /opt/universal-userio/src/universal_userio/static -type f -exec sha256sum {} + >> /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && test -s /opt/universal-userio/native-core-source/native-server-sources.sha256 \
+    && chmod 0644 /opt/universal-userio/native-core-source/native-server.sha256 \
+        /opt/universal-userio/native-core-source/native-server-sources.sha256
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/userio-native-server"]
+CMD ["--configured-metadata", "--legacy-loopback-env"]
 
 FROM rust:1.95-trixie AS himalaya-build
 RUN cargo install himalaya --version 2.0.0 --locked --root /out
@@ -70,7 +156,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/universal-userio/src \
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    age ca-certificates openssh-client util-linux git libatomic1 libstdc++6 \
+    age ca-certificates openssh-client util-linux git libatomic1 libstdc++6 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 roomhacker && useradd -u 1000 -g 1000 -m roomhacker
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -88,8 +174,17 @@ COPY --from=telegram-rust-build /build/Cargo.toml /build/Cargo.lock /opt/userio-
 COPY --from=telegram-rust-build /build/src /opt/userio-telegram-grammers/src
 COPY --from=mcp-facade-build --chmod=0755 /build/target/release/userio-mcp-facade /usr/local/bin/userio-mcp-facade
 COPY --from=native-server-build --chmod=0755 /build/target/release/userio-native-server /usr/local/bin/userio-native-server
+COPY --from=native-server-build --chmod=0644 /build/native-writer-sqlite-manifest.txt /opt/universal-userio/native-core-source/native-writer-sqlite-manifest.txt
 COPY --from=native-server-build --chmod=0644 /build/Cargo.toml /build/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-native-server/
 COPY --from=native-server-build --chmod=u=rwX,go=rX /build/src /opt/universal-userio/native-core-source/rust/userio-native-server/src
+COPY --from=native-server-build --chmod=0644 /userio-read-store/Cargo.toml /userio-read-store/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-read-store/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-read-store/src /opt/universal-userio/native-core-source/rust/userio-read-store/src
+COPY --from=native-server-build --chmod=0644 /userio-provider-http/Cargo.toml /userio-provider-http/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-provider-http/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-provider-http/src /opt/universal-userio/native-core-source/rust/userio-provider-http/src
+COPY --from=native-server-build --chmod=0644 /userio-max-adapter/Cargo.toml /userio-max-adapter/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-max-adapter/
+COPY --from=native-server-build --chmod=0644 /userio-yandex-adapter/Cargo.toml /userio-yandex-adapter/Cargo.lock /opt/universal-userio/native-core-source/rust/userio-yandex-adapter/
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-max-adapter/src /opt/universal-userio/native-core-source/rust/userio-max-adapter/src
+COPY --from=native-server-build --chmod=u=rwX,go=rX /userio-yandex-adapter/src /opt/universal-userio/native-core-source/rust/userio-yandex-adapter/src
 COPY --chmod=0644 deploy/containers/check_userio_native_server.py /opt/universal-userio/native-core-source/check_userio_native_server.py
 RUN python -I /opt/universal-userio/native-core-source/check_userio_native_server.py
 COPY deploy/containers/requirements.txt /tmp/userio-requirements.txt

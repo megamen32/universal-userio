@@ -24,6 +24,8 @@ mod owner_reading_preference;
 mod owner_send_preference;
 #[path = "owner_capability_preferences.rs"]
 mod owner_capability_preferences;
+pub(crate) use owner_capability_preferences::{validate_preference_schema,connected_read_preference,observed_direct_capabilities};
+pub(crate) use owner_send_preference::project_capability_status;
 use owner_accounts_projection::{
     AccountProjectionError, AccountRouteAdmission, PublicAccountMetadata, PublicAccountRow,
 };
@@ -255,7 +257,7 @@ fn decoded_phone_id(path: &str) -> Option<String> {
     decoded_conversation_id(path, "/phone-history")
 }
 
-fn decoded_conversation_id(path: &str, suffix: &str) -> Option<String> {
+pub(crate) fn decoded_conversation_id(path: &str, suffix: &str) -> Option<String> {
     if !path.ends_with(suffix) {
         return None;
     }
@@ -333,6 +335,12 @@ fn project_list(
         status: 200,
         body: json!({"conversations":projected}),
     }
+}
+
+/// Existing literal analysis-policy route classifier, used only to select
+/// same-store dependencies and route before the unchanged exact owner checks.
+pub(crate) fn is_analysis_policy_path(path: &str) -> bool {
+    path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy")
 }
 
 /// `path` is the parsed, not yet percent-decoded path (like urlparse.path), and
@@ -463,7 +471,7 @@ pub(crate) fn route_owner_get<'a>(
         };
         return project_list(rows, enrichment);
     }
-    if path.starts_with("/v1/conversations/") && path.ends_with("/analysis-policy") {
+    if is_analysis_policy_path(path) {
         let refusal = |error_kind| match error_kind {
             OwnerReadError::Denied => error(403, "forbidden"),
             OwnerReadError::ReadCapabilityDisabled => error(403, "read_capability_disabled"),

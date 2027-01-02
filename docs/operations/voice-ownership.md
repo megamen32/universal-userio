@@ -19,6 +19,47 @@ UserIO. Адаптер `agentcall_secretary_voice.py` ведёт на опубл
 PCM greeting/wait-prompts и приватные настройки остаются в существующих
 операторских каталогах; `AGENTCALL_ASSET_ROOT` по умолчанию указывает туда же.
 Никакой новой очереди, модели, токена или демона перенос не создаёт.
+Выбранный Rust STT transport использует исходный прямой HTTP без прокси,
+включая incremental streaming/SSE, с исходными URL, model, key, timeout и
+полями multipart. Также доступен только доказанный legacy HTTPS: явно
+настроенный SSL_CERT_FILE, без действующего CA-directory и непропущенного
+прокси, стандартный urllib SSL context. Тот же защищённый файл читается
+из одного descriptor, его certificate-only DER roots точно совпадают с
+legacy trust, и существующий pinned Rustls использует только эти roots,
+HTTPS-only, без default-root merge, redirect или повторной отправки.
+Default/mixed/lazy CA-directory, иной context и proxy остаются fail-closed;
+явный Python rollback сохраняет прежний транспорт и доверенную конфигурацию.
+SSE закрывает поток после done, ошибки либо callback; чтение ограничено
+исходным socket timeout, не новым мгновенным interrupt.
+Для qwen-warm TTS и исходного CPU Silero fallback используется тот же
+выбранный HTTP/доказанный HTTPS transport, исходный text/language/engine form
+и timeout. Silero сохраняет AGENTCALL_TTS_SILERO_URL, engine=silero и timeout=10;
+порядок fallback не меняется. Остальные provider-specific TTS пути пока не
+перенесены; проверка WAV/PCM остаётся в общей существующей цепочке.
+Для qwen-site выполняется исходный POST /api/speak и затем GET выданного
+провайдером относительного path-suffix на том же origin, с тем же x-tts-uid
+и timeout/CA. Чужой origin, traversal, redirect или неверный ответ отклоняются
+без повторной отправки. Никакого нового credential, endpoint или модели.
+Настроенный MiniMax one-shot TTS использует тот же Rust HTTP/доказанный HTTPS
+transport, исходный bearer/model/voice/text и фиксированные JSON audio/voice
+settings; provider status, hex WAV и PCM quality интерпретируются прежним
+caller. Неиспользуемый в фактическом call graph stream_synthesize и отдельные
+Android/phone synthesis effects пока не перенесены.
+Raw voice reply/opening и startup Ollama warm используют тот же выбранный
+Rust HTTP/доказанный HTTPS transport с исходными Ollama/OpenAI/GLM payload,
+URL/model/credential/timeout; provider routing, status fallback и history
+остаются у существующего caller. Никакого tool replay. Native повторяет
+только доказанный OS ConnectionReset при чтении уже полученного response body
+в исходном одноразовом retry; reset/EOF на connect/write/status/header у ureq
+не различим с legacy URLError/RemoteDisconnected и не повторяется.
+Явный Python rollback сохраняет прежнюю точную retry семантику.
+Фактический admitted private control callback использует typed Rust dispatch
+question/Matrix/Telegram/PSTN/incoming маршрутов после прежнего lifecycle
+admission; исходные account/session проверки и callbacks не заменены.
+Dedicated incoming остаётся отдельной host-only проверкой. Сам host listener
+пока Python: native-server содержит планы выбора/permissions, но не
+доказанный native host admission/listener producer. Новый listener или grant
+не создаётся.
 
 Автоматические звонки:00:00–12:00 Europe/Moscow; все не emergency отменяются
 до резервирования отправки. Уже неизвестные provider outcomes не повторяются.

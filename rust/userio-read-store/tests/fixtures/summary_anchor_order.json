@@ -1,0 +1,165 @@
+{
+  "rows": [
+    {
+      "owner": "fictional-a",
+      "conversation_id": "chat",
+      "source": "toy-a",
+      "message_id": "shared",
+      "rowid": 10,
+      "received_at": 100,
+      "deleted_at": null
+    },
+    {
+      "owner": "fictional-a",
+      "conversation_id": "chat",
+      "source": "toy-b",
+      "message_id": "shared",
+      "rowid": 11,
+      "received_at": 100,
+      "deleted_at": null
+    },
+    {
+      "owner": "fictional-a",
+      "conversation_id": "chat",
+      "source": "toy-a",
+      "message_id": "deleted-anchor",
+      "rowid": 12,
+      "received_at": 105,
+      "deleted_at": 106
+    },
+    {
+      "owner": "fictional-a",
+      "conversation_id": "chat",
+      "source": "toy-a",
+      "message_id": "late-old",
+      "rowid": 13,
+      "received_at": 90,
+      "deleted_at": null
+    },
+    {
+      "owner": "fictional-a",
+      "conversation_id": "chat",
+      "source": "toy-a",
+      "message_id": "later-deleted",
+      "rowid": 14,
+      "received_at": 200,
+      "deleted_at": 201
+    },
+    {
+      "owner": "fictional-b",
+      "conversation_id": "chat",
+      "source": "toy-a",
+      "message_id": "foreign",
+      "rowid": 15,
+      "received_at": 300,
+      "deleted_at": null
+    },
+    {
+      "owner": "fictional-a",
+      "conversation_id": "other-chat",
+      "source": "toy-a",
+      "message_id": "other-chat",
+      "rowid": 16,
+      "received_at": 400,
+      "deleted_at": null
+    }
+  ],
+  "cases": [
+    {
+      "message_id": "",
+      "source": "toy-a",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": null,
+      "order": "unrequested"
+    },
+    {
+      "message_id": "wrong",
+      "source": "wrong",
+      "rowid": 10,
+      "frontier": 11,
+      "anchor": 10,
+      "order": "conflict"
+    },
+    {
+      "message_id": "rowid:+١_٠",
+      "source": "wrong",
+      "rowid": null,
+      "frontier": 10,
+      "anchor": 10,
+      "order": "clear"
+    },
+    {
+      "message_id": "rowid:bad",
+      "source": "",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": null,
+      "order": "unresolved"
+    },
+    {
+      "message_id": "shared",
+      "source": "",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": null,
+      "order": "unresolved"
+    },
+    {
+      "message_id": "shared",
+      "source": "toy-b",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": 11,
+      "order": "clear"
+    },
+    {
+      "message_id": "deleted-anchor",
+      "source": "toy-a",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": 12,
+      "order": "clear"
+    },
+    {
+      "message_id": "late-old",
+      "source": "toy-a",
+      "rowid": null,
+      "frontier": 11,
+      "anchor": 13,
+      "order": "conflict"
+    },
+    {
+      "message_id": "rowid:15",
+      "source": "",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": null,
+      "order": "unresolved"
+    },
+    {
+      "message_id": "rowid:16",
+      "source": "",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": null,
+      "order": "unresolved"
+    },
+    {
+      "message_id": "rowid:10",
+      "source": "",
+      "rowid": null,
+      "frontier": 9,
+      "anchor": 10,
+      "order": "clear"
+    },
+    {
+      "message_id": "rowid:  +1_1  ",
+      "source": "",
+      "rowid": null,
+      "frontier": 14,
+      "anchor": 11,
+      "order": "clear"
+    }
+  ]
+}

@@ -7,15 +7,16 @@ import os
 import subprocess
 from pathlib import Path
 
-ALL = ("backend", "voice", "frontend", "portable-voice")
+LEGACY_IMAGES = ("backend", "voice", "frontend", "portable-voice")
+ALL = LEGACY_IMAGES + ("native-server",)
 BACKEND = ("backend", "voice")  # Dockerfile: FROM backend AS voice
 PORTABLE = ("portable-voice",)
 FRONTEND = ("frontend",)
 # Exact reviewed build context. Changes to either file fail open until the
 # dependency closure is reviewed again. Dockerfile changes themselves run all.
 REVIEWED = {
-    "Dockerfile": "c63ff3bc3be52b22de379d6e6352765ef962d8e74f68af1744ef8c24c4b4ea96",
-    ".dockerignore": "30a0f1c41a6b9b8fc143a68899d9bb1cc5df2677455071f0bbca669b1ef2d036",
+    "Dockerfile": "05a050e9f51cbc3e06b769ced6d90395a78e352e6ab2ae96db3ede3da7e9f070",
+    ".dockerignore": "77c6f62012c0e4d25e7a032f6d0a6400622d6bd13898a9a06eeb47b5c4bf824f",
 }
 
 
@@ -28,8 +29,26 @@ def affected(path: str) -> tuple[str, ...]:
     }:
         return ALL
     if path.startswith("src/universal_userio/static/"):
-        # Static is contained in all three Python images too (COPY src).
-        return ALL
+        # Exact staged frontend embedded sources also rebuild the native candidate.
+        if path in {
+            'src/universal_userio/static/index.html',
+            'src/universal_userio/static/landing.html',
+            'src/universal_userio/static/connect-accounts.html',
+            'src/universal_userio/static/docs.html',
+            'src/universal_userio/static/connect-mcp.html',
+            'src/universal_userio/static/connect-phone.html',
+            'src/universal_userio/static/assets/userio-onboarding.css',
+            'src/universal_userio/static/assets/userio-onboarding-theme.js',
+            'src/universal_userio/static/assets/index-BxuAv54N.js',
+            'src/universal_userio/static/assets/index-DClPV7ZK.css',
+            'src/universal_userio/static/assets/geist-cyrillic-ext-wght-normal-DjL33-gN.woff2',
+            'src/universal_userio/static/assets/geist-cyrillic-wght-normal-BEAKL7Jp.woff2',
+            'src/universal_userio/static/assets/geist-latin-ext-wght-normal-DC-KSUi6.woff2',
+            'src/universal_userio/static/assets/geist-latin-wght-normal-BgDaEnEv.woff2',
+            'src/universal_userio/static/assets/geist-vietnamese-wght-normal-6IgcOCM7.woff2',
+        }:
+            return ALL
+        return LEGACY_IMAGES
     if path.startswith("src/") or path in {"pyproject.toml", "setup.cfg", "MANIFEST.in"}:
         return BACKEND + PORTABLE
     if path.startswith("web/") or path == "deploy/containers/frontend.conf":
@@ -44,18 +63,44 @@ def affected(path: str) -> tuple[str, ...]:
     if path in {"deploy/containers/check_userio_core.py", "deploy/containers/check_userio_native_server.py", "deploy/containers/release.json",
                 "deploy/universal-userio-gmail-password", "deploy/matrix-provider-bridge/bridge.py"}:
         return BACKEND
+    if path.startswith("connectors/telegram-grammers/"):
+        return BACKEND + ("native-server",)
     if path.startswith(("deploy/whatsapp-qr-connector/", "tools/dion-call-helper/",
-                        "tools/userio-ocr/", "tools/userio-archive-intake/",
-                        "connectors/telegram-grammers/")):
+                        "tools/userio-ocr/", "tools/userio-archive-intake/")):
         return BACKEND
     # The locked native wheel copies this Unicode dataset into its build
-    # context and backend provenance; all three Python images consume it.
+    # context and backend provenance; native standalone also links this crate.
     if path.startswith("rust/userio-core/tests/fixtures/unicode-15.0.0/"):
-        return BACKEND + PORTABLE
-    for crate in ("rust/userio-native-server/", "rust/userio-mcp-facade/"):
-        if not path.startswith(crate):
-            continue
-        relative = path.removeprefix(crate)
+        return BACKEND + PORTABLE + ("native-server",)
+    # The selected native image's public smoke consumes these synthetic
+    # fixture inputs on the host; they are not embedded into the image.
+    if path == "rust/userio-read-store/tests/fixtures/core_read_schema.json":
+        return ("native-server",)
+    if path.startswith("rust/userio-read-store/"):
+        relative = path.removeprefix("rust/userio-read-store/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND + ("native-server",)
+        if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":
+            return ()
+        return ALL
+    if path.startswith(("rust/userio-provider-http/", "rust/userio-max-adapter/", "rust/userio-yandex-adapter/")):
+        relative = path.split("/", 2)[2]
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND + ("native-server",)
+        if relative.startswith(("tests/", "fixtures/")) or relative == "README.md":
+            return ()
+        return ALL
+    if path.startswith("rust/userio-native-server/"):
+        relative = path.removeprefix("rust/userio-native-server/")
+        if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
+            return BACKEND + ("native-server",)
+        if relative.startswith("tests/") or relative == "README.md":
+            return ()
+        return ALL
+    # The reusable stdio facade is copied into backend and inherited by voice;
+    # neither standalone native-server nor portable-voice includes it.
+    if path.startswith("rust/userio-mcp-facade/"):
+        relative = path.removeprefix("rust/userio-mcp-facade/")
         if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
             return BACKEND
         if relative.startswith("tests/") or relative == "README.md":
@@ -65,7 +110,7 @@ def affected(path: str) -> tuple[str, ...]:
         if path.startswith(crate):
             relative = path[len(crate):]
             if relative in {"Cargo.toml", "Cargo.lock"} or relative.startswith("src/"):
-                return BACKEND + PORTABLE
+                return BACKEND + PORTABLE + (("native-server",) if crate == "rust/userio-core/" else ())
             if relative.startswith("tests/") or relative == "README.md":
                 return ()  # not copied by the Dockerfile
             return ALL
@@ -73,6 +118,8 @@ def affected(path: str) -> tuple[str, ...]:
         return BACKEND + PORTABLE
     if path == "scripts/check_installed_native_core.py":
         return BACKEND + PORTABLE
+    if path == "scripts/check_native_server_process.py":
+        return PORTABLE + ("native-server",)
     if path.startswith("scripts/"):
         return PORTABLE  # portable image copies all scripts
     if path.startswith(("tests/", "docs/", ".planning/")):

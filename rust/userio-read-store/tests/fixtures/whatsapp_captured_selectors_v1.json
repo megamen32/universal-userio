@@ -1,0 +1,171 @@
+{
+  "captured": [
+    {
+      "key": {
+        "id": "BRIDGE-1",
+        "remoteJid": "fixture-alpha@s.whatsapp.net",
+        "fromMe": false
+      },
+      "message": {
+        "conversation": "first alpha"
+      }
+    },
+    {
+      "key": {
+        "id": "BRIDGE-2",
+        "remoteJid": "fixture-beta@lid",
+        "fromMe": true
+      },
+      "message": {
+        "conversation": "first beta"
+      }
+    },
+    {},
+    {
+      "key": {
+        "id": "BRIDGE-1",
+        "remoteJid": "fixture-alpha@s.whatsapp.net",
+        "fromMe": false
+      },
+      "message": {
+        "conversation": "duplicate alpha"
+      }
+    },
+    {
+      "key": {
+        "id": "BRIDGE-1",
+        "remoteJid": "fixture-beta@lid",
+        "fromMe": false
+      },
+      "message": {
+        "conversation": "same id other chat"
+      }
+    },
+    {
+      "key": {
+        "id": "BRIDGE-3",
+        "remoteJid": "fixture-gamma@s.whatsapp.net",
+        "fromMe": false
+      },
+      "message": {
+        "conversation": "first gamma"
+      }
+    }
+  ],
+  "expected_list": [
+    {
+      "id": "fixture-alpha@s.whatsapp.net",
+      "title": "fixture-alpha@s.whatsapp.net",
+      "username": null,
+      "kind": "dm",
+      "unread_count": 0
+    },
+    {
+      "id": "fixture-beta@lid",
+      "title": "fixture-beta@lid",
+      "username": null,
+      "kind": "dm",
+      "unread_count": 0
+    },
+    {
+      "id": "fixture-gamma@s.whatsapp.net",
+      "title": "fixture-gamma@s.whatsapp.net",
+      "username": null,
+      "kind": "dm",
+      "unread_count": 0
+    }
+  ],
+  "one_cases": [
+    {
+      "chat": "+++fixture-alpha",
+      "id": 223069749913779,
+      "expected": {
+        "chat_id": "fixture-alpha@s.whatsapp.net",
+        "id": 223069749913779,
+        "text": "first alpha",
+        "sender_id": "fixture-alpha@s.whatsapp.net",
+        "date": null,
+        "media_type": null,
+        "filename": null,
+        "caption": null,
+        "buttons": [],
+        "out": false,
+        "reply_to_msg_id": null,
+        "provider_message_id": null,
+        "provider_reply_to_message_id": null
+      }
+    },
+    {
+      "chat": "fixture-alpha@s.whatsapp.net",
+      "id": 223069749913779,
+      "expected": {
+        "chat_id": "fixture-alpha@s.whatsapp.net",
+        "id": 223069749913779,
+        "text": "first alpha",
+        "sender_id": "fixture-alpha@s.whatsapp.net",
+        "date": null,
+        "media_type": null,
+        "filename": null,
+        "caption": null,
+        "buttons": [],
+        "out": false,
+        "reply_to_msg_id": null,
+        "provider_message_id": null,
+        "provider_reply_to_message_id": null
+      }
+    },
+    {
+      "chat": "fixture-beta@lid",
+      "id": 223069749913779,
+      "expected": {
+        "chat_id": "fixture-beta@lid",
+        "id": 223069749913779,
+        "text": "same id other chat",
+        "sender_id": "fixture-beta@lid",
+        "date": null,
+        "media_type": null,
+        "filename": null,
+        "caption": null,
+        "buttons": [],
+        "out": false,
+        "reply_to_msg_id": null,
+        "provider_message_id": null,
+        "provider_reply_to_message_id": null
+      }
+    },
+    {
+      "chat": "fixture-beta@lid",
+      "id": 90802451317173,
+      "expected": {
+        "chat_id": "fixture-beta@lid",
+        "id": 90802451317173,
+        "text": "first beta",
+        "sender_id": "fixture-beta@lid",
+        "date": null,
+        "media_type": null,
+        "filename": null,
+        "caption": null,
+        "buttons": [],
+        "out": true,
+        "reply_to_msg_id": null,
+        "provider_message_id": null,
+        "provider_reply_to_message_id": null
+      }
+    },
+    {
+      "chat": "fixture-gamma@s.whatsapp.net",
+      "id": 223069749913779,
+      "expected": null
+    },
+    {
+      "chat": "fixture-alpha@s.whatsapp.net",
+      "id": 281089327488934,
+      "expected": null
+    },
+    {
+      "chat": "fixture-missing",
+      "id": 223069749913779,
+      "expected": null
+    }
+  ]
+}

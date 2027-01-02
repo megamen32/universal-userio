@@ -91,6 +91,84 @@ def test_one_question_one_dial_one_bound_confirmed_answer(tmp_path):
     assert len(phone.originated) == 1 and phone.hangups == 1
 
 
+@pytest.mark.parametrize("mode", ["exact", "premature", "wrong_confirmation", "malformed", "core_error"])
+def test_selected_question_dialogue_owns_actual_route_prompts_and_receipt(tmp_path, monkeypatch, mode):
+    import json
+    from universal_userio import question_phone_route as phone_route
+    clock = Clock()
+    confirmation = YES if mode != "wrong_confirmation" else {"kind":"input","method":"speech","value":"может быть"}
+    phone = FakeAsterisk(clock, [{"kind":"input","method":"dtmf","value":"2"}, confirmation])
+    seen = []
+    def evaluate(raw):
+        request = json.loads(raw)
+        assert request["operation"] == "question.phone_dialogue"
+        value = request["input"]
+        assert set(value) == {"question", "choices", "talk", "event"}
+        assert value["question"] == "Deploy the fix now?"
+        seen.append(value)
+        talk = dict(phase="ask",rounds=0,value=None,label=None,method=None,outcome=None,
+                    prompts=["Вопрос: fixture"])
+        if value["talk"] is not None:
+            if value["talk"]["phase"] == "ask":
+                assert value["event"]["dtmf_index"] == 2
+                talk.update(phase="confirm",value="no",label="нет",method="dtmf",
+                            prompts=["Вы выбрали: нет. Подтвердите."])
+                if mode == "premature":
+                    talk.update(phase="done",outcome="confirmed",prompts=["Ответ принят."])
+                if mode == "malformed":
+                    talk["rounds"] = True
+                if mode == "core_error":
+                    raise RuntimeError("synthetic core unavailable")
+            else:
+                talk.update(phase="done",value="no",label="нет",method="dtmf",outcome="confirmed",
+                            prompts=["Ответ принят. До свидания."])
+        return json.dumps(dict(version=1,request_id=request["request_id"],ok=True,result=talk),
+                          ensure_ascii=False).encode()
+    monkeypatch.setattr(phone_route,"configured_read_evaluator",lambda:evaluate,raising=False)
+    r = route(tmp_path, phone, clock)
+    r.admit(payload())
+    final = r.dial("att-1")
+    assert seen
+    assert len(phone.originated) == 1 and phone.hangups == 1
+    if mode == "exact":
+        assert final["state"] == "confirmed" and final["receipt"]["value"] == "no"
+        assert phone.said == ["Вопрос: fixture", "Вы выбрали: нет. Подтвердите.", "Ответ принят. До свидания."]
+    else:
+        assert final["state"] == "unknown"
+        assert "value" not in final["receipt"]
+    assert r.dial("att-1") == final
+    assert len(phone.originated) == 1
+
+
+def test_native_dialogue_matches_legacy_real_route_when_built(tmp_path, monkeypatch):
+    import importlib
+    import os
+    from universal_userio import question_phone_route as phone_route
+    if os.environ.get("USERIO_TEST_NATIVE_CORE") != "1":
+        pytest.skip("native extension build gate not requested")
+    native = importlib.import_module("_userio_core").evaluate
+    cases = [
+        [{"kind":"input","method":"dtmf","value":"2"}, YES],
+        [{"kind":"input","method":"speech","value":"ДА!"},{"kind":"input","method":"speech","value":"Подтверждаю"}],
+        [{"kind":"input","method":"dtmf","value":"1"},{"kind":"input","method":"dtmf","value":"2"},
+         {"kind":"input","method":"speech","value":"нет"}, YES],
+        [{"kind":"silence"}]*3,
+        [{"kind":"input","method":"dtmf","value":"0"}],
+        [{"kind":"input","method":"dtmf","value":"1"},{"kind":"hangup"}],
+        [{"kind":"input","method":"dtmf","value":" 2 "},{"kind":"input","method":"dtmf","value":"02"},YES],
+    ]
+    for i, events in enumerate(cases):
+        outputs = []
+        for mode, evaluator in (("legacy",None),("native",native)):
+            monkeypatch.setattr(phone_route,"configured_read_evaluator",lambda:evaluator)
+            clock=Clock(); phone=FakeAsterisk(clock,events)
+            r=route(tmp_path / str(i) / mode,phone,clock)
+            r.admit(payload())
+            result=r.dial("att-1")
+            outputs.append((result["state"],result["receipt"],phone.said,phone.hangups))
+        assert outputs[0] == outputs[1]
+
+
 def test_speech_choice_and_spoken_confirmation(tmp_path):
     clock = Clock()
     phone = FakeAsterisk(clock, [{'kind': 'input', 'method': 'speech', 'value': 'Да.'},

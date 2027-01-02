@@ -38,26 +38,31 @@ class VKPersonalReader:
     API_BASE = "https://api.vk.ru/method/"
     API_VERSION = "5.199"
 
-    def __init__(self, access_token: str, *, opener: Callable[..., Any] | None = None):
+    def __init__(self, access_token: str, *, opener: Callable[..., Any] | None = None,
+                 native_history_reader=None):
         if not isinstance(access_token, str) or not 10 <= len(access_token) <= 4096:
             raise ValueError("VK не выдал пригодный токен")
         self._token = access_token
         self._opener = opener or urllib.request.build_opener(_RejectRedirect).open
         self._file_opener = opener or urllib.request.build_opener(_NativeFileRedirect).open
         self._last_call = 0.0
+        self._native_history_reader = native_history_reader
 
     def call(self, method: str, **kwargs: object) -> Any:
         if method not in {"users.get", "messages.getConversations", "messages.getHistory", "messages.getLongPollServer", "messages.getById", "messages.getReactionsAssets"}:
             raise ValueError("VK method not allowed in read-only connector")
         return self._request(method, kwargs)
 
-    def _request(self, method: str, kwargs: dict, *, mutation=False) -> Any:
+    def _wait_budget(self) -> None:
         # Respect a small per-session VK API budget without holding the
         # shared UserIO database lock while waiting.
         elapsed = time.monotonic() - self._last_call
         if elapsed < 0.36 and self._last_call:
             time.sleep(0.36 - elapsed)
         self._last_call = time.monotonic()
+
+    def _request(self, method: str, kwargs: dict, *, mutation=False) -> Any:
+        self._wait_budget()
         form = urllib.parse.urlencode({
             "access_token": self._token, "v": self.API_VERSION, **kwargs,
         }).encode("utf-8")
@@ -77,6 +82,10 @@ class VKPersonalReader:
             response = json.loads(body)
         except (ValueError, UnicodeDecodeError) as exc:
             raise RuntimeError("VK API вернул некорректный ответ") from exc
+        return self._response_value(response, mutation=mutation)
+
+    @staticmethod
+    def _response_value(response, *, mutation=False):
         if not isinstance(response, dict):
             raise RuntimeError("VK API вернул некорректный ответ")
         error = response.get("error")
@@ -117,7 +126,14 @@ class VKPersonalReader:
         if (type(peer_id) is not int or peer_id == 0 or type(count) is not int
                 or not 1 <= count <= 100 or type(offset) is not int or offset < 0):
             raise ValueError("VK history request is invalid")
-        result = self.call("messages.getHistory", peer_id=peer_id, count=count, offset=offset)
+        if self._native_history_reader is None:
+            result = self.call("messages.getHistory", peer_id=peer_id, count=count, offset=offset)
+        else:
+            # One selected native request, same per-session budget and API
+            # envelope classification. Failure never retries through Python.
+            self._wait_budget()
+            result = self._response_value(self._native_history_reader(
+                self._token, peer_id, count, offset))
         if not isinstance(result, dict) or not isinstance(result.get("items"), list):
             raise RuntimeError("VK не вернул историю диалога")
         return [r for r in result["items"] if isinstance(r, dict)]

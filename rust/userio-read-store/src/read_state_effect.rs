@@ -3,7 +3,7 @@
 //! The existing service admission/read capability/stealth checks must precede
 //! a future composition. Telegram requires provider ACK and is excluded here.
 
-use crate::AdmittedOwner;
+use crate::{local_read_through_candidate::MARK_READ_THROUGH, AdmittedOwner};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 #[derive(Debug)]
@@ -11,6 +11,7 @@ pub(crate) enum LocalReadError {
     InvalidScope,
     InvalidCursor,
     InvalidClock,
+    UnexpectedReadback,
     Storage(rusqlite::Error),
 }
 
@@ -19,6 +20,9 @@ impl From<rusqlite::Error> for LocalReadError {
         Self::Storage(error)
     }
 }
+
+#[path = "local_read_range_receipt.rs"]
+mod range_receipt;
 
 /// Exact operation already admitted by the real service, not a local policy
 /// implementation. In this unactivated module only tests construct it.
@@ -96,27 +100,16 @@ impl LocalReadEffect<'_> {
         if direction == "outgoing" || cursor_source == "telegram" || !received_at.is_finite() {
             return Err(LocalReadError::InvalidCursor);
         }
-        // Never mark an anomalous Telegram row through this local-only path.
-        let telegram_in_range = tx
-            .query_row(
-                "SELECT 1 FROM messages WHERE user_id=?1 AND conversation_id=?2
-             AND deleted_at IS NULL AND direction!='outgoing' AND seen_at IS NULL
-             AND source='telegram' AND (received_at<?3 OR (received_at=?3 AND rowid<=?4)) LIMIT 1",
-                params![owner, canonical, received_at, rowid],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some();
-        if telegram_in_range {
-            return Err(LocalReadError::InvalidScope);
-        }
-        // The existing store predicate and row count are unchanged.
+        // A retained pre-update metadata snapshot establishes the expected
+        // changed rows; the same exact range is verified before commit. This
+        // does not change provider flags or infer a provider acknowledgement.
+        let receipt =
+            range_receipt::RangeReceipt::capture(&tx, owner, canonical, received_at, rowid)?;
         let changed = tx.execute(
-            "UPDATE messages SET seen_at=COALESCE(seen_at,?1)
-             WHERE user_id=?2 AND conversation_id=?3 AND deleted_at IS NULL AND direction!='outgoing'
-             AND (received_at<?4 OR (received_at=?4 AND rowid<=?5)) AND seen_at IS NULL",
-            params![seen_at, owner, canonical, received_at, rowid],
+            MARK_READ_THROUGH,
+            params![seen_at, owner, canonical, received_at, received_at, rowid],
         )?;
+        receipt.verify(&tx, owner, canonical, received_at, rowid, seen_at, changed)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -300,7 +293,7 @@ mod tests {
             Err(LocalReadError::InvalidClock)
         ));
         assert_eq!(state(&db), before);
-        db.execute_batch("INSERT INTO messages VALUES ('owner-a','telegram','malformed','canonical','incoming',1,NULL,NULL);").unwrap();
+        db.execute_batch("INSERT INTO messages(user_id,source,message_id,conversation_id,direction,received_at,seen_at,deleted_at) VALUES ('owner-a','telegram','malformed','canonical','incoming',1,NULL,NULL);").unwrap();
         let mixed_before = state(&db);
         assert!(matches!(
             apply(
@@ -315,6 +308,77 @@ mod tests {
             Err(LocalReadError::InvalidScope)
         ));
         assert_eq!(state(&db), mixed_before);
+    }
+
+    #[test]
+    fn readback_refuses_reverted_local_stamp_and_changed_provider_flag() {
+        let mut db = fixture();
+        let owner = AdmittedOwner::from_admission("owner-a").unwrap();
+        let before = state(&db);
+        // The conventional changed count is two even though the row is restored.
+        db.execute_batch(
+            "CREATE TRIGGER revert_seen AFTER UPDATE OF seen_at ON messages WHEN NEW.message_id='m2'
+             BEGIN UPDATE messages SET seen_at=NULL WHERE rowid=NEW.rowid; END;",
+        ).unwrap();
+        assert!(apply(
+            &mut db,
+            &owner,
+            "canonical",
+            "sms",
+            "sms:account-a",
+            "m2",
+            10.0
+        )
+        .is_err());
+        assert_eq!(state(&db), before);
+        db.execute_batch(
+            "DROP TRIGGER revert_seen;
+             CREATE TRIGGER change_provider AFTER UPDATE OF seen_at ON messages WHEN NEW.message_id='m2'
+             BEGIN UPDATE messages SET provider_read=1 WHERE rowid=NEW.rowid; END;",
+        ).unwrap();
+        assert!(apply(
+            &mut db,
+            &owner,
+            "canonical",
+            "sms",
+            "sms:account-a",
+            "m2",
+            10.0
+        )
+        .is_err());
+        assert_eq!(state(&db), before);
+        assert_eq!(
+            db.query_row(
+                "SELECT provider_read FROM messages WHERE rowid=2",
+                [],
+                |row| row.get::<_, Option<i64>>(0)
+            )
+            .unwrap(),
+            Some(0)
+        );
+        db.execute_batch("DROP TRIGGER change_provider").unwrap();
+        assert_eq!(
+            apply(
+                &mut db,
+                &owner,
+                "canonical",
+                "sms",
+                "sms:account-a",
+                "m2",
+                10.0
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT provider_read FROM messages WHERE rowid=2",
+                [],
+                |row| row.get::<_, Option<i64>>(0)
+            )
+            .unwrap(),
+            Some(0)
+        );
     }
 
     #[test]

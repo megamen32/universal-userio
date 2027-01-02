@@ -40,12 +40,15 @@ def archive_guard(root,extraBytes=0):
             for name in files:
                 p=Path(base)/name
                 if not p.is_symlink():total+=p.stat().st_size
-        if total+extraBytes>ARCHIVE_LIMIT:raise RecordingLimit('archive_capacity_exhausted')
-        yield
+        def reserve(growth):
+            if type(growth) is not int or growth<0:raise ValueError('invalid archive growth')
+            if total+growth>ARCHIVE_LIMIT:raise RecordingLimit('archive_capacity_exhausted')
+        reserve(extraBytes)
+        yield reserve
     finally:os.close(fd)
 
 
-# REMOVE_AFTER 2027-02-07: replace the Python WAV recording implementation with the native bounded dual-track recorder;
+# REMOVE_AFTER 2027-02-07: replace remaining Python recorder ownership, reservation, timing and manifest with the native bounded dual-track recorder;
 # preserve private permissions, frame counts/padding, manifest, disk reservation and failure semantics.
 class CallRecorder:
     def __init__(self,call_id,direction,peer_fields,directory=None,*,clock=time.monotonic,sample_rate=8000):
@@ -59,8 +62,22 @@ class CallRecorder:
         self.path=self.root/self.call_id
         self.clock=clock;self.origin=clock();self.started_at=datetime.now(timezone.utc).isoformat()
         self.failure='';self.finished=False;self.result=None;self.created=False
+        self._recording_evaluator=None
         self.tracks={};self.samples={'caller':0,'assistant':0};self.recorded_frames={'caller':0,'assistant':0}
         try:
+            from universal_userio.rust_core_binding import (
+                CoreBindingError, configured_read_evaluator, native_archive_track_writer_for,
+                native_archive_track_reserver_for,
+                native_archive_manifest_writer_for,
+            )
+            evaluate=configured_read_evaluator()
+            self._recording_evaluator=evaluate
+            writer_factory=native_archive_track_writer_for(evaluate)
+            self._reserve_track=native_archive_track_reserver_for(evaluate)
+            self._manifest_write=native_archive_manifest_writer_for(evaluate)
+            if evaluate is not None and (writer_factory is None or self._reserve_track is None
+                                         or self._manifest_write is None):
+                raise CoreBindingError()
             self.root.mkdir(parents=True,mode=0o700,exist_ok=True)
             parent=self.root.stat()
             if self.root.is_symlink() or parent.st_mode & 0o077:raise PermissionError('archive must be private')
@@ -70,12 +87,15 @@ class CallRecorder:
                 fd=os.open(self.path/(name+'.wav'),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 try:
                     os.fchown(fd,*self.owner)
-                    file=os.fdopen(fd,'wb',buffering=65536)
+                    file=os.fdopen(fd,'wb',buffering=0 if writer_factory else 65536)
                 except Exception:
                     os.close(fd);raise
                 self.tracks[name]={'file':file,'wave':None,'reserved':0}
                 self._reserve(name,44)
-                wav=wave.open(file,'wb');wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(self.sample_rate)
+                if writer_factory:
+                    wav=writer_factory(file,self.sample_rate)
+                else:  # explicit Python rollback
+                    wav=wave.open(file,'wb');wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(self.sample_rate)
                 self.tracks[name]['wave']=wav;wav.writeframesraw(b'')
             self._manifest(False,'recording')
         except Exception as error:self.fail(error)
@@ -90,7 +110,13 @@ class CallRecorder:
         target=math.ceil(size/RESERVATION)*RESERVATION
         current=os.fstat(track['file'].fileno()).st_size
         with archive_guard(self.root,target-current):
-            os.ftruncate(track['file'].fileno(),target)
+            if self._reserve_track is None:  # explicit Python rollback
+                os.ftruncate(track['file'].fileno(),target)
+            else:
+                got=self._reserve_track(track['file'],size,current,target,self.sample_rate)
+                if (type(got) is not int or got!=target
+                        or os.fstat(track['file'].fileno()).st_size!=target):
+                    raise ValueError('invalid reservation readback')
             track['reserved']=target
 
     def _silence(self,name,count):
@@ -102,6 +128,7 @@ class CallRecorder:
     def _record(self,name,pcm):
         if self.failure or self.finished:return
         try:
+            if not isinstance(pcm,bytes):pcm=bytes(memoryview(pcm))
             if len(pcm)%2:raise ValueError('odd PCM length')
             at=max(0,round((self.clock()-self.origin)*self.sample_rate))
             target=max(at,self.samples[name]);end=target+len(pcm)//2
@@ -130,7 +157,14 @@ class CallRecorder:
             try:
                 try:os.fchown(fd,*self.owner)
                 except Exception:os.close(fd);raise
-                with os.fdopen(fd,'wb') as file:file.write(payload);file.flush();os.fsync(file.fileno())
+                with os.fdopen(fd,'wb',buffering=0 if self._manifest_write else 65536) as file:
+                    if self._manifest_write is None:  # explicit Python rollback
+                        file.write(payload);file.flush();os.fsync(file.fileno())
+                    else:
+                        got=self._manifest_write(file,payload)
+                        if (type(got) is not int or got!=len(payload)
+                                or os.fstat(file.fileno()).st_size!=len(payload)):
+                            raise ValueError('invalid manifest write readback')
                 os.replace(temporary,self.path/'manifest.json')
                 directory_fd=os.open(self.path,os.O_RDONLY|os.O_DIRECTORY)
                 try:os.fsync(directory_fd)
@@ -151,9 +185,16 @@ class CallRecorder:
                 if track['wave']:
                     self._reserve(name,44+end*2)
                     self._silence(name,end-self.samples[name])
-                    track['wave'].close()
-                    os.ftruncate(track['file'].fileno(),44+self.samples[name]*2)
-                    os.fsync(track['file'].fileno())
+                    size=44+self.samples[name]*2
+                    if self._reserve_track is None:  # explicit Python rollback
+                        track['wave'].close()
+                        os.ftruncate(track['file'].fileno(),size)
+                        os.fsync(track['file'].fileno())
+                    else:
+                        got=track['wave'].finish_reserved(self.samples[name],track['reserved'])
+                        if (type(got) is not int or got!=size
+                                or os.fstat(track['file'].fileno()).st_size!=size):
+                            raise ValueError('invalid finalization readback')
             except Exception as error:self.fail(error)
             finally:
                 if track['wave']:
@@ -170,16 +211,33 @@ class RecordingWriter:
     """Observe only complete AudioSocket packets accepted by the real writer."""
     def __init__(self,writer,recorder,on_failure=None):
         self.writer=writer;self.recorder=recorder;self.pending=bytearray();self.on_failure=on_failure
+        evaluate=getattr(recorder,'_recording_evaluator',None)
+        self.native_packets=evaluate is not None;self.observe=None
+        if self.native_packets:
+            from universal_userio.rust_core_binding import (
+                CoreBindingError, native_archive_recording_packets_for,
+            )
+            try:
+                self.observe=native_archive_recording_packets_for(evaluate)
+                if self.observe is None:raise CoreBindingError()
+            except Exception as error:self.recorder.fail(error)
     def __getattr__(self,name):return getattr(self.writer,name)
     def write(self,data):
         self.writer.write(data)  # A rejected write must never become recorded speech.
-        self.pending.extend(data)
-        while len(self.pending)>=3:
-            length=int.from_bytes(self.pending[1:3],'big')
-            if len(self.pending)<3+length:break
-            kind=self.pending[0];pcm=bytes(self.pending[3:3+length]);del self.pending[:3+length]
-            if 0x10<=kind<=0x16:
-                self.recorder.outgoing(pcm)
+        if self.native_packets:
+            if self.observe is not None and not self.recorder.failure:
+                try:
+                    self.pending,packets=self.observe(bytes(self.pending),bytes(data))
+                    for pcm in packets:self.recorder.outgoing(pcm)
+                except Exception as error:self.recorder.fail(error)
+        else:  # explicit Python rollback
+            self.pending.extend(data)
+            while len(self.pending)>=3:
+                length=int.from_bytes(self.pending[1:3],'big')
+                if len(self.pending)<3+length:break
+                kind=self.pending[0];pcm=bytes(self.pending[3:3+length]);del self.pending[:3+length]
+                if 0x10<=kind<=0x16:
+                    self.recorder.outgoing(pcm)
         if self.recorder.failure and self.on_failure:self.on_failure()
     def finish(self):
         if self.pending:self.recorder.fail(ValueError('partial AudioSocket write'))

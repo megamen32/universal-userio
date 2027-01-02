@@ -1,5 +1,6 @@
 //! Private, unactivated local effect for validated aggregate poll observations.
-//! No public constructor, migration, provider calls, acknowledgements or
+//! The legacy schema owner installs the empty additive table. No public
+//! constructor, provider calls, acknowledgements or
 //! connection via ReadStore. The caller must own the real admission and
 //! canonical local/provider-message binding; this candidate has no such adapter.
 use crate::AdmittedOwner;

@@ -40,7 +40,7 @@ def main() -> int:
     reader = MatrixReader(
         os.environ["USERIO_MATRIX_HOMESERVER"], os.environ["USERIO_MATRIX_ACCESS_TOKEN"],
         tuple(x.strip() for x in os.environ["USERIO_MATRIX_ROOM_IDS"].split(",") if x.strip()), user_id,
-        **projection,
+        account_ref="matrix", **projection,
     )
     sink.register_account(
         account_id="matrix", provider="matrix", display_name=user_id, can_read=True, can_reply=False,

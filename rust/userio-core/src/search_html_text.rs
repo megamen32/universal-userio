@@ -118,7 +118,7 @@ fn python_line_break(c: char) -> bool {
         | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-fn normalize_text(raw: &str) -> String {
+pub(crate) fn normalize_text(raw: &str) -> String {
     // Python replaces NBSP, splitlines, collapses ASCII horizontal whitespace
     // and strips each line before joining nonempty lines.
     let mut result = String::new();
@@ -145,6 +145,11 @@ fn normalize_text(raw: &str) -> String {
 /// Existing _AccessibleHTMLText event semantics, including the tolerant
 /// ignored-depth behaviour for mismatched end tags. No DOM repair/reordering.
 pub(crate) fn accessible_text(events: &[HtmlEvent<'_>]) -> String {
+    normalize_text(&visible_text(events))
+}
+
+/// Shared raw visible chunks, before caller-specific normalization.
+pub(crate) fn visible_text(events: &[HtmlEvent<'_>]) -> String {
     let mut text = String::new();
     let mut depth = 0usize;
     for event in events {
@@ -163,7 +168,7 @@ pub(crate) fn accessible_text(events: &[HtmlEvent<'_>]) -> String {
             }
         }
     }
-    normalize_text(&text)
+    text
 }
 
 /// Prepare the full rendered snippet before the existing 300-codepoint clip.

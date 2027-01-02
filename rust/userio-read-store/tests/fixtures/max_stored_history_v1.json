@@ -1,0 +1,127 @@
+{
+  "first": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "max:owner",
+    "conversation_id": "max-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "max:owner",
+          "conversation_id": "max-chat",
+          "peer_id": "-2000000001",
+          "conversation_kind": "group",
+          "message_id": "max--2000000001-102",
+          "provider_message_id": "102",
+          "channel": "max",
+          "direction": "incoming",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "101",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "peer-2",
+          "name": "peer-2",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "second body",
+        "at": 2.0,
+        "edited_at": 2.5,
+        "media": [
+          {
+            "kind": "document",
+            "filename": "max.txt",
+            "content_type": "text/plain",
+            "size": 5,
+            "idx": 7,
+            "message_id": "max--2000000001-102",
+            "attachment_index": 0,
+            "attachment_id": "max-media"
+          }
+        ]
+      },
+      {
+        "source": {
+          "account_ref": "max:owner",
+          "conversation_id": "max-chat",
+          "peer_id": "-2000000001",
+          "conversation_kind": "group",
+          "message_id": "max:owner|-2000000001:103",
+          "provider_message_id": "103",
+          "channel": "max",
+          "direction": "outgoing",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "102",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "-2000000001",
+          "name": "",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "owner"
+        },
+        "text": "owner body",
+        "at": 2.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "eyJhY2NvdW50X3JlZiI6Im1heDpvd25lciIsImF0IjoyLjAsImNvbnZlcnNhdGlvbl9pZCI6Im1heC1jaGF0Iiwicm93aWQiOjYxMDJ9",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": true
+  },
+  "second": {
+    "schema": "userio.messenger.v1",
+    "account_ref": "max:owner",
+    "conversation_id": "max-chat",
+    "messages": [
+      {
+        "source": {
+          "account_ref": "max:owner",
+          "conversation_id": "max-chat",
+          "peer_id": "-2000000001",
+          "conversation_kind": "group",
+          "message_id": "max:owner|-2000000001:101",
+          "provider_message_id": "101",
+          "channel": "max",
+          "direction": "incoming",
+          "thread_id": "thread-1",
+          "reply_to_provider_message_id": "",
+          "invocation": {
+            "mention": false,
+            "reply": false
+          }
+        },
+        "author": {
+          "id": "peer-1",
+          "name": "peer-1",
+          "username": "",
+          "first_name": "",
+          "last_name": "",
+          "role": "interlocutor"
+        },
+        "text": "first body",
+        "at": 1.0,
+        "edited_at": null,
+        "media": []
+      }
+    ],
+    "next_cursor": "",
+    "partial": true,
+    "fresh": false,
+    "mode": "stored",
+    "more_stored": false
+  }
+}

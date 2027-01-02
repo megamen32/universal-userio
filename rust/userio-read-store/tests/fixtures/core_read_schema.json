@@ -23,8 +23,10 @@
       ["source", "TEXT", true, 2],
       ["message_id", "TEXT", true, 3],
       ["conversation_id", "TEXT", true, 0],
+      ["sender", "TEXT", true, 0],
       ["body", "TEXT", true, 0],
       ["direction", "TEXT", true, 0],
+      ["sender_is_bot", "INTEGER", true, 0],
       ["received_at", "REAL", true, 0],
       ["seen_at", "REAL", false, 0],
       ["provider_read", "INTEGER", false, 0],
@@ -39,6 +41,7 @@
     "columns": [
       ["user_id", "TEXT", true, 1],
       ["id", "TEXT", true, 2],
+      ["route_id", "TEXT", true, 0],
       ["source", "TEXT", true, 0],
       ["sender", "TEXT", true, 0],
       ["identity_id", "TEXT", false, 0],
@@ -144,5 +147,19 @@
       ["reason", "TEXT", true, 0]
     ],
     "ddl": "CREATE TABLE workspace_exclusions (\n                user_id TEXT NOT NULL,conversation_id TEXT NOT NULL,\n                source TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',\n                created_at REAL NOT NULL,updated_at REAL NOT NULL,\n                PRIMARY KEY(user_id,conversation_id)\n            )"
+  },
+  {
+    "variant": "WorkspaceEvents",
+    "table": "workspace_events",
+    "requires_rowid": false,
+    "columns": [
+      ["seq", "INTEGER", false, 1],
+      ["user_id", "TEXT", true, 0],
+      ["source", "TEXT", true, 0],
+      ["message_id", "TEXT", true, 0],
+      ["conversation_id", "TEXT", true, 0],
+      ["eligible", "INTEGER", true, 0]
+    ],
+    "ddl": "CREATE TABLE workspace_events (\n                seq INTEGER PRIMARY KEY AUTOINCREMENT,\n                user_id TEXT NOT NULL,source TEXT NOT NULL,\n                message_id TEXT NOT NULL,conversation_id TEXT NOT NULL,\n                eligible INTEGER NOT NULL DEFAULT 0,\n                reconciled INTEGER NOT NULL DEFAULT 0,\n                UNIQUE(user_id,source,message_id)\n            )"
   }
 ]

@@ -1,8 +1,7 @@
-//! Synthetic-only candidate for the existing web-session cookie selection.
+//! Private selection of an existing web-session cookie digest.
 //! Use the maintained cookie parser, never percent-decode, and deliberately
 //! refuse ambiguous/nonstandard headers rather than broaden authentication.
-//! No digest, store access, session verification, principal or grant.
-//! Cargo lock is resolved; native tests are still pending.
+//! No store access, session verification, principal or grant.
 
 use cookie::Cookie;
 use std::collections::HashSet;
@@ -106,8 +105,8 @@ fn select_web_session_cookie(headers: &[&str]) -> CookieSelection {
     }
 }
 
-// This whole module is cfg(test). Expose only the digest selection to the
-// disposable lookup fixture: no raw cookie string crosses a module seam.
+// Expose only digest selection within this crate: no raw cookie string
+// crosses a module seam and no successful parse establishes admission.
 pub(super) enum CookieDigestSelection {
     Missing,
     Refused,

@@ -145,10 +145,13 @@ impl<'a> PollObservation<'a> {
     }
 }
 
-/// Project only the aggregate, using the canonical scope and receipt time
-/// supplied by the already authorized history reader.
+/// Pure fresh-history result projection. The enclosing admitted caller owns
+/// the scope and local receipt time. This operation grants no read/storage
+/// permission and returns no identity or timestamp fields to the message.
 pub(crate) fn project_fresh(input: &Value) -> Result<Value, &'static str> {
     if !keys(input, &["scope", "item", "observed_at"])
+        || !keys(&input["scope"], &["user_id", "account_ref", "conversation_id",
+            "peer_id", "channel", "message_id", "provider_message_id"])
         || !keys(&input["item"], &["source", "at", "poll"])
     {
         return Err("invalid_poll_observation");
@@ -215,6 +218,35 @@ mod tests {
                 {"text": " Весна ", "votes": 0}, {"text": "秋", "votes": null}],
                 "total_voters": 5},
         })
+    }
+
+    #[test]
+    fn fresh_command_returns_only_exact_aggregate_and_refuses_foreign_scope() {
+        let item = item();
+        let mut source = item["source"].clone();
+        source.as_object_mut().unwrap().remove("direction");
+        let mut scope = source.clone();
+        scope["user_id"] = json!("synthetic-user");
+        let mut request = json!({
+            "version": 1, "request_id": "poll-fixture",
+            "operation": "history.project_poll_observation",
+            "input": {"scope": scope, "item": {"source":source,
+                "at": item["at"], "poll": item["poll"]},
+                "observed_at": 1700000088.125},
+        });
+        let result = crate::command::execute_pure(&request);
+        assert_eq!(result, json!({"version":1,"request_id":"poll-fixture",
+            "ok":true,"result":{"poll":item["poll"]}}));
+        request["input"]["scope"]["account_ref"] = json!("foreign-account");
+        assert_eq!(crate::command::execute_pure(&request)["error"]["code"],
+            "invalid_poll_scope");
+        request["input"]["scope"]["account_ref"] = json!("telegram:123");
+        request["input"]["item"]["poll"]["voter_ids"] = json!(["fictional"]);
+        assert_eq!(crate::command::execute_pure(&request)["error"]["code"],
+            "invalid_poll_observation");
+        request["input"]["item"]["poll"] = item["poll"].clone();
+        request["input"]["observed_at"] = Value::Null;
+        assert!(crate::command::execute_pure(&request)["ok"] == false);
     }
 
     #[test]

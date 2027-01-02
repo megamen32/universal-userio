@@ -1,0 +1,145 @@
+{
+  "draft": {
+    "alias": "fixture-gmail",
+    "sender": "fixture@gmail.invalid",
+    "peer": "recipient@example.invalid",
+    "source_message_id": "source@example.invalid",
+    "action_id": "action_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "subject": "Re: Тема fixture",
+    "body": "Первая строка\n.literal dot\nlast",
+    "password": "fixture-password"
+  },
+  "headers": {
+    "from": "fixture@gmail.invalid",
+    "to": "recipient@example.invalid",
+    "subject": "Re: Тема fixture",
+    "message_id": "<50c8a30964a31b259ece96ef52fa32e46e53e43d89377225434db9762cd5ca9d@userio.local>",
+    "in_reply_to": "<source@example.invalid>",
+    "references": "<source@example.invalid>",
+    "body": "Первая строка\n.literal dot\nlast\n"
+  },
+  "cases": {
+    "accepted": {
+      "greeting": "220 fictional ESMTP ready\r\n",
+      "turns": [
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 STARTTLS\r\n"
+        },
+        {
+          "command": "STARTTLS",
+          "response": "220 ready TLS\r\n"
+        },
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 AUTH PLAIN\r\n"
+        },
+        {
+          "command": "AUTH PLAIN AGZpeHR1cmVAZ21haWwuaW52YWxpZABmaXh0dXJlLXBhc3N3b3Jk",
+          "response": "235 authenticated\r\n"
+        },
+        {
+          "command": "MAIL FROM:<fixture@gmail.invalid>",
+          "response": "250 sender\r\n"
+        },
+        {
+          "command": "RCPT TO:<recipient@example.invalid>",
+          "response": "250 recipient\r\n"
+        },
+        {
+          "command": "DATA",
+          "response": "354 continue\r\n"
+        },
+        {
+          "command": "<DATA>",
+          "response": "250 queued fixture\r\n"
+        },
+        {
+          "command": "QUIT",
+          "response": "221 bye\r\n"
+        }
+      ],
+      "status": "accepted"
+    },
+    "rejected": {
+      "greeting": "220 fictional ESMTP ready\r\n",
+      "turns": [
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 STARTTLS\r\n"
+        },
+        {
+          "command": "STARTTLS",
+          "response": "220 ready TLS\r\n"
+        },
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 AUTH PLAIN\r\n"
+        },
+        {
+          "command": "AUTH PLAIN AGZpeHR1cmVAZ21haWwuaW52YWxpZABmaXh0dXJlLXBhc3N3b3Jk",
+          "response": "235 authenticated\r\n"
+        },
+        {
+          "command": "MAIL FROM:<fixture@gmail.invalid>",
+          "response": "250 sender\r\n"
+        },
+        {
+          "command": "RCPT TO:<recipient@example.invalid>",
+          "response": "250 recipient\r\n"
+        },
+        {
+          "command": "DATA",
+          "response": "354 continue\r\n"
+        },
+        {
+          "command": "<DATA>",
+          "response": "550 rejected fixture\r\n"
+        },
+        {
+          "command": "RSET",
+          "response": "250 reset\r\n"
+        }
+      ],
+      "status": "rejected"
+    },
+    "lost": {
+      "greeting": "220 fictional ESMTP ready\r\n",
+      "turns": [
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 STARTTLS\r\n"
+        },
+        {
+          "command": "STARTTLS",
+          "response": "220 ready TLS\r\n"
+        },
+        {
+          "command": "EHLO userio.local",
+          "response": "250-fictional\r\n250 AUTH PLAIN\r\n"
+        },
+        {
+          "command": "AUTH PLAIN AGZpeHR1cmVAZ21haWwuaW52YWxpZABmaXh0dXJlLXBhc3N3b3Jk",
+          "response": "235 authenticated\r\n"
+        },
+        {
+          "command": "MAIL FROM:<fixture@gmail.invalid>",
+          "response": "250 sender\r\n"
+        },
+        {
+          "command": "RCPT TO:<recipient@example.invalid>",
+          "response": "250 recipient\r\n"
+        },
+        {
+          "command": "DATA",
+          "response": "354 continue\r\n"
+        },
+        {
+          "command": "<DATA>",
+          "response": ""
+        }
+      ],
+      "status": "unknown"
+    }
+  }
+}
