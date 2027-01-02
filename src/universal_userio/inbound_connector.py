@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .adapters import inbox_message_from_envelope
+from .channels.telegram_media import session_event_attachments
 from .contact_keys import peer_conversation_key
 from .rust_core_binding import store_read_evaluator
 
@@ -511,7 +512,7 @@ def _event(service, entry, payload, now):
                         message_id=f"{account}|{peer}:{msg['id']}", body=msg.get('body', msg['message']), direction=direction,
                         received_at=datetime.fromisoformat(msg['date']).timestamp(),
                         provider_reply_to=msg.get('reply_to_msg_id'), reconciliation=msg['outgoing'],
-                        attachments=msg.get('attachments', []))
+                        attachments=session_event_attachments(msg))
         if not msg['outgoing'] and isinstance(msg.get('media'), dict) and msg['media'].get('kind') == 'voice':
             existing = store.message(envelope['message_id'], source='telegram', user_id=user)
             if existing is not None and msg.get('body') != '[Voice message]':
