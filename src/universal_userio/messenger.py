@@ -15,6 +15,7 @@ import uuid
 from .connector_contract import ConnectorError
 from .contracts import DeliveryNotSubmittedError, ProviderAuthenticationRequiredError
 from .channels.core import AdapterNotSupported
+from .poll_history_storage import project_retained_poll, read_polls
 from .source_projection import canonical_author, canonical_source
 from .rust_core_binding import store_read_evaluator
 
@@ -444,14 +445,18 @@ class Messenger:
                 'SELECT rowid AS _rowid,* FROM messages WHERE user_id=? AND conversation_id=? '
                 'AND deleted_at IS NULL'+where+' ORDER BY received_at DESC,rowid DESC LIMIT ?',
                 [*values,limit+1]).fetchall()
-        page = rows[:limit]
+            page = rows[:limit]
+            retained = read_polls(self.store._connection, self.user, conv, [row['message_id'] for row in page])
+        messages = [self._project(conv, dict(row), read_projection=True) for row in reversed(page)]
+        if retained:
+            messages = [project_retained_poll(item, retained) for item in messages]
         next_cursor = ''
         if len(rows)>limit:
             last = page[-1]
             next_cursor = base64.urlsafe_b64encode(canonical({'account_ref':account_ref,
                 'conversation_id':conv['id'], 'at':last['received_at'], 'rowid':last['_rowid']})).decode()
         return {'schema':SCHEMA,'account_ref':account_ref,'conversation_id':conv['id'],
-                'messages':[self._project(conv,dict(row),read_projection=True) for row in reversed(page)],
+                'messages':messages,
                 'next_cursor':next_cursor,'partial':True,'fresh':False,'mode':'stored',
                 'more_stored':bool(next_cursor)}
 

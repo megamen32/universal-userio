@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 from .contact_keys import peer_conversation_id, peer_conversation_key
 from .limits import decode_saved_limits
+from .poll_history_storage import read_polls, write_polls
 from .rust_core_binding import CoreBindingError, evaluate_result, store_read_evaluator
 from .contracts import ConversationPolicy, InboxMessage, ReplyDraft, UserPrincipal
 
@@ -669,6 +670,21 @@ class SQLiteUserIOStore:
                 direction TEXT NOT NULL DEFAULT 'incoming',received_at REAL NOT NULL,seen_at REAL,
                 sender_is_bot INTEGER NOT NULL DEFAULT 0,edited_at REAL,
                 PRIMARY KEY(user_id,source,message_id)
+            );
+            CREATE TABLE IF NOT EXISTS poll_observations_v1 (
+                user_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                account_ref TEXT NOT NULL,
+                peer_id TEXT NOT NULL,
+                provider_message_id TEXT NOT NULL,
+                message_at REAL NOT NULL CHECK (message_at > 0),
+                observed_at REAL NOT NULL CHECK (observed_at > 0),
+                aggregate_json TEXT NOT NULL CHECK (json_valid(aggregate_json)),
+                PRIMARY KEY (user_id, channel, message_id),
+                FOREIGN KEY (user_id, channel, message_id)
+                  REFERENCES messages (user_id, source, message_id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS messages_conversation_idx
                 ON messages(user_id,conversation_id,received_at);
@@ -3010,9 +3026,12 @@ class SQLiteUserIOStore:
                         )
         return inserted
 
-    def ingest_history_page(self, messages, *, conversation, user_id, account_ref):
+    def ingest_history_page(self, messages, *, conversation, user_id, account_ref,
+                            poll_observed_at=None, poll_observations=()):
         """Commit a validated reconciliation page as one passive transaction."""
         with self._lock, self._connection:
+            if poll_observations and not self._connection.in_transaction:
+                self._connection.execute("BEGIN IMMEDIATE")
             for message in messages:
                 existing = self._connection.execute(
                     'SELECT conversation_id FROM messages WHERE user_id=? AND source=? AND message_id=?',
@@ -3026,6 +3045,10 @@ class SQLiteUserIOStore:
                     user_id=user_id, conversation_key=peer_conversation_key(message.source, account_ref,
                         message.peer_id, message.sender,evaluator=store_read_evaluator(self)),
                     account_ref=account_ref, passive=True, _in_transaction=True)
+            if poll_observed_at is not None:
+                if poll_observations:
+                    write_polls(self._connection, user_id, conversation, poll_observed_at, poll_observations)
+                return read_polls(self._connection, user_id, conversation, [msg.message_id for msg in messages])
 
     def telegram_mirror_state(
         self, *, account_ref: str, peer_id: str, user_id: str,
@@ -3832,6 +3855,9 @@ class SQLiteUserIOStore:
             )
             self._connection.execute(
                 "DELETE FROM drafts WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
+            )
+            self._connection.execute(
+                "DELETE FROM poll_observations_v1 WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
             )
             self._connection.execute(
                 "DELETE FROM messages WHERE user_id=? AND conversation_id=?", (user_id, conversation_id)
