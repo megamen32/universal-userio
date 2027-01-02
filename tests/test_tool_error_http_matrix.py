@@ -53,6 +53,65 @@ def test_agent_can_correct_http_call(base, tool, arguments, hint):
     assert any(chat["id"] == expected for chat in result["structuredContent"]["chats"])
 
 
+@pytest.mark.parametrize("tool", ["userio.messages.send", "userio.conversation.delete_local"])
+def test_http_confirmation_refusal_names_confirm_and_keeps_its_code(base, tool):
+    arguments = {"confirm": False, "conversation_id": "fixture-absent"}
+    if tool.endswith("send"):
+        arguments = {"confirm": False, "draft_id": "fixture-absent", "expected_text": "private memo",
+                     "expected_chat_id": CHAT, "expected_attachments": []}
+    result = rpc(base, "tools/call", {"name": tool, "arguments": arguments})["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == "field confirm: expected the boolean true"
+    assert result["structuredContent"]["code"] == "exact_confirmation_required"
+    assert "private memo" not in str(result)
+
+
+@pytest.mark.parametrize(("tool", "arguments", "hint"), [
+    pytest.param("userio.workspace.complete",
+                 {"event_seq": 999999, "worker_id": "fixture", "lease_token": "fixture"},
+                 "field lease_token: expected the lease token returned by userio.workspace.claim",
+                 id="d-lease-token"),
+    pytest.param("userio.workspace.triage.feedback",
+                 {"event_seq": 999999, "request_id": "fixture-request-00000001", "label": "important"},
+                 "field event_seq: expected a matching event_seq and request_id for a completed triage",
+                 id="d-triage"),
+    pytest.param("userio.meetings.telemost.get",
+                 {"meeting_id": "550e8400-e29b-41d4-a716-446655440001"},
+                 "field meeting_id: expected an accessible ID from the meeting receipt",
+                 id="d-meeting"),
+    pytest.param("userio.messages.scheduled_list", {"conversation_id": "fixture-absent"},
+                 "field conversation_id: expected an accessible ID from userio.channels.list",
+                 id="d-scheduled-chat"),
+    pytest.param("userio.ai.propose",
+                 {"conversation_id": CHAT, "source": "Telegram", "message_id": "101",
+                  "sender": "fixture", "body": "private memo"},
+                 "field source: expected a matching source and message_id for a message in this conversation",
+                 id="e-propose-source"),
+])
+def test_http_refusal_names_the_field_to_send_next(base, tool, arguments, hint):
+    result = rpc(base, "tools/call", {"name": tool, "arguments": arguments})["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == hint
+    assert "private memo" not in str(result)
+
+
+def test_audit_counts_the_whole_answer_and_any_named_field():
+    warning = "field arguments: ignored unexpected fields; allowed: call_id"
+
+    def refused(error):
+        payload = {"ok": False, "error": error, "warnings": [warning]}
+        return {"isError": True, "structuredContent": payload}, str(payload)
+
+    result, text = refused("field call_id: expected an accessible ID from the call receipt")
+    assert classify("unknown_extra", "unlisted_fixture_field", result, text) == "recoverable"
+    result, text = refused("invalid arguments: check the tool's input schema")
+    assert classify("unknown_extra", "unlisted_fixture_field", result, text) == "marked: no correction"
+    result, text = refused("personal_or_oauth_connection_required")
+    assert classify("unknown_extra", "unlisted_fixture_field", result, text) == "marked: scope refusal"
+    result, text = refused("field lease_token: expected the lease token returned by userio.workspace.claim")
+    assert classify("nonexistent_id", "event_seq", result, text) == "recoverable"
+
+
 def test_mark_seen_preserves_exact_stored_email_source():
     message_id = "shared-fixture-message-id"
     with synthetic_http() as (url, store):

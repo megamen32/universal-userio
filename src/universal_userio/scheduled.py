@@ -77,7 +77,9 @@ def dispatch(store, service, principal, name, args):
         if op not in ('scheduled_list','scheduled_edit','scheduled_cancel'):
             raise ValueError('unknown_tool')
         conv = store.conversation(args['conversation_id'],user_id=user)
-        if not conv or not store.route_allowed(user_id=user,source=conv['source'],route_id=conv['route_id']):
+        if not conv:
+            raise KeyError('conversation not found')
+        if not store.route_allowed(user_id=user,source=conv['source'],route_id=conv['route_id']):
             raise PermissionError('route_disabled')
         ref = conv['account_ref']
         if not any(a['id']==ref and a['enabled'] and 'reply' in a['capabilities'] and 'read' in a['capabilities']

@@ -59,6 +59,29 @@ class Meetings(SharedRecorder):
             raise RuntimeError("Telemost worker unavailable")
         return json.loads(result.stdout)
 
+    def _save(self, record):
+        folder = self.root / record['id']
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        temp = folder / ('.' + uuid.uuid4().hex)
+        with temp.open('x') as out:
+            os.chmod(temp, 0o600)
+            json.dump(record, out, ensure_ascii=False)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, folder / 'meeting.json')
+
+    def get(self, identity, owner):
+        identity = str(uuid.UUID(identity))
+        try:
+            record = json.loads((self.root / identity / 'meeting.json').read_text())
+        except FileNotFoundError:
+            # An ID that was never issued is not a broken connection.
+            raise KeyError('meeting not found') from None
+        if record['owner'] != owner:
+            raise KeyError('meeting not found')
+
+        return record
+
     @staticmethod
     def _match(record, expected):
         keys = ("id", "owner", "request_id", "url", "max_seconds")
