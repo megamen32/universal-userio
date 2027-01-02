@@ -204,6 +204,7 @@ def _sync_payload(room_id, caller, own):
             "timeline": {"events": [
                 {"type": "org.matrix.msc3401.call.member", "event_id": "$m1",
                  "state_key": "_" + caller + "_DEV_m.call", "sender": caller,
+                 "origin_server_ts": int(time.time() * 1000),
                  "content": {"call_id": "mcall1", "expires": 240000,
                              "foci_preferred": [{"type": "livekit",
                                                  "livekit_service_url": "https://rtc.example/sfu/get"}]}},
@@ -226,6 +227,9 @@ def test_the_reader_uses_the_room_envelope_and_the_callers_own_membership():
     payload = _sync_payload(ROOM, CALLER, OWN)
 
     class Response:
+        def __init__(self, value):
+            self.value = value
+
         def __enter__(self):
             return self
 
@@ -233,10 +237,12 @@ def test_the_reader_uses_the_room_envelope_and_the_callers_own_membership():
             return False
 
         def read(self):
-            return json.dumps(payload).encode()
+            return json.dumps(self.value).encode()
 
     def runner(request, timeout):
-        return Response()
+        if request.full_url.endswith("/state"):
+            return Response(payload["rooms"]["join"][ROOM]["timeline"]["events"][:1])
+        return Response(payload)
 
     reader = module.MatrixCallReader("https://matrix.example", "t", OWN, runner=runner, own_device="D")
     calls, nxt = reader.poll("s1")
@@ -255,6 +261,9 @@ def test_the_reader_falls_back_to_the_persistent_room_members():
     payload["rooms"]["join"][ROOM].pop("state")
 
     class Response:
+        def __init__(self, value):
+            self.value = value
+
         def __enter__(self):
             return self
 
@@ -262,12 +271,14 @@ def test_the_reader_falls_back_to_the_persistent_room_members():
             return False
 
         def read(self):
-            return json.dumps(payload).encode()
+            return json.dumps(self.value).encode()
 
     def runner(request, timeout):
         if "joined_members" in request.full_url:
             return _MembersResponse()
-        return Response()
+        if request.full_url.endswith("/state"):
+            return Response(payload["rooms"]["join"][ROOM]["timeline"]["events"][:1])
+        return Response(payload)
 
     class _MembersResponse:
         def __enter__(self):
@@ -326,7 +337,7 @@ def test_the_reader_checks_our_own_live_device_membership():
 
     def runner(request, timeout):
         if request.full_url.endswith("/state"):
-            return Response(state)
+            return Response(payload["rooms"]["join"][ROOM]["timeline"]["events"][:1] + state)
         if request.full_url.endswith("/account/whoami"):
             return Response({"user_id": OWN, "device_id": "D"})
         return Response(payload)

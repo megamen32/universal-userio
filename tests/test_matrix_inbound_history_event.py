@@ -111,7 +111,7 @@ def test_matrix_history_precheck_and_ingress_share_selected_peer_key(scenario, m
     assert len(seen) == 2 and seen[0] == seen[1]
 
 
-def test_failed_history_projection_survives_worker_restart(scenario, monkeypatch):
+def test_failed_history_projection_survives_worker_restart(scenario, monkeypatch, tmp_path):
     mod, store, service, account, call_, calls, valid, worker, rows = scenario
     original = service.receive
 
@@ -124,9 +124,11 @@ def test_failed_history_projection_survives_worker_restart(scenario, monkeypatch
 
     monkeypatch.setattr(service, 'receive', fail)
     assert worker().poll_once() == 1 and len(calls) == 1 and rows() == []
+    pending, = tmp_path.glob('*.matrix-history-outbox/*.json')
+    assert '"text"' not in pending.read_text()
     monkeypatch.setattr(service, 'receive', original)
     assert worker(lambda *_: Quiet()).poll_once() == 0
-    assert len(rows()) == 1 and len(calls) == 1
+    assert len(rows()) == 1 and len(calls) == 1 and not pending.exists()
     event = rows()
     assert worker(lambda *_: Quiet()).poll_once() == 0 and rows() == event
 
